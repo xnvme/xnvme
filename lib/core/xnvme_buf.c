@@ -15,6 +15,10 @@
 #include <xnvme_lock.h>
 #include <xnvme_buf.h>
 
+#ifdef XNVME_PLATFORM_LINUX_ENABLED
+#include <sys/vfs.h>
+#include <linux/magic.h>
+#endif
 #ifdef WIN32
 #include <windows.h>
 
@@ -324,6 +328,38 @@ xnvme_buf_register(const struct xnvme_dev *dev, void *vaddr, size_t nbytes)
 
 	xnvme_lock();
 	err = dev->be.mem.buf_register(dev, vaddr, nbytes);
+	xnvme_unlock();
+
+	return err;
+}
+
+int
+xnvme_buf_register_dmabuf(const struct xnvme_dev *dev, int fd, void *vaddr)
+{
+	int err;
+
+	if (!dev || (fd < 0) || !vaddr) {
+		return -EINVAL;
+	}
+	if (!dev->be.mem.buf_register_dmabuf) {
+		return -ENOSYS;
+	}
+#ifdef XNVME_PLATFORM_LINUX_ENABLED
+	{
+		struct statfs fs;
+
+		if (fstatfs(fd, &fs)) {
+			return -errno;
+		}
+		if (fs.f_type != DMA_BUF_MAGIC) {
+			XNVME_DEBUG("FAILED: fd(%d) is not a dma-buf", fd);
+			return -EINVAL;
+		}
+	}
+#endif
+
+	xnvme_lock();
+	err = dev->be.mem.buf_register_dmabuf(dev, fd, vaddr);
 	xnvme_unlock();
 
 	return err;

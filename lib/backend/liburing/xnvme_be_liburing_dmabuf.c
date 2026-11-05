@@ -14,6 +14,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <xnvme_buf.h>
 #include <xnvme_dev.h>
 #include <xnvme_queue.h>
 #include <xnvme_be_linux.h>
@@ -178,6 +179,33 @@ _registry_overlaps(struct xnvme_be_liburing_dmabuf *registry, const void *vaddr,
 	return false;
 }
 
+int
+xnvme_be_liburing_dmabuf_untranslated(struct xnvme_be_liburing_dmabuf *registry, const void *buf,
+				      size_t nbytes)
+{
+	if (registry && buf && nbytes && _registry_overlaps(registry, buf, nbytes)) {
+		XNVME_DEBUG("FAILED: buf(%p, %zu) overlaps a registered dma-buf", buf, nbytes);
+		return -EINVAL;
+	}
+
+	return 0;
+}
+
+int
+xnvme_be_liburing_dmabuf_untranslated_dev(const struct xnvme_dev *dev, const void *buf,
+					  size_t nbytes)
+{
+	struct xnvme_be_liburing_dmabuf *registry;
+	int err;
+
+	pthread_mutex_lock(&g_registries_mutex);
+	err = _registry(dev, false, &registry);
+	err = err ? 0 : xnvme_be_liburing_dmabuf_untranslated(registry, buf, nbytes);
+	pthread_mutex_unlock(&g_registries_mutex);
+
+	return err;
+}
+
 void
 xnvme_be_liburing_dmabuf_term(const struct xnvme_dev *dev)
 {
@@ -205,6 +233,10 @@ xnvme_be_liburing_dmabuf_term(const struct xnvme_dev *dev)
 		if (registry->entries[i].fd >= 0) {
 			_entry_release(&registry->entries[i]);
 		}
+	}
+	for (struct xnvme_buf_reg *reg = xnvme_buf_reg_any(registry); reg;
+	     reg = xnvme_buf_reg_any(registry)) {
+		xnvme_buf_reg_remove(reg);
 	}
 	// A queue terminated after its device closes then finds nothing to detach
 	for (uint32_t i = 0; i < registry->nqueues; ++i) {
@@ -282,7 +314,8 @@ exit:
 }
 
 int
-xnvme_be_liburing_dmabuf_ref(const struct xnvme_dev *dev, const void *vaddr, size_t nbytes)
+xnvme_be_liburing_dmabuf_ref(const struct xnvme_dev *dev, const void *vaddr, size_t nbytes,
+			     bool within)
 {
 	struct xnvme_be_liburing_dmabuf_entry *entry;
 	struct xnvme_be_liburing_dmabuf *registry;
@@ -296,9 +329,18 @@ xnvme_be_liburing_dmabuf_ref(const struct xnvme_dev *dev, const void *vaddr, siz
 		goto exit;
 	}
 	err = _registry_lookup(registry, vaddr, nbytes, &entry, &offset);
+	if ((err == -EINVAL) ||
+	    ((err == -ENOENT) && _registry_overlaps(registry, vaddr, nbytes))) {
+		// The range runs past the registration it starts in, or starts below one and runs
+		// into it
+		err = -EBUSY;
+	}
 	if (err) {
-		// A range running past the registration it starts in overlaps it
-		err = (err == -EINVAL) ? -EBUSY : err;
+		goto exit;
+	}
+	if (offset && !within) {
+		XNVME_DEBUG("FAILED: vaddr(%p) lies inside a registered dma-buf", vaddr);
+		err = -EBUSY;
 		goto exit;
 	}
 
@@ -315,6 +357,7 @@ xnvme_be_liburing_dmabuf_add(const struct xnvme_dev *dev, void *vaddr, size_t nb
 {
 	struct xnvme_be_liburing_dmabuf_entry *entry;
 	struct xnvme_be_liburing_dmabuf *registry;
+	struct xnvme_buf_reg *host;
 	uint64_t offset;
 	int index, err;
 
@@ -339,6 +382,12 @@ xnvme_be_liburing_dmabuf_add(const struct xnvme_dev *dev, void *vaddr, size_t nb
 	}
 	if (_registry_overlaps(registry, vaddr, nbytes)) {
 		XNVME_DEBUG("FAILED: vaddr(%p, %zu) overlaps a registered dma-buf", vaddr, nbytes);
+		err = -EBUSY;
+		goto exit;
+	}
+	if (xnvme_buf_reg_find(registry, vaddr, nbytes, &host) != -ENOENT) {
+		XNVME_DEBUG("FAILED: vaddr(%p, %zu) overlaps registered host memory", vaddr,
+			    nbytes);
 		err = -EBUSY;
 		goto exit;
 	}
@@ -401,6 +450,67 @@ xnvme_be_liburing_dmabuf_unref(const struct xnvme_dev *dev, const void *vaddr)
 		_ring_update(registry->queues[i], (uint32_t)(entry - registry->entries), -1);
 	}
 	_entry_release(entry);
+
+exit:
+	pthread_mutex_unlock(&g_registries_mutex);
+
+	return err;
+}
+
+// Host memory is recorded with the registry as owner; a command passes it to the kernel as an
+// address, so a dma-buf registered over it would leave its payload untranslated
+int
+xnvme_be_liburing_dmabuf_host_ref(const struct xnvme_dev *dev, void *vaddr, size_t nbytes)
+{
+	struct xnvme_be_liburing_dmabuf *registry;
+	struct xnvme_buf_reg *reg;
+	int err;
+
+	pthread_mutex_lock(&g_registries_mutex);
+
+	err = _registry(dev, true, &registry);
+	if (err) {
+		XNVME_DEBUG("FAILED: _registry(), err: %d", err);
+		goto exit;
+	}
+	if (_registry_overlaps(registry, vaddr, nbytes)) {
+		XNVME_DEBUG("FAILED: vaddr(%p, %zu) overlaps a registered dma-buf", vaddr, nbytes);
+		err = -EBUSY;
+		goto exit;
+	}
+
+	err = xnvme_buf_reg_find(registry, vaddr, nbytes, &reg);
+	if (!err) {
+		reg->refs += 1;
+	} else if (err == -ENOENT) {
+		err = xnvme_buf_reg_add(registry, vaddr, nbytes, 0);
+	}
+
+exit:
+	pthread_mutex_unlock(&g_registries_mutex);
+
+	return err;
+}
+
+int
+xnvme_be_liburing_dmabuf_host_unref(const struct xnvme_dev *dev, const void *vaddr)
+{
+	struct xnvme_be_liburing_dmabuf *registry;
+	struct xnvme_buf_reg *reg;
+	int err;
+
+	pthread_mutex_lock(&g_registries_mutex);
+
+	err = _registry(dev, false, &registry);
+	err = err ? err : xnvme_buf_reg_find(registry, vaddr, 1, &reg);
+	if (err) {
+		goto exit;
+	}
+
+	reg->refs -= 1;
+	if (!reg->refs) {
+		xnvme_buf_reg_remove(reg);
+	}
 
 exit:
 	pthread_mutex_unlock(&g_registries_mutex);
