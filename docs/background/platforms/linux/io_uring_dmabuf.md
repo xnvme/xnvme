@@ -44,6 +44,14 @@ range, and registered in whole pages, with the form of
 memory does nothing. See {ref}`sec-background-memory` for what registering does
 on the other backends.
 
+A `dma-buf` from another exporter, such as `udmabuf` or a DMA heap, is
+registered with `xnvme_buf_register_dmabuf()`, given the address the caller
+accesses its first byte at. Commands then name it by that address.
+
+```c
+xnvme_buf_register_dmabuf(dev, fd, buf);
+```
+
 ## Limitations
 
 | | |
@@ -53,7 +61,7 @@ on the other backends.
 | Vectored | Not supported (`xnvme_cmd_pass_iov()`) |
 | Size | A `dma-buf` of at most 1 TiB, the kernel's limit for a registered buffer |
 | Count | At most 256 mapped allocations per device |
-| Threads | `xnvme_buf_register()` and `xnvme_buf_unregister()` must not run while IO is in flight on the device |
+| Threads | `xnvme_buf_register()`, `xnvme_buf_register_dmabuf()` and `xnvme_buf_unregister()` must not run while IO is in flight on the device |
 
 (sec-platforms-linux-async-io_uring_dmabuf-kernel)=
 
