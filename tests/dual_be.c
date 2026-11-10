@@ -21,7 +21,9 @@ open_alt(struct xnvme_cli *cli, struct xnvme_dev **alt_dev)
 
 	xnvme_opts_set_defaults(&opts);
 
-	opts.be = cli->args.alt_be;
+	if (cli->args.alt_be) {
+		snprintf(opts.be, sizeof(opts.be), "%s", cli->args.alt_be);
+	}
 	opts.nsid = cli->args.dev_nsid;
 	opts.homi_id = cli->args.homi_id;
 
@@ -317,13 +319,13 @@ doorbells_released(struct xnvme_cli *cli, const char *uri)
 	opts.nsid = cli->args.dev_nsid;
 	opts.homi_id = cli->args.homi_id;
 
-	opts.be = "upcie";
+	snprintf(opts.be, sizeof(opts.be), "%s", "upcie");
 	err = xnvme_dev_open_uri(uri, &opts, &dev);
 	if (err) {
 		xnvme_cli_perr("xnvme_dev_open_uri(upcie)", err);
 		return err;
 	}
-	opts.be = "upcie-hip";
+	snprintf(opts.be, sizeof(opts.be), "%s", "upcie-hip");
 	err = xnvme_dev_open_uri(uri, &opts, &hip_dev);
 	if (err) {
 		xnvme_cli_perr("xnvme_dev_open_uri(upcie-hip)", err);

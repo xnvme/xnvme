@@ -239,7 +239,7 @@ main(int argc, char **argv)
 		return !nargs || !rounds || invalid;
 	}
 
-	opts.be = "upcie-hip";
+	snprintf(opts.be, sizeof(opts.be), "%s", "upcie-hip");
 	if (nargs > 1) {
 		opts.homi_id = (uint32_t)strtoul(args[1], NULL, 0);
 	}
