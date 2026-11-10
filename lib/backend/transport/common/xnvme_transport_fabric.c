@@ -323,7 +323,8 @@ _transport_fabric_connect_data_init(struct xnvme_transport_qpair *qpair, void *b
 	pthread_once(&g_transport_fabric_host_once, _transport_fabric_host_init);
 
 	// Without a user host NQN, use the per-process identity
-	hostnqn = qpair->dev->opts.hostnqn ? qpair->dev->opts.hostnqn : g_transport_fabric_hostnqn;
+	hostnqn = qpair->dev->opts.hostnqn[0] ? qpair->dev->opts.hostnqn
+					      : g_transport_fabric_hostnqn;
 	snprintf((char *)data->hostnqn, sizeof(data->hostnqn), "%s", hostnqn);
 
 	// A user host NQN carrying a UUID supplies HOSTID, as with nvme-cli; otherwise, as in
