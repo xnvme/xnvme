@@ -25,10 +25,9 @@ open_alt(struct xnvme_cli *cli, struct xnvme_dev **alt_dev)
 	opts.nsid = cli->args.dev_nsid;
 	opts.homi_id = cli->args.homi_id;
 
-	*alt_dev = xnvme_dev_open(uri, &opts);
-	if (!(*alt_dev)) {
-		err = -errno;
-		xnvme_cli_perr("xnvme_dev_open(alt_dev)", err);
+	err = xnvme_dev_open_uri(uri, &opts, alt_dev);
+	if (err) {
+		xnvme_cli_perr("xnvme_dev_open_uri(alt_dev)", err);
 		return err;
 	}
 
@@ -319,17 +318,15 @@ doorbells_released(struct xnvme_cli *cli, const char *uri)
 	opts.homi_id = cli->args.homi_id;
 
 	opts.be = "upcie";
-	dev = xnvme_dev_open(uri, &opts);
-	if (!dev) {
-		err = -errno;
-		xnvme_cli_perr("xnvme_dev_open(upcie)", err);
+	err = xnvme_dev_open_uri(uri, &opts, &dev);
+	if (err) {
+		xnvme_cli_perr("xnvme_dev_open_uri(upcie)", err);
 		return err;
 	}
 	opts.be = "upcie-hip";
-	hip_dev = xnvme_dev_open(uri, &opts);
-	if (!hip_dev) {
-		err = -errno;
-		xnvme_cli_perr("xnvme_dev_open(upcie-hip)", err);
+	err = xnvme_dev_open_uri(uri, &opts, &hip_dev);
+	if (err) {
+		xnvme_cli_perr("xnvme_dev_open_uri(upcie-hip)", err);
 		xnvme_dev_close(dev);
 		return err;
 	}

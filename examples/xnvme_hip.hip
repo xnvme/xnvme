@@ -243,10 +243,9 @@ main(int argc, char **argv)
 	if (nargs > 1) {
 		opts.homi_id = (uint32_t)strtoul(args[1], NULL, 0);
 	}
-	dev = xnvme_dev_open(args[0], &opts);
-	if (!dev) {
-		err = -errno;
-		xnvme_cli_perr("xnvme_dev_open()", err);
+	err = xnvme_dev_open_uri(args[0], &opts, &dev);
+	if (err) {
+		xnvme_cli_perr("xnvme_dev_open_uri()", err);
 		return 1;
 	}
 
