@@ -46,7 +46,7 @@ static int
 _dev_open_resolve_mem(struct xnvme_be *be, const struct xnvme_be_config *cfg,
 		      const struct xnvme_opts *opts)
 {
-	if (!opts || !opts->mem || !strcmp(opts->mem, cfg->mem->id)) {
+	if (!opts || !opts->mem[0] || !strcmp(opts->mem, cfg->mem->id)) {
 		return 0;
 	}
 
@@ -173,12 +173,12 @@ _dev_open_try_config(struct xnvme_dev *dev, const struct xnvme_be_config *cfg,
 	}
 
 	XNVME_DEBUG("INFO: obtained device handle");
-	dev->opts.be = dev->be.attr.name;
-	dev->opts.admin = dev->be.admin.id;
-	dev->opts.sync = dev->be.sync.id;
-	dev->opts.async = dev->be.async.id;
-	dev->opts.mem = dev->be.mem.id;
-	dev->opts.dev = g_xnvme_platform->name;
+	snprintf(dev->opts.be, sizeof(dev->opts.be), "%s", dev->be.attr.name);
+	snprintf(dev->opts.admin, sizeof(dev->opts.admin), "%s", dev->be.admin.id);
+	snprintf(dev->opts.sync, sizeof(dev->opts.sync), "%s", dev->be.sync.id);
+	snprintf(dev->opts.async, sizeof(dev->opts.async), "%s", dev->be.async.id);
+	snprintf(dev->opts.mem, sizeof(dev->opts.mem), "%s", dev->be.mem.id);
+	snprintf(dev->opts.dev, sizeof(dev->opts.dev), "%s", g_xnvme_platform->name);
 
 	return 0;
 }
@@ -213,17 +213,17 @@ xnvme_platform_dev_open(struct xnvme_dev *dev, struct xnvme_opts *opts)
 	for (int i = 0; g_xnvme_platform->backends[i]; ++i) {
 		const struct xnvme_be_config *cfg = g_xnvme_platform->backends[i];
 
-		if (opts && opts->be && strcmp(opts->be, cfg->attr.name) &&
+		if (opts && opts->be[0] && strcmp(opts->be, cfg->attr.name) &&
 		    strcmp(opts->be, g_xnvme_platform->name)) {
 			continue;
 		}
-		if (opts && opts->async && strcmp(opts->async, cfg->async->id)) {
+		if (opts && opts->async[0] && strcmp(opts->async, cfg->async->id)) {
 			continue;
 		}
-		if (opts && opts->sync && strcmp(opts->sync, cfg->sync->id)) {
+		if (opts && opts->sync[0] && strcmp(opts->sync, cfg->sync->id)) {
 			continue;
 		}
-		if (opts && opts->admin && strcmp(opts->admin, cfg->admin->id)) {
+		if (opts && opts->admin[0] && strcmp(opts->admin, cfg->admin->id)) {
 			continue;
 		}
 		if (uri_cap && !(cfg->attr.caps & uri_cap)) {
@@ -389,24 +389,26 @@ _enumerate_discovery_controller(const char *uri, const char *kernel_driver,
 	struct xnvme_spec_discovery_log_page *log;
 	struct xnvme_spec_discovery_log_page_entry *entry;
 	struct xnvme_spec_discovery_log_page_entry *pages;
-	const char *orig_subnqn = ctx->opts->subnqn;
+	char orig_subnqn[sizeof(ctx->opts->subnqn)];
 	size_t buf_size;
 	uint64_t numrec;
 	int err;
 
-	if (ctx->opts->subnqn && !strstr(ctx->opts->subnqn, "discovery")) {
+	if (ctx->opts->subnqn[0] && !strstr(ctx->opts->subnqn, "discovery")) {
 		// use the controller-direct method of enumeration when the subnqn is not a
 		// discovery subnqn
 		return _enumerate_controller(uri, kernel_driver, ctx);
 	}
 
-	if (ctx->opts->be && strcasecmp(ctx->opts->be, "spdk") == 0) {
+	if (strcasecmp(ctx->opts->be, "spdk") == 0) {
 		// redirect to the old mechanism for SPDK
 		return _enumerate_controller(uri, kernel_driver, ctx);
 	}
 
 	ctrlr_opts.nsid = 0;
-	ctrlr_opts.subnqn = ctx->opts->subnqn ? ctx->opts->subnqn : XNVME_DISCOVERY_NQN;
+	if (!ctrlr_opts.subnqn[0]) {
+		snprintf(ctrlr_opts.subnqn, sizeof(ctrlr_opts.subnqn), "%s", XNVME_DISCOVERY_NQN);
+	}
 	err = xnvme_dev_open_uri(uri, &ctrlr_opts, &ctrlr_dev);
 	if (err) {
 		XNVME_DEBUG("FAILED: xnvme_dev_open_uri(%s) for controller", uri);
@@ -473,13 +475,19 @@ _enumerate_discovery_controller(const char *uri, const char *kernel_driver,
 		goto free_pages;
 	}
 
+	snprintf(orig_subnqn, sizeof(orig_subnqn), "%s", ctx->opts->subnqn);
 	for (uint64_t i = 0; i < numrec; ++i) {
+		size_t len;
+
 		entry = &pages[i];
 
-		ctx->opts->subnqn = entry->subnqn;
+		// The target controls these bytes, so the copy stops at the size of the option
+		len = strnlen(entry->subnqn, sizeof(ctx->opts->subnqn) - 1);
+		memcpy(ctx->opts->subnqn, entry->subnqn, len);
+		ctx->opts->subnqn[len] = '\0';
 		_enumerate_controller(uri, kernel_driver, ctx);
 	}
-	ctx->opts->subnqn = orig_subnqn;
+	snprintf(ctx->opts->subnqn, sizeof(ctx->opts->subnqn), "%s", orig_subnqn);
 
 free_pages:
 	xnvme_buf_virt_free(pages);

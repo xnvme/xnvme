@@ -153,7 +153,7 @@ main(int argc, char **argv)
 		return 1;
 	}
 
-	opts.be = "upcie-cuda";
+	snprintf(opts.be, sizeof(opts.be), "%s", "upcie-cuda");
 	if (nargs > 1) {
 		unsigned long homi_id;
 
