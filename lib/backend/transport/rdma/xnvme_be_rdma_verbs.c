@@ -122,7 +122,7 @@ _rdma_verbs_handle_recv(struct xnvme_transport_qpair *qpair, struct ibv_wc *wc)
 {
 	struct xnvme_be_rdma_qpair *rdma_qpair = TO_RDMA_QPAIR(qpair);
 	struct xnvme_be_rdma_wr_id wr_id = {.raw = wc->wr_id};
-	struct xnvme_spec_cpl cpl;
+	struct xnvme_spec_cqe cpl;
 	uint8_t *buf;
 	int err;
 

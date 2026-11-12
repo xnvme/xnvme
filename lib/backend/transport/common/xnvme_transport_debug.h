@@ -46,7 +46,7 @@ extern int g_xnvme_transport_debug_log_level;
 extern int g_xnvme_transport_debug_categories[TRANSPORT_DEBUG_CATEGORY_MAX];
 
 void
-xnvme_transport_debug_print_cpl_error_code(struct xnvme_spec_cpl *cpl);
+xnvme_transport_debug_print_cpl_error_code(struct xnvme_spec_cqe *cpl);
 
 static inline void
 xnvme_transport_hexdump_range(int category, void *buf, size_t len)
@@ -68,7 +68,7 @@ xnvme_transport_hexdump_range(int category, void *buf, size_t len)
 }
 
 static inline void
-xnvme_transport_print_completion(struct xnvme_spec_cpl *cpl)
+xnvme_transport_print_completion(struct xnvme_spec_cqe *cpl)
 {
 	uint8_t sc, sct;
 
@@ -117,7 +117,7 @@ xnvme_transport_print_completion(struct xnvme_spec_cpl *cpl)
 
 #else
 static inline void
-xnvme_transport_debug_print_cpl_error_code(struct xnvme_spec_cpl *XNVME_UNUSED(cpl))
+xnvme_transport_debug_print_cpl_error_code(struct xnvme_spec_cqe *XNVME_UNUSED(cpl))
 {
 	return;
 }
@@ -130,7 +130,7 @@ xnvme_transport_hexdump_range(int XNVME_UNUSED(category), void *XNVME_UNUSED(buf
 }
 
 static inline void
-xnvme_transport_print_completion(struct xnvme_spec_cpl *XNVME_UNUSED(cpl))
+xnvme_transport_print_completion(struct xnvme_spec_cqe *XNVME_UNUSED(cpl))
 {
 	return;
 }

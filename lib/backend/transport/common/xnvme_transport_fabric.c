@@ -158,7 +158,7 @@ _transport_fabric_host_init(void)
 static inline void
 _transport_fabric_handle_connect(struct xnvme_transport_qpair *qpair, void *buf)
 {
-	struct xnvme_spec_cpl *cpl = buf;
+	struct xnvme_spec_cqe *cpl = buf;
 	struct xnvme_spec_transports_connect_resp_cpl *connect_cpl =
 		(struct xnvme_spec_transports_connect_resp_cpl *)cpl;
 	uint8_t sc = xnvme_bits_get(cpl->status, XNVME_SPEC_CQE_STATUS_SC);
@@ -203,12 +203,13 @@ static int
 _transport_fabric_prop_get(struct xnvme_transport_qpair *admin_qpair, uint32_t property,
 			   bool is_8byte, uint64_t *value)
 {
-	struct xnvme_cmd_ctx ctx = xnvme_cmd_ctx_from_dev(admin_qpair->dev);
+	struct xnvme_cmd_ctx ctx = {0};
 	struct xnvme_spec_transports_cmd *fcmd = (struct xnvme_spec_transports_cmd *)&ctx.cmd;
 	struct xnvme_spec_transports_generic_cpl *cpl =
 		(struct xnvme_spec_transports_generic_cpl *)&ctx.cpl;
 	int err;
 
+	xnvme_dev_get_cmd_ctx(admin_qpair->dev, &ctx);
 	fcmd->fcommon.opcode = XNVME_SPEC_TRANSPORTS_OPC;
 
 	fcmd->fcommon.flags =
@@ -265,12 +266,13 @@ static int
 _transport_fabric_prop_set32(struct xnvme_transport_qpair *admin_qpair, uint32_t property,
 			     uint32_t value)
 {
-	struct xnvme_cmd_ctx ctx = xnvme_cmd_ctx_from_dev(admin_qpair->dev);
+	struct xnvme_cmd_ctx ctx = {0};
 	struct xnvme_spec_transports_cmd *fcmd = (struct xnvme_spec_transports_cmd *)&ctx.cmd;
 	struct xnvme_spec_transports_generic_cpl *cpl =
 		(struct xnvme_spec_transports_generic_cpl *)&ctx.cpl;
 	int err;
 
+	xnvme_dev_get_cmd_ctx(admin_qpair->dev, &ctx);
 	ctx.cmd.common.opcode = XNVME_SPEC_TRANSPORTS_OPC;
 
 	fcmd->fcommon.flags =
@@ -342,7 +344,7 @@ int
 xnvme_transport_fabric_connect(struct xnvme_transport_qpair *qpair)
 {
 	struct xnvme_spec_transports_connect_data *connect_data;
-	struct xnvme_cmd_ctx ctx = xnvme_cmd_ctx_from_dev(qpair->dev);
+	struct xnvme_cmd_ctx ctx = {0};
 	union xnvme_spec_sqe *cmd = &ctx.cmd;
 	struct xnvme_spec_transports_cmd *fcmd = (struct xnvme_spec_transports_cmd *)&ctx.cmd;
 	struct xnvme_spec_sgl_descriptor *sgl = &fcmd->connect.sgl1;
@@ -351,6 +353,7 @@ xnvme_transport_fabric_connect(struct xnvme_transport_qpair *qpair)
 	uint32_t rkey = 0;
 	int err;
 
+	xnvme_dev_get_cmd_ctx(qpair->dev, &ctx);
 	buffer = xnvme_buf_virt_alloc(0x1000, sizeof(*connect_data));
 	if (!buffer) {
 		TRANSPORT_ERROR("FAILED: xnvme_buf_virt_alloc() for connect_data");
