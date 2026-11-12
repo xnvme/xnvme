@@ -77,14 +77,19 @@ compare_with_sync_reads(struct xnvme_dev *dev, const char *got, const char *patt
 	}
 
 	for (size_t i = 0; i < qdepth; i++) {
+		struct xnvme_cmd_prep_nvm_read_args args = {};
 		struct xnvme_cmd_ctx ctx = {};
 
+		args.nsid = xnvme_dev_get_nsid(dev);
+		args.slba = i;
 		xnvme_dev_get_cmd_ctx(dev, &ctx);
-		err = xnvme_nvm_read(&ctx, xnvme_dev_get_nsid(dev), i, 0, want + i * lba_nbytes,
-				     NULL);
+		err = xnvme_cmd_prep_nvm_read(&ctx.cmd, &args);
+		if (!err) {
+			err = xnvme_cmd_pass(&ctx, want + i * lba_nbytes, lba_nbytes, NULL, 0);
+		}
 		if (err || xnvme_cmd_ctx_cpl_status(&ctx)) {
 			err = err ? err : -EIO;
-			xnvme_cli_perr("xnvme_nvm_read()", err);
+			xnvme_cli_perr("reading a block", err);
 			goto exit;
 		}
 	}

@@ -1152,6 +1152,7 @@ static int
 mptr_write(struct xnvme_dev *dev, void *mbuf)
 {
 	const struct xnvme_geo *geo = xnvme_dev_get_geo(dev);
+	struct xnvme_cmd_prep_nvm_write_args args = {.nsid = xnvme_dev_get_nsid(dev)};
 	struct xnvme_cmd_ctx ctx = {0};
 	void *dbuf;
 	int err;
@@ -1165,7 +1166,10 @@ mptr_write(struct xnvme_dev *dev, void *mbuf)
 	memset(dbuf, 0, geo->lba_nbytes);
 
 	xnvme_dev_get_cmd_ctx(dev, &ctx);
-	err = xnvme_nvm_write(&ctx, xnvme_dev_get_nsid(dev), 0x0, 0, dbuf, mbuf);
+	err = xnvme_cmd_prep_nvm_write(&ctx.cmd, &args);
+	if (!err) {
+		err = xnvme_cmd_pass(&ctx, dbuf, geo->lba_nbytes, mbuf, geo->nbytes_oob);
+	}
 	if (!err && xnvme_cmd_ctx_cpl_status(&ctx)) {
 		err = -EIO;
 	}
