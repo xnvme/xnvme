@@ -290,6 +290,9 @@ _enumerate_controller(const char *uri, const char *kernel_driver, struct enumera
 	struct xnvme_dev *ctrlr_dev;
 	union xnvme_spec_idfy *idfy_buf;
 	struct xnvme_cmd_ctx cmd_ctx;
+	struct xnvme_cmd_prep_adm_identify_args idfy = {
+		.cns = XNVME_SPEC_IDFY_NSLIST,
+	};
 	uint32_t nslist[XNVME_MAX_NS_LIST_SIZE];
 	size_t buf_size;
 	int err;
@@ -323,7 +326,10 @@ _enumerate_controller(const char *uri, const char *kernel_driver, struct enumera
 	}
 
 	xnvme_dev_get_cmd_ctx(ctrlr_dev, &cmd_ctx);
-	err = xnvme_adm_idfy(&cmd_ctx, XNVME_SPEC_IDFY_NSLIST, 0, 0, 0, 0, idfy_buf);
+	err = xnvme_cmd_prep_adm_identify(&cmd_ctx.cmd, &idfy);
+	if (!err) {
+		err = xnvme_cmd_pass_admin(&cmd_ctx, idfy_buf, buf_size, NULL, 0);
+	}
 	if (err || xnvme_cmd_ctx_cpl_status(&cmd_ctx)) {
 		XNVME_DEBUG("FAILED: Identify Active NS List, err: %d", err);
 		xnvme_buf_free(ctrlr_dev, idfy_buf);
@@ -385,7 +391,10 @@ _enumerate_discovery_controller(const char *uri, const char *kernel_driver,
 	// Implementation for enumerating discovery controllers goes here
 	struct xnvme_opts ctrlr_opts = *ctx->opts;
 	struct xnvme_dev *ctrlr_dev;
-	struct xnvme_cmd_ctx cmd_ctx;
+	struct xnvme_cmd_ctx cmd_ctx = {0};
+	struct xnvme_cmd_prep_adm_get_log_page_args args = {
+		.lid = XNVME_SPEC_BASE_LOG_PAGE_DISCOVERY,
+	};
 	struct xnvme_spec_discovery_log_page *log;
 	struct xnvme_spec_discovery_log_page_entry *entry;
 	struct xnvme_spec_discovery_log_page_entry *pages;
@@ -442,8 +451,12 @@ _enumerate_discovery_controller(const char *uri, const char *kernel_driver,
 		return err;
 	}
 
-	cmd_ctx = xnvme_cmd_ctx_from_dev(ctrlr_dev);
-	err = xnvme_adm_log(&cmd_ctx, XNVME_SPEC_LOG_DISCOVERY, 0, 0, 0, 0, log, buf_size);
+	xnvme_dev_get_cmd_ctx(ctrlr_dev, &cmd_ctx);
+	args.numd = (uint32_t)(buf_size / sizeof(uint32_t)) - 1;
+	err = xnvme_cmd_prep_adm_get_log_page(&cmd_ctx.cmd, &args);
+	if (!err) {
+		err = xnvme_cmd_pass_admin(&cmd_ctx, log, buf_size, NULL, 0);
+	}
 	if (err || xnvme_cmd_ctx_cpl_status(&cmd_ctx)) {
 		XNVME_DEBUG("FAILED: Get Discovery Log, err: %d", err);
 		xnvme_buf_free(ctrlr_dev, log);
