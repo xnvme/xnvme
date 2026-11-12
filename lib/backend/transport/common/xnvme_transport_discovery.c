@@ -88,7 +88,7 @@ int
 xnvme_transport_discovery_get_log(struct xnvme_transport_ctrlr *ctrlr,
 				  struct xnvme_transport_qpair *admin_qpair)
 {
-	struct xnvme_cmd_ctx ctx = xnvme_cmd_ctx_from_dev(admin_qpair->dev);
+	struct xnvme_cmd_ctx ctx = {0};
 	union xnvme_spec_sqe *cmd = &ctx.cmd;
 	struct xnvme_spec_cmd_log *log = &ctx.cmd.log;
 	struct xnvme_spec_sgl_descriptor *sgl = &ctx.cmd.common.dptr.sgl;
@@ -100,6 +100,7 @@ xnvme_transport_discovery_get_log(struct xnvme_transport_ctrlr *ctrlr,
 	uint32_t ndw;
 	uint64_t offset = 0;
 
+	xnvme_dev_get_cmd_ctx(admin_qpair->dev, &ctx);
 	size = sizeof(struct xnvme_spec_discovery_log_page) +
 	       TRANSPORT_DISCOVERY_MAX_ENTRIES *
 		       sizeof(struct xnvme_spec_discovery_log_page_entry);
