@@ -98,7 +98,7 @@ struct xnvme_queue_opts {
  * @note Control plane: serialised with the other control-plane calls, not with I/O on the
  * same device, queue or buffer; see Thread Safety in the API documentation
  *
- * @param dev Device handle (::xnvme_dev) obtained with xnvme_dev_open()
+ * @param dev Device handle (::xnvme_dev) obtained with xnvme_dev_open_uri()
  * @param opts The queue's options, see ::xnvme_queue_opts
  * @param[out] queue Pointer-pointer to the ::xnvme_queue to create
  *

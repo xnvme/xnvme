@@ -415,9 +415,8 @@ nsids_read(const char *uri, const struct xnvme_opts *xopts, uint32_t **nsids, ui
 	probe.nsid = 0;
 	probe.host_heap_size = xnvme_util_heap_size(1, 0);
 
-	xdev = xnvme_dev_open(uri, &probe);
-	if (!xdev) {
-		err = errno ? -errno : -EIO;
+	err = xnvme_dev_open_uri(uri, &probe, &xdev);
+	if (err) {
 		fprintf(stderr, "Failed: %s: cannot open the controller: %s\n", uri,
 			strerror(-err));
 		return err;

@@ -74,7 +74,6 @@ extern "C" {
 #include "libxnvme_pi.h"
 #include "libxnvme_cuda.h"
 #include "libxnvme_hip.h"
-#include "libxnvme_compat.h"
 
 #ifdef __cplusplus
 }
