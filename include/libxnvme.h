@@ -73,7 +73,6 @@ extern "C" {
 #include "libxnvme_cli.h"
 #include "libxnvme_pi.h"
 #include "libxnvme_cuda.h"
-#include "libxnvme_compat.h"
 #include "libxnvme_hip.h"
 
 #ifdef __cplusplus

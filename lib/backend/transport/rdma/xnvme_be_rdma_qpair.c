@@ -325,7 +325,7 @@ _rdma_qpair_poll(struct xnvme_transport_qpair *qpair, uint32_t max)
 int
 xnvme_be_rdma_recv_complete(struct xnvme_transport_qpair *qpair, void *buf, size_t len)
 {
-	struct xnvme_spec_cpl *cpl = buf;
+	struct xnvme_spec_cqe *cpl = buf;
 	int err;
 
 	if (len < sizeof(*cpl)) {

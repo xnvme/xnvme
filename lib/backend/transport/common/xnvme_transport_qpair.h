@@ -21,7 +21,7 @@
 struct xnvme_transport_qpair;
 struct xnvme_transport_qpair_ops;
 struct xnvme_transport_ns;
-struct xnvme_spec_cpl;
+struct xnvme_spec_cqe;
 
 #define XNVME_TRANSPORT_QPAIR_SET_STATE_ERROR(qpair)                      \
 	do {                                                              \
@@ -304,7 +304,7 @@ xnvme_transport_qpair_destroy(struct xnvme_transport_qpair *qpair, struct xnvme_
  */
 int
 xnvme_transport_qpair_complete(struct xnvme_transport_qpair *qpair,
-			       const struct xnvme_spec_cpl *cpl);
+			       const struct xnvme_spec_cqe *cpl);
 
 /**
  * Posts the command in @ctx, the hot-path data-plane entry. The request CID
@@ -538,7 +538,7 @@ xnvme_transport_qpair_flush_all_active(struct xnvme_transport_qpair *qpair)
 	struct xnvme_transport_req_pool *pool = qpair->req_pool;
 	struct xnvme_transport_req *req       = &pool->reqs[0];
 	struct xnvme_cmd_ctx *ctx;
-	struct xnvme_spec_cpl *cpl;
+	struct xnvme_spec_cqe *cpl;
 
 	for (uint64_t i = 0; i < pool->entries; i++) {
 		req = &pool->reqs[i];
