@@ -231,9 +231,14 @@ reads(struct xnvme_dev *dev, struct xnvme_queue *queue, char *got, char *want)
 		memset(got, 0xa5, nbytes);
 		xnvme_queue_set_cb(queue, cb_count, &completed);
 		for (uint64_t i = 0; i < QD && !err; ++i) {
+			struct xnvme_cmd_prep_nvm_read_args args = {.nsid = nsid,
+								    .slba = slba0 + i};
 			struct xnvme_cmd_ctx *ctx = xnvme_queue_get_cmd_ctx(queue);
 
-			err = xnvme_nvm_read(ctx, nsid, slba0 + i, 0, got + i * lba, NULL);
+			err = xnvme_cmd_prep_nvm_read(&ctx->cmd, &args);
+			if (!err) {
+				err = xnvme_cmd_pass(ctx, got + i * lba, lba, NULL, 0);
+			}
 			if (err) {
 				xnvme_cli_perr("submitting a read", err);
 				xnvme_queue_put_cmd_ctx(queue, ctx);
@@ -244,11 +249,16 @@ reads(struct xnvme_dev *dev, struct xnvme_queue *queue, char *got, char *want)
 			err = err < 0 ? err : 0;
 		}
 		for (uint64_t i = 0; i < QD && !err; ++i) {
+			struct xnvme_cmd_prep_nvm_read_args args = {.nsid = nsid,
+								    .slba = slba0 + i};
 			struct xnvme_cmd_ctx ctx = {0};
 
 			xnvme_dev_get_cmd_ctx(dev, &ctx);
 
-			err = xnvme_nvm_read(&ctx, nsid, slba0 + i, 0, want + i * lba, NULL);
+			err = xnvme_cmd_prep_nvm_read(&ctx.cmd, &args);
+			if (!err) {
+				err = xnvme_cmd_pass(&ctx, want + i * lba, lba, NULL, 0);
+			}
 			if (!err && xnvme_cmd_ctx_cpl_status(&ctx)) {
 				err = -EIO;
 			}
@@ -562,7 +572,7 @@ drive_read(struct xnvme_dev *dev, const struct xnvme_queue_info *info)
 	volatile uint32_t *cqhdbl = (void *)(uintptr_t)(info->doorbells.va + info->nvme.cqdb);
 	size_t nbytes = xnvme_dev_get_geo(dev)->lba_nbytes;
 	union xnvme_spec_sqe *sqe = (void *)(uintptr_t)info->sq.va;
-	uint32_t nsid = xnvme_dev_get_nsid(dev);
+	struct xnvme_cmd_prep_nvm_read_args args = {.nsid = xnvme_dev_get_nsid(dev)};
 	struct xnvme_cmd_ctx ctx = {0};
 	char *got = NULL, *want = NULL;
 	struct timespec start, now;
@@ -584,7 +594,11 @@ drive_read(struct xnvme_dev *dev, const struct xnvme_queue_info *info)
 		goto exit;
 	}
 	xnvme_dev_get_cmd_ctx(dev, &ctx);
-	xnvme_prep_nvm(&ctx, XNVME_SPEC_NVM_OPC_READ, nsid, 0, 0);
+	err = xnvme_cmd_prep_nvm_read(&ctx.cmd, &args);
+	if (err) {
+		xnvme_cli_perr("xnvme_cmd_prep_nvm_read()", err);
+		goto exit;
+	}
 	ctx.cmd.common.dptr.prp.prp1 = phys;
 	ctx.cmd.common.cid = 0xbeef;
 	memcpy(sqe, &ctx.cmd, sizeof(*sqe));
@@ -610,7 +624,11 @@ drive_read(struct xnvme_dev *dev, const struct xnvme_queue_info *info)
 		goto exit;
 	}
 
-	err = xnvme_nvm_read(&ctx, nsid, 0, 0, want, NULL);
+	xnvme_dev_get_cmd_ctx(dev, &ctx);
+	err = xnvme_cmd_prep_nvm_read(&ctx.cmd, &args);
+	if (!err) {
+		err = xnvme_cmd_pass(&ctx, want, nbytes, NULL, 0);
+	}
 	if (err || xnvme_cmd_ctx_cpl_status(&ctx)) {
 		xnvme_cli_perr("reading synchronously", err ? err : -EIO);
 		err = err ? err : -EIO;
