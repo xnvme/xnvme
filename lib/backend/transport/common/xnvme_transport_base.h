@@ -31,7 +31,7 @@
 #define TRANSPORT_KEYED_SGL_MAX_LEN 0xFFFFFFUL
 
 #define NVME_CMD_CAPSULE_SIZE sizeof(struct xnvme_spec_cmd_common)
-#define NVME_CPL_CAPSULE_SIZE sizeof(struct xnvme_spec_cpl)
+#define NVME_CPL_CAPSULE_SIZE sizeof(struct xnvme_spec_cqe)
 
 static inline void
 xnvme_transport_keyed_sgl_init(struct xnvme_spec_sgl_descriptor *sgl, void *buf, size_t len,
