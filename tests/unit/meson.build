@@ -12,7 +12,8 @@ foreach src : unit_tests
     'xnvme-unit-' + fs.stem(src).replace('_', '-'),
     src,
     include_directories: xnvmelib_inc,
-    objects: xnvmelib.extract_all_objects(recursive: true),
+    link_whole: [xnvme_core_part, xnvme_cli_part, xnvme_pp_part],
+    link_language: conf_data.get('XNVME_BE_UPCIE_CUDA_ENABLED') ? 'cpp' : 'c',
     dependencies: xnvmelib_deps,
     install: false,
   )
