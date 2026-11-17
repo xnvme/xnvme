@@ -22,4 +22,5 @@ int
 xnvme_hip_buf_get_range(void *vaddr, void **base, size_t *nbytes);
 
 int
-xnvme_hip_buf_export_dmabuf(void *base, size_t nbytes, int *fd);
+xnvme_hip_buf_export_dmabuf(void *vaddr, size_t nbytes, int *fd, uint64_t *offset,
+			    size_t *dmabuf_nbytes);

@@ -15,6 +15,7 @@ static int
 buf_register(const struct xnvme_dev *dev, void *vaddr, size_t nbytes)
 {
 	size_t alloc_nbytes;
+	uint64_t offset;
 	void *base;
 	int fd, err;
 
@@ -31,12 +32,12 @@ buf_register(const struct xnvme_dev *dev, void *vaddr, size_t nbytes)
 		return err;
 	}
 
-	err = xnvme_buf_export_dmabuf(vaddr, &base, &alloc_nbytes, &fd);
+	err = xnvme_buf_export_dmabuf(vaddr, &base, &alloc_nbytes, &fd, &offset);
 	if (err) {
 		return err;
 	}
 
-	err = xnvme_be_liburing_dmabuf_add(dev, base, alloc_nbytes, fd);
+	err = xnvme_be_liburing_dmabuf_add(dev, base, alloc_nbytes, fd, offset);
 	if (err) {
 		close(fd);
 		// Added by another thread meanwhile, which also took the reference
