@@ -51,58 +51,98 @@ xnvme_be_upcie_hip_buf_vtophys(const struct xnvme_dev *dev, void *buf, uint64_t 
 	return 0;
 }
 
+/**
+ * ROCm exports the dma-buf of the whole buffer object a range lies in, and small
+ * allocations share an object. So the server is given the object, once for a
+ * controller, and the registration of a range holds where the range starts in its
+ * object: the ranges of one object share what the server has
+ */
 static int
-_map(const struct xnvme_dev *dev, void *vaddr, size_t nbytes)
+_served_map(const struct xnvme_be_upcie_state *state, void *vaddr, size_t nbytes, uint64_t *offset)
 {
-	const struct xnvme_be_upcie_state *state = &xnvme_be_state(dev)->upcie_state;
-	size_t dmabuf_nbytes = 0;
-	uint64_t offset = 0;
+	const uint32_t page_size = (uint32_t)g_upcie_hip_rte.hip_config.device_pagesize;
+	size_t object_nbytes = 0;
 	int dmabuf_fd = -1;
-	int err;
+	void *object;
+	int err = 0;
 
-	if (!g_upcie_rte.connection.alive) {
-		return xnvme_be_upcie_dmamem_map(state->dmem, vaddr, nbytes, NULL);
+	if (((uintptr_t)vaddr & (page_size - 1)) || (nbytes & (page_size - 1))) {
+		XNVME_DEBUG("FAILED: vaddr(%p) nbytes(%zu) not aligned to page_size(%u)", vaddr,
+			    nbytes, page_size);
+		return -EINVAL;
 	}
 
-	err = xnvme_hip_buf_export_dmabuf(vaddr, nbytes, &dmabuf_fd, &offset, &dmabuf_nbytes);
+	err = xnvme_hip_buf_export_dmabuf(vaddr, nbytes, &dmabuf_fd, offset, &object_nbytes);
 	if (err) {
 		return err;
 	}
+	object = (char *)vaddr - *offset;
 
-	err = xnvme_be_upcie_served_mem_map(state->dmem, state->ctrlr, dmabuf_fd, vaddr, nbytes,
-					    (uint32_t)g_upcie_hip_rte.hip_config.device_pagesize);
+	if (!xnvme_be_upcie_served_mem_reaches(state->ctrlr, object)) {
+		err = xnvme_be_upcie_served_mem_map(state->dmem, state->ctrlr, dmabuf_fd, object,
+						    object_nbytes, page_size);
+	}
 	close(dmabuf_fd);
 
 	return err;
 }
 
+/* The server keeps an object while another registered range lies in it */
 static int
-_unmap(const struct xnvme_dev *dev, void *vaddr)
+_served_unmap(const struct xnvme_be_upcie_state *state, void *object,
+	      const struct xnvme_buf_reg *last)
+{
+	for (struct xnvme_buf_reg *reg = xnvme_buf_reg_any(state->dmem); reg; reg = reg->next) {
+		if ((reg != last) && (reg->owner == state->dmem) &&
+		    (((char *)reg->vaddr - reg->priv) == (char *)object)) {
+			return 0;
+		}
+	}
+
+	return xnvme_be_upcie_served_mem_unmap(state->dmem, object);
+}
+
+static int
+_map(const struct xnvme_dev *dev, void *vaddr, size_t nbytes, uint64_t *offset)
+{
+	const struct xnvme_be_upcie_state *state = &xnvme_be_state(dev)->upcie_state;
+
+	*offset = 0;
+	if (!g_upcie_rte.connection.alive) {
+		return xnvme_be_upcie_dmamem_map(state->dmem, vaddr, nbytes, NULL);
+	}
+
+	return _served_map(state, vaddr, nbytes, offset);
+}
+
+static int
+_unmap(const struct xnvme_dev *dev, void *vaddr, uint64_t offset, const struct xnvme_buf_reg *last)
 {
 	const struct xnvme_be_upcie_state *state = &xnvme_be_state(dev)->upcie_state;
 
 	if (g_upcie_rte.connection.alive) {
-		return xnvme_be_upcie_served_mem_unmap(state->dmem, vaddr);
+		return _served_unmap(state, (char *)vaddr - offset, last);
 	}
 
 	return xnvme_be_upcie_dmamem_unmap(state->dmem, vaddr);
 }
 
-/* Served, a range is installed for the controllers it was registered through only */
+/* Served, an object is installed for the controllers a range in it was registered through only */
 static int
 _reach(const struct xnvme_dev *dev, void *vaddr, size_t nbytes)
 {
 	const struct xnvme_be_upcie_state *state = &xnvme_be_state(dev)->upcie_state;
 	struct xnvme_buf_reg *reg;
+	uint64_t offset;
 	int err;
 
 	if (!g_upcie_rte.connection.alive ||
 	    xnvme_buf_reg_find(state->dmem, vaddr, nbytes, &reg) ||
-	    xnvme_be_upcie_served_mem_reaches(state->ctrlr, reg->vaddr)) {
+	    xnvme_be_upcie_served_mem_reaches(state->ctrlr, (char *)reg->vaddr - reg->priv)) {
 		return 0;
 	}
 
-	err = _map(dev, reg->vaddr, reg->nbytes);
+	err = _map(dev, reg->vaddr, reg->nbytes, &offset);
 	if (err) {
 		reg->refs -= 1;
 	}
@@ -111,14 +151,14 @@ _reach(const struct xnvme_dev *dev, void *vaddr, size_t nbytes)
 }
 
 static int
-_add(const struct xnvme_dev *dev, void *vaddr, size_t nbytes)
+_add(const struct xnvme_dev *dev, void *vaddr, size_t nbytes, uint64_t offset)
 {
 	const struct xnvme_be_upcie_state *state = &xnvme_be_state(dev)->upcie_state;
 	int err;
 
-	err = xnvme_buf_reg_add(state->dmem, vaddr, nbytes, 0);
+	err = xnvme_buf_reg_add(state->dmem, vaddr, nbytes, offset);
 	if (err) {
-		_unmap(dev, vaddr);
+		_unmap(dev, vaddr, offset, NULL);
 	}
 
 	return err;
@@ -128,6 +168,7 @@ static int
 xnvme_be_upcie_hip_buf_register(const struct xnvme_dev *dev, void *vaddr, size_t nbytes)
 {
 	const struct xnvme_be_upcie_state *state = &xnvme_be_state(dev)->upcie_state;
+	uint64_t offset;
 	int err;
 
 	err = xnvme_be_upcie_buf_reg_ref(state->dmem, g_upcie_hip_rte.hip_heap.vaddr,
@@ -136,12 +177,12 @@ xnvme_be_upcie_hip_buf_register(const struct xnvme_dev *dev, void *vaddr, size_t
 		return err ? err : _reach(dev, vaddr, nbytes);
 	}
 
-	err = _map(dev, vaddr, nbytes);
+	err = _map(dev, vaddr, nbytes, &offset);
 	if (err) {
 		return err;
 	}
 
-	return _add(dev, vaddr, nbytes);
+	return _add(dev, vaddr, nbytes, offset);
 }
 
 static int
@@ -157,7 +198,7 @@ xnvme_be_upcie_hip_buf_unregister(const struct xnvme_dev *dev, void *vaddr)
 		return err;
 	}
 
-	err = _unmap(dev, last->vaddr);
+	err = _unmap(dev, last->vaddr, last->priv, last);
 	/* Served, the range is forgotten even when the server keeps it */
 	if (err && !g_upcie_rte.connection.alive) {
 		return err;
