@@ -395,9 +395,9 @@ _enumerate_discovery_controller(const char *uri, const char *kernel_driver,
 	struct xnvme_cmd_prep_adm_get_log_page_args args = {
 		.lid = XNVME_SPEC_BASE_LOG_PAGE_DISCOVERY,
 	};
-	struct xnvme_spec_discovery_log_page *log;
-	struct xnvme_spec_discovery_log_page_entry *entry;
-	struct xnvme_spec_discovery_log_page_entry *pages;
+	struct xnvme_spec_base_log_discovery *log;
+	struct xnvme_spec_base_discovery_log_page_entry *entry;
+	struct xnvme_spec_base_discovery_log_page_entry *pages;
 	char orig_subnqn[sizeof(ctx->opts->subnqn)];
 	size_t buf_size;
 	uint64_t numrec;
@@ -482,7 +482,8 @@ _enumerate_discovery_controller(const char *uri, const char *kernel_driver,
 	}
 
 	// Copy data out of IO buffer, since this can be CUDA memory
-	err = xnvme_buf_memcpy(pages, log->first, numrec * sizeof(*pages));
+	// The entries follow the header of the log page
+	err = xnvme_buf_memcpy(pages, (char *)log + sizeof(*log), numrec * sizeof(*pages));
 	if (err) {
 		XNVME_DEBUG("FAILED: xnvme_buf_memcpy(), err: %d", err);
 		goto free_pages;
@@ -495,7 +496,7 @@ _enumerate_discovery_controller(const char *uri, const char *kernel_driver,
 		entry = &pages[i];
 
 		// The target controls these bytes, so the copy stops at the size of the option
-		len = strnlen(entry->subnqn, sizeof(ctx->opts->subnqn) - 1);
+		len = strnlen((const char *)entry->subnqn, sizeof(ctx->opts->subnqn) - 1);
 		memcpy(ctx->opts->subnqn, entry->subnqn, len);
 		ctx->opts->subnqn[len] = '\0';
 		_enumerate_controller(uri, kernel_driver, ctx);
