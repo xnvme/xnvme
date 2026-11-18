@@ -10,6 +10,9 @@
 #include <stddef.h>
 #include <libxnvme.h>
 
+/** The NQN of a Discovery controller, Base 2.4 */
+#define XNVME_DISCOVERY_NQN "nqn.2014-08.org.nvmexpress.discovery"
+
 #define XNVME_BE_QUEUE_STATE_NBYTES 256
 
 #define XNVME_BE_ASYNC_NBYTES 72

@@ -53,7 +53,6 @@ extern "C" {
 #include "libxnvme_spec_rdma.h"
 #include "libxnvme_spec_tcp.h"
 #include "libxnvme_spec.h"
-#include "libxnvme_spec_transports.h"
 #include "libxnvme_spec_fs.h"
 #include "libxnvme_cmd.h"
 #include "libxnvme_cmd_prep_adm.h"
