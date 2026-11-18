@@ -19,9 +19,8 @@
 static inline void
 _transport_discovery_walk_log(struct xnvme_transport_ctrlr *ctrlr, void *buf)
 {
-	struct xnvme_spec_discovery_log_page *log_page =
-		(struct xnvme_spec_discovery_log_page *)buf;
-	struct xnvme_spec_discovery_log_page_entry *entry;
+	struct xnvme_spec_base_log_discovery *log_page = buf;
+	struct xnvme_spec_base_discovery_log_page_entry *entry;
 	struct xnvme_transport_subsys *subsys;
 	uint64_t nentries;
 	uint64_t i;
@@ -48,9 +47,10 @@ _transport_discovery_walk_log(struct xnvme_transport_ctrlr *ctrlr, void *buf)
 	}
 
 	for (i = 0; i < nentries; ++i) {
-		entry = (struct xnvme_spec_discovery_log_page_entry
-				 *)((char *)log_page->first +
-				    i * sizeof(struct xnvme_spec_discovery_log_page_entry));
+		// The entries follow the header of the log page
+		entry = (struct xnvme_spec_base_discovery_log_page_entry *)((char *)buf +
+									    sizeof(*log_page) +
+									    i * sizeof(*entry));
 		TRANSPORT_DEBUG("INFO: Discovery Log Entry %" PRIu64 ":", i);
 		xnvme_transport_hexdump_range(TRANSPORT_DEBUG_CATEGORY, entry, sizeof(*entry));
 
@@ -69,13 +69,15 @@ _transport_discovery_walk_log(struct xnvme_transport_ctrlr *ctrlr, void *buf)
 		TRANSPORT_DEBUG("INFO: Discovery Log Entry %" PRIu64 " Details: subnqn=%s", i,
 				entry->subnqn);
 
-		subsys = xnvme_transport_ctrlr_find_first_subsys(ctrlr, entry->subnqn);
+		subsys = xnvme_transport_ctrlr_find_first_subsys(ctrlr,
+								 (const char *)entry->subnqn);
 		if (subsys) {
 			TRANSPORT_DEBUG("INFO: Found subsys for subnqn=%s", entry->subnqn);
 		} else {
 			TRANSPORT_DEBUG("INFO: No subsys found for subnqn=%s", entry->subnqn);
 
-			err = xnvme_transport_subsys_create(ctrlr, entry->subnqn, &subsys);
+			err = xnvme_transport_subsys_create(ctrlr, (const char *)entry->subnqn,
+							    &subsys);
 			if (err) {
 				TRANSPORT_ERROR("FAILED: xnvme_transport_subsys_create(), err: %d",
 						err);
@@ -88,22 +90,19 @@ int
 xnvme_transport_discovery_get_log(struct xnvme_transport_ctrlr *ctrlr,
 				  struct xnvme_transport_qpair *admin_qpair)
 {
+	struct xnvme_cmd_prep_adm_get_log_page_args args = {
+		.lid = XNVME_SPEC_BASE_LOG_PAGE_DISCOVERY,
+	};
 	struct xnvme_cmd_ctx ctx = {0};
-	union xnvme_spec_sqe *cmd = &ctx.cmd;
-	struct xnvme_spec_cmd_log *log = &ctx.cmd.log;
-	struct xnvme_spec_sgl_descriptor *sgl = &ctx.cmd.common.dptr.sgl;
 	void *buf;
 	void *handle;
 	int err;
 	uint64_t size;
 	uint32_t key;
-	uint32_t ndw;
-	uint64_t offset = 0;
 
-	xnvme_dev_get_cmd_ctx(admin_qpair->dev, &ctx);
-	size = sizeof(struct xnvme_spec_discovery_log_page) +
+	size = sizeof(struct xnvme_spec_base_log_discovery) +
 	       TRANSPORT_DISCOVERY_MAX_ENTRIES *
-		       sizeof(struct xnvme_spec_discovery_log_page_entry);
+		       sizeof(struct xnvme_spec_base_discovery_log_page_entry);
 	buf = calloc(1, size);
 	if (!buf) {
 		TRANSPORT_ERROR("FAILED: allocate buffer for discovery log");
@@ -115,30 +114,18 @@ xnvme_transport_discovery_get_log(struct xnvme_transport_ctrlr *ctrlr,
 		TRANSPORT_ERROR("FAILED: xnvme_transport_ctrlr_reg(), err: %d", err);
 		goto free_log_buffer;
 	}
-	cmd->common.opcode = XNVME_SPEC_ADM_OPC_LOG; // Get Log Page
-	cmd->common.nsid = 0;                        // For discovery log, NSID is 0
-	// No fused operation, SGL data transfer type
-	cmd->common.flags = xnvme_bits_set(cmd->common.flags, XNVME_SPEC_CMD_COMMON_FLAGS_PSDT,
-					   XNVME_SPEC_PSDT_SGL_MPTR_SGL);
 
-	ndw = (size >> 2) - 1;
-	log->cdw10 = xnvme_bits_set(log->cdw10, XNVME_SPEC_CMD_LOG_CDW10_NUMDL, ndw & 0xFFFF);
-	log->numdu = (ndw >> 16) & 0xFFFF;
-	TRANSPORT_DEBUG("INFO: size=%" PRIu64, size);
-	TRANSPORT_DEBUG("INFO: ndw: %u", ndw);
-	TRANSPORT_DEBUG("INFO: numdl: %" PRIu64 ", numdu: %u",
-			xnvme_bits_get(log->cdw10, XNVME_SPEC_CMD_LOG_CDW10_NUMDL), log->numdu);
-	log->cdw10 =
-		xnvme_bits_set(log->cdw10, XNVME_SPEC_CMD_LOG_CDW10_LID, XNVME_SPEC_LOG_DISCOVERY);
-	// Command Set Identifier
-	log->cdw14 = xnvme_bits_set(log->cdw14, XNVME_SPEC_CMD_LOG_CDW14_CSI, 0);
+	// NUMD is 0's based; NSID, CSI and the Log Page Offset stay zero
+	args.numd = (uint32_t)(size >> 2) - 1;
+	TRANSPORT_DEBUG("INFO: size=%" PRIu64 ", numd: %u", size, args.numd);
 
-	log->lpol = offset & 0xFFFFFFFF; // Log Page Offset Low
-	log->lpou = offset >> 32;        // Log Page Offset Upper
-
-	xnvme_transport_keyed_sgl_init(sgl, buf, size, key);
-	cmd->common.flags = xnvme_bits_set(cmd->common.flags, XNVME_SPEC_CMD_COMMON_FLAGS_PSDT,
-					   XNVME_SPEC_PSDT_SGL_MPTR_CONTIGUOUS);
+	xnvme_dev_get_cmd_ctx(admin_qpair->dev, &ctx);
+	err = xnvme_cmd_prep_adm_get_log_page(&ctx.cmd, &args);
+	if (err) {
+		TRANSPORT_ERROR("FAILED: xnvme_cmd_prep_adm_get_log_page(), err: %d", err);
+		goto deregister_log_buffer_mr;
+	}
+	xnvme_transport_sqe_set_keyed_sgl(&ctx.cmd, buf, size, key);
 
 	err = xnvme_transport_qpair_submit_sync(admin_qpair, &ctx);
 	if (err) {

@@ -74,8 +74,8 @@ Commands and features
 For each command, the generator writes the masks of the fields of its dwords
 and of its completion queue entry, named by the command, the dword and the
 acronym of the field, such as XNVME_SPEC_ADMIN_ABORT_CQE_DW0_IANP. The
-generator writes no struct for a command: union xnvme_spec_sqe of
-libxnvme_spec.h holds the dwords of a submission queue entry, and the command
+generator writes no struct for a command: union xnvme_cmd_sqe of
+libxnvme_cmd.h holds the dwords of a submission queue entry, and the command
 preps of toolbox/xnvme_cmd_prep.py prepare the commands. The commands of the
 Management Interface and PCIe Commands command sets of the Management
 Interface are not in a submission queue entry. The data model records their

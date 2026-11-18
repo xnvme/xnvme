@@ -30,7 +30,7 @@
 
 // [kernel]
 __global__ static void
-xnvme_cuda_io_kernel(struct xnvme_cuda_queue *qp, union xnvme_spec_sqe *cmds, size_t batch_size,
+xnvme_cuda_io_kernel(struct xnvme_cuda_queue *qp, union xnvme_cmd_sqe *cmds, size_t batch_size,
 		     unsigned rounds, int *errors)
 {
 	size_t tid = threadIdx.x;
@@ -91,7 +91,7 @@ main(int argc, char **argv)
 {
 	struct xnvme_opts opts = {};
 	struct xnvme_dev *dev = NULL;
-	union xnvme_spec_sqe *h_cmds = NULL, *d_cmds = NULL;
+	union xnvme_cmd_sqe *h_cmds = NULL, *d_cmds = NULL;
 	struct xnvme_cuda_queue *gpu_queue = NULL;
 	uint64_t phys;
 	uint32_t nsid;
@@ -102,6 +102,7 @@ main(int argc, char **argv)
 	const char *args[2] = {NULL, NULL};
 	int nargs = 0, qopts = 0;
 	long fail_at = -1;
+	uint64_t slba;
 	unsigned rounds = 1;
 	int compare = 0;
 	int err = 0;
@@ -201,7 +202,7 @@ main(int argc, char **argv)
 	}
 
 	/* Prepare one command per thread with physical PRP addresses */
-	h_cmds = (union xnvme_spec_sqe *)calloc(qdepth, sizeof(*h_cmds));
+	h_cmds = (union xnvme_cmd_sqe *)calloc(qdepth, sizeof(*h_cmds));
 	if (!h_cmds) {
 		err = -errno;
 		xnvme_cli_perr("calloc(h_cmds)", err);
@@ -211,16 +212,24 @@ main(int argc, char **argv)
 	for (size_t i = 0; i < qdepth; i++) {
 		xnvme_buf_vtophys(dev, buf + i * lba_nbytes, &phys);
 
-		h_cmds[i].common.opcode = XNVME_SPEC_NVM_OPC_READ;
+		h_cmds[i].common.cdw0 = xnvme_bits_set(
+			h_cmds[i].common.cdw0, XNVME_SPEC_BASE_COMMON_COMMAND_FORMAT_CDW0_OPC,
+			XNVME_SPEC_NVM_READ_OPCODE);
 		/* An LBA past the end of the namespace, which the controller fails */
-		h_cmds[i].nvm.slba =
-			(((long)i == fail_at) && !compare) ? xnvme_dev_get_ns(dev)->nsze : i;
+		slba = (((long)i == fail_at) && !compare) ? xnvme_dev_get_ns(dev)->nsze : i;
+		h_cmds[i].common.cdw10 = (uint32_t)slba;
+		h_cmds[i].common.cdw11 = (uint32_t)(slba >> 32);
 		if (((long)i == fail_at) && compare) {
-			h_cmds[i].common.opcode = XNVME_SPEC_NVM_OPC_COMPARE;
+			h_cmds[i].common.cdw0 =
+				xnvme_bits_set(h_cmds[i].common.cdw0,
+					       XNVME_SPEC_BASE_COMMON_COMMAND_FORMAT_CDW0_OPC,
+					       XNVME_SPEC_NVM_COMPARE_OPCODE);
 		}
 		h_cmds[i].common.nsid = nsid;
-		h_cmds[i].common.dptr.prp.prp1 = phys;
-		h_cmds[i].nvm.nlb = 0; /* nlb is zero-based; 0 means 1 LBA */
+		h_cmds[i].common.dptr.prp1_prp2.prp1 = phys;
+		/* nlb is zero-based; 0 means 1 LBA */
+		h_cmds[i].common.cdw12 =
+			xnvme_bits_set(h_cmds[i].common.cdw12, XNVME_SPEC_NVM_READ_CDW12_NLB, 0);
 	}
 
 	/* Copy commands to device memory before passing to the kernel */

@@ -13,6 +13,25 @@
 #include <libxnvme.h>
 
 /**
+ * The Starting LBA of a read, write or compare command, dwords 10 and 11
+ */
+static inline __host__ __device__ uint64_t
+sqe_get_slba(const union xnvme_cmd_sqe *cmd)
+{
+	return ((uint64_t)cmd->common.cdw11 << 32) | cmd->common.cdw10;
+}
+
+/**
+ * Set the Starting LBA of a read, write or compare command, dwords 10 and 11
+ */
+static inline __host__ __device__ void
+sqe_set_slba(union xnvme_cmd_sqe *cmd, uint64_t slba)
+{
+	cmd->common.cdw10 = (uint32_t)slba;
+	cmd->common.cdw11 = (uint32_t)(slba >> 32);
+}
+
+/**
  * GPU-resident NVMe IO example for HIP
  *
  * Demonstrates how to use the libxnvme_hip API to submit NVMe commands from a HIP kernel using a
@@ -33,7 +52,7 @@
 
 // [kernel]
 __global__ static void
-xnvme_hip_io_kernel(struct xnvme_hip_queue *qp, union xnvme_spec_sqe *cmds, size_t batch_size,
+xnvme_hip_io_kernel(struct xnvme_hip_queue *qp, union xnvme_cmd_sqe *cmds, size_t batch_size,
 		    unsigned rounds, int *errors)
 {
 	size_t tid = threadIdx.x;
@@ -134,8 +153,8 @@ exit:
 /* Submits 'opcode' for every command of the batch, 'rounds' times, from one HIP kernel; with
  * 'compare', thread 'fail_at' submits a Compare in place of a read */
 static int
-run_kernel(struct xnvme_hip_queue *gpu_queue, union xnvme_spec_sqe *h_cmds,
-	   union xnvme_spec_sqe *d_cmds, size_t qdepth, uint8_t opcode, unsigned rounds,
+run_kernel(struct xnvme_hip_queue *gpu_queue, union xnvme_cmd_sqe *h_cmds,
+	   union xnvme_cmd_sqe *d_cmds, size_t qdepth, uint8_t opcode, unsigned rounds,
 	   long fail_at, int compare, int *d_errors)
 {
 	int fail_status = XNVME_STATUS_CODE_LBA_RANGE;
@@ -145,13 +164,18 @@ run_kernel(struct xnvme_hip_queue *gpu_queue, union xnvme_spec_sqe *h_cmds,
 	int err = 0;
 
 	for (size_t i = 0; i < qdepth; i++) {
-		h_cmds[i].common.opcode = opcode;
+		h_cmds[i].common.cdw0 = (uint32_t)xnvme_bits_set(
+			h_cmds[i].common.cdw0, XNVME_SPEC_BASE_COMMON_COMMAND_FORMAT_CDW0_OPC,
+			opcode);
 	}
 	if (compare && (fail_at >= 0)) {
-		if (opcode != XNVME_SPEC_NVM_OPC_READ) {
+		if (opcode != XNVME_SPEC_NVM_READ_OPCODE) {
 			fail_status = 0;
 		} else {
-			h_cmds[fail_at].common.opcode = XNVME_SPEC_NVM_OPC_COMPARE;
+			h_cmds[fail_at].common.cdw0 = (uint32_t)xnvme_bits_set(
+				h_cmds[fail_at].common.cdw0,
+				XNVME_SPEC_BASE_COMMON_COMMAND_FORMAT_CDW0_OPC,
+				XNVME_SPEC_NVM_COMPARE_OPCODE);
 			fail_status = STATUS_COMPARE_FAILURE;
 		}
 	}
@@ -197,7 +221,7 @@ main(int argc, char **argv)
 {
 	struct xnvme_opts opts = {};
 	struct xnvme_dev *dev = NULL;
-	union xnvme_spec_sqe *h_cmds = NULL, *d_cmds = NULL;
+	union xnvme_cmd_sqe *h_cmds = NULL, *d_cmds = NULL;
 	struct xnvme_hip_queue *gpu_queue = NULL;
 	uint64_t phys;
 	uint32_t nsid;
@@ -297,7 +321,7 @@ main(int argc, char **argv)
 	}
 
 	/* Prepare one command per thread with physical PRP addresses */
-	h_cmds = (union xnvme_spec_sqe *)calloc(qdepth, sizeof(*h_cmds));
+	h_cmds = (union xnvme_cmd_sqe *)calloc(qdepth, sizeof(*h_cmds));
 	if (!h_cmds) {
 		err = -errno;
 		xnvme_cli_perr("calloc(h_cmds)", err);
@@ -312,11 +336,13 @@ main(int argc, char **argv)
 		}
 
 		/* An LBA past the end of the namespace, which the controller fails */
-		h_cmds[i].nvm.slba =
-			(((long)i == fail_at) && !compare) ? xnvme_dev_get_ns(dev)->nsze : i;
+		sqe_set_slba(&h_cmds[i],
+			     (((long)i == fail_at) && !compare) ? xnvme_dev_get_ns(dev)->nsze : i);
 		h_cmds[i].common.nsid = nsid;
-		h_cmds[i].common.dptr.prp.prp1 = phys;
-		h_cmds[i].nvm.nlb = 0; /* nlb is zero-based; 0 means 1 LBA */
+		h_cmds[i].common.dptr.prp1_prp2.prp1 = phys;
+		h_cmds[i].common.cdw12 = (uint32_t)xnvme_bits_set(
+			h_cmds[i].common.cdw12, XNVME_SPEC_NVM_READ_CDW12_NLB,
+			0); /* nlb is zero-based; 0 means 1 LBA */
 	}
 
 	/* Copy commands to device memory before passing to the kernel */
@@ -348,7 +374,7 @@ main(int argc, char **argv)
 			xnvme_cli_perr("hipMemcpy(pattern)", err);
 			goto exit;
 		}
-		err = run_kernel(gpu_queue, h_cmds, d_cmds, qdepth, XNVME_SPEC_NVM_OPC_WRITE,
+		err = run_kernel(gpu_queue, h_cmds, d_cmds, qdepth, XNVME_SPEC_NVM_WRITE_OPCODE,
 				 rounds, fail_at, compare, d_errors);
 		if (err) {
 			goto exit;
@@ -361,7 +387,7 @@ main(int argc, char **argv)
 		xnvme_cli_perr("hipMemset(buf)", err);
 		goto exit;
 	}
-	err = run_kernel(gpu_queue, h_cmds, d_cmds, qdepth, XNVME_SPEC_NVM_OPC_READ, rounds,
+	err = run_kernel(gpu_queue, h_cmds, d_cmds, qdepth, XNVME_SPEC_NVM_READ_OPCODE, rounds,
 			 fail_at, compare, d_errors);
 	if (err) {
 		goto exit;

@@ -11,6 +11,25 @@
 
 extern "C" {
 #include "xnvmeperf.h"
+
+/**
+ * The Starting LBA of a read, write or compare command, dwords 10 and 11
+ */
+static inline __host__ __device__ uint64_t
+sqe_get_slba(const union xnvme_cmd_sqe *cmd)
+{
+	return ((uint64_t)cmd->common.cdw11 << 32) | cmd->common.cdw10;
+}
+
+/**
+ * Set the Starting LBA of a read, write or compare command, dwords 10 and 11
+ */
+static inline __host__ __device__ void
+sqe_set_slba(union xnvme_cmd_sqe *cmd, uint64_t slba)
+{
+	cmd->common.cdw10 = (uint32_t)slba;
+	cmd->common.cdw11 = (uint32_t)(slba >> 32);
+}
 }
 
 /**
@@ -24,11 +43,11 @@ extern "C" {
  * sequentially by qdepth * nlbas per round, wrapping at the device boundary.
  */
 __global__ static void
-xnvmeperf_hip_kernel_seq(struct xnvme_hip_queue **qps, union xnvme_spec_sqe *cmds,
+xnvmeperf_hip_kernel_seq(struct xnvme_hip_queue **qps, union xnvme_cmd_sqe *cmds,
 			 uint64_t *nblocks, uint16_t nlbas, volatile int *stop,
 			 uint64_t *out_rounds, uint64_t *out_failed)
 {
-	union xnvme_spec_sqe cmd;
+	union xnvme_cmd_sqe cmd;
 	uint64_t cap, offset, rounds = 0, failed = 0;
 	__shared__ int s_stop;
 	int err;
@@ -53,7 +72,7 @@ xnvmeperf_hip_kernel_seq(struct xnvme_hip_queue **qps, union xnvme_spec_sqe *cmd
 			break;
 		}
 
-		cmd.nvm.slba = offset;
+		sqe_set_slba(&cmd, offset);
 
 		offset += (uint64_t)qdepth * nlbas;
 		if (offset >= cap * (uint64_t)nlbas) {
@@ -82,11 +101,11 @@ xnvmeperf_hip_kernel_seq(struct xnvme_hip_queue **qps, union xnvme_spec_sqe *cmd
  * LBA each round using an independent per-thread LCG seeded from seeds.
  */
 __global__ static void
-xnvmeperf_hip_kernel_rand(struct xnvme_hip_queue **qps, union xnvme_spec_sqe *cmds,
+xnvmeperf_hip_kernel_rand(struct xnvme_hip_queue **qps, union xnvme_cmd_sqe *cmds,
 			  uint64_t *nblocks, uint16_t nlbas, uint64_t *seeds, volatile int *stop,
 			  uint64_t *out_rounds, uint64_t *out_failed)
 {
-	union xnvme_spec_sqe cmd;
+	union xnvme_cmd_sqe cmd;
 	uint64_t cap, slba, seed, rounds = 0, failed = 0;
 	__shared__ int s_stop;
 	int err;
@@ -112,7 +131,7 @@ xnvmeperf_hip_kernel_rand(struct xnvme_hip_queue **qps, union xnvme_spec_sqe *cm
 		seed = seed * 6364136223846793005ULL + 1442695040888963407ULL;
 		slba = ((seed >> 33) % cap) * (uint64_t)nlbas;
 
-		cmd.nvm.slba = slba;
+		sqe_set_slba(&cmd, slba);
 
 		err = xnvme_hip_cmd_io(qps[bid], &cmd, tid, qdepth);
 
@@ -237,7 +256,7 @@ err_free_allocs:
 static int
 xnvmeperf_hip_fill_cmds(struct xnvme_dev *dev, uint32_t iosize, uint32_t qdepth, uint8_t opcode,
 			uint32_t nsid, uint16_t nlb, void **bufs, void **prp_bufs,
-			union xnvme_spec_sqe *h_cmds)
+			union xnvme_cmd_sqe *h_cmds)
 {
 	uint64_t prp1, prp2, prp_list_phys, page_phys, npages, *prp_list = NULL;
 	uint32_t pagesize;
@@ -269,10 +288,13 @@ xnvmeperf_hip_fill_cmds(struct xnvme_dev *dev, uint32_t iosize, uint32_t qdepth,
 			goto done;
 		}
 
-		h_cmds[i].common.opcode = opcode;
+		h_cmds[i].common.cdw0 = (uint32_t)xnvme_bits_set(
+			h_cmds[i].common.cdw0, XNVME_SPEC_BASE_COMMON_COMMAND_FORMAT_CDW0_OPC,
+			opcode);
 		h_cmds[i].common.nsid = nsid;
-		h_cmds[i].nvm.nlb = nlb;
-		h_cmds[i].common.dptr.prp.prp1 = prp1;
+		h_cmds[i].common.cdw12 = (uint32_t)xnvme_bits_set(
+			h_cmds[i].common.cdw12, XNVME_SPEC_NVM_READ_CDW12_NLB, nlb);
+		h_cmds[i].common.dptr.prp1_prp2.prp1 = prp1;
 
 		if (npages == 2) {
 			err = xnvme_buf_vtophys(dev, (char *)bufs[i] + pagesize, &prp2);
@@ -280,7 +302,7 @@ xnvmeperf_hip_fill_cmds(struct xnvme_dev *dev, uint32_t iosize, uint32_t qdepth,
 				xnvme_cli_perr("Failed: xnvme_buf_vtophys()", err);
 				goto done;
 			}
-			h_cmds[i].common.dptr.prp.prp2 = prp2;
+			h_cmds[i].common.dptr.prp1_prp2.prp2 = prp2;
 		} else if (npages > 2) {
 			for (uint64_t p = 1; p < npages; p++) {
 				err = xnvme_buf_vtophys(dev, (char *)bufs[i] + p * pagesize,
@@ -308,7 +330,7 @@ xnvmeperf_hip_fill_cmds(struct xnvme_dev *dev, uint32_t iosize, uint32_t qdepth,
 				goto done;
 			}
 
-			h_cmds[i].common.dptr.prp.prp2 = prp_list_phys;
+			h_cmds[i].common.dptr.prp1_prp2.prp2 = prp_list_phys;
 		}
 	}
 
@@ -320,7 +342,7 @@ done:
 static int
 xnvmeperf_hip_build_cmds(struct xnvme_dev **devs, int ndevs, uint32_t iosize, uint32_t qdepth,
 			 uint8_t opcode, uint32_t nqueues, void ***bufs, void ***prp_bufs,
-			 union xnvme_spec_sqe *h_cmds)
+			 union xnvme_cmd_sqe *h_cmds)
 {
 	struct xnvme_dev *dev;
 	uint32_t nsid, qi;
@@ -436,13 +458,13 @@ xnvmeperf_hip_cleanup(struct xnvme_dev **devs, int ndevs, uint32_t nqueues, uint
  * random kernel when h_seeds is non-NULL, sequential otherwise.
  */
 static int
-xnvmeperf_hip_launch(struct xnvme_hip_queue **h_qps, union xnvme_spec_sqe *h_cmds,
+xnvmeperf_hip_launch(struct xnvme_hip_queue **h_qps, union xnvme_cmd_sqe *h_cmds,
 		     uint64_t *h_seeds, uint32_t nqueues, uint64_t *h_nblocks, uint16_t nlbas,
 		     uint32_t runtime_secs, unsigned int qdepth, uint64_t *h_rounds,
 		     uint64_t *h_failed, float *elapsed_ms)
 {
 	struct xnvme_hip_queue **d_qps = NULL;
-	union xnvme_spec_sqe *d_cmds = NULL;
+	union xnvme_cmd_sqe *d_cmds = NULL;
 	uint64_t *d_seeds = NULL, *d_nblocks = NULL, *d_rounds = NULL, *d_failed = NULL;
 	void *d_stop;
 	int *h_stop = NULL;
@@ -606,7 +628,7 @@ xnvmeperf_hip_run_io(struct xnvme_dev **devs, const struct xnvmeperf_args *args,
 		     uint64_t *rounds_per_dev, uint64_t *failed_per_dev, float *elapsed_ms)
 {
 	struct xnvme_hip_queue **h_qps;
-	union xnvme_spec_sqe *h_cmds;
+	union xnvme_cmd_sqe *h_cmds;
 	void ***bufs, ***prp_bufs;
 	uint64_t *nblocks, *rounds, *failed, *h_seeds = NULL;
 	uint32_t total_queues;
@@ -616,17 +638,17 @@ xnvmeperf_hip_run_io(struct xnvme_dev **devs, const struct xnvmeperf_args *args,
 
 	switch (args->pattern) {
 	case IOPATTERN_READ:
-		opcode = XNVME_SPEC_NVM_OPC_READ;
+		opcode = XNVME_SPEC_NVM_READ_OPCODE;
 		break;
 	case IOPATTERN_WRITE:
-		opcode = XNVME_SPEC_NVM_OPC_WRITE;
+		opcode = XNVME_SPEC_NVM_WRITE_OPCODE;
 		break;
 	case IOPATTERN_RANDREAD:
-		opcode = XNVME_SPEC_NVM_OPC_READ;
+		opcode = XNVME_SPEC_NVM_READ_OPCODE;
 		random = 1;
 		break;
 	case IOPATTERN_RANDWRITE:
-		opcode = XNVME_SPEC_NVM_OPC_WRITE;
+		opcode = XNVME_SPEC_NVM_WRITE_OPCODE;
 		random = 1;
 		break;
 	default:
@@ -645,7 +667,7 @@ xnvmeperf_hip_run_io(struct xnvme_dev **devs, const struct xnvmeperf_args *args,
 	total_queues = (uint32_t)args->ndevs * args->nqueues;
 	/* Flat arrays; device d owns slots [d*nqueues .. (d+1)*nqueues). */
 	h_qps = (struct xnvme_hip_queue **)calloc(total_queues, sizeof(*h_qps));
-	h_cmds = (union xnvme_spec_sqe *)calloc(total_queues * args->qdepth, sizeof(*h_cmds));
+	h_cmds = (union xnvme_cmd_sqe *)calloc(total_queues * args->qdepth, sizeof(*h_cmds));
 	bufs = (void ***)calloc(total_queues, sizeof(*bufs));
 	prp_bufs = (void ***)calloc(total_queues, sizeof(*prp_bufs));
 	nblocks = (uint64_t *)calloc(total_queues, sizeof(*nblocks));
@@ -718,20 +740,20 @@ cleanup:
  * because xnvme_hip_cmd_io() contains a __syncthreads() internally.
  */
 __global__ static void
-xnvmeperf_hip_kernel_verify_round(struct xnvme_hip_queue **qps, union xnvme_spec_sqe *cmds,
+xnvmeperf_hip_kernel_verify_round(struct xnvme_hip_queue **qps, union xnvme_cmd_sqe *cmds,
 				  int *out_err)
 {
 	const size_t bid = blockIdx.x;
 	const size_t tid = threadIdx.x;
 	const size_t qdepth = blockDim.x;
-	union xnvme_spec_sqe cmd = cmds[bid * qdepth + tid];
+	union xnvme_cmd_sqe cmd = cmds[bid * qdepth + tid];
 
 	out_err[bid * qdepth + tid] = xnvme_hip_cmd_io(qps[bid], &cmd, tid, qdepth);
 }
 
 static int
-verify_dispatch(struct xnvme_hip_queue **d_qps, union xnvme_spec_sqe *h_cmds,
-		union xnvme_spec_sqe *d_cmds, int *d_errs, int *h_errs, uint32_t nqueues,
+verify_dispatch(struct xnvme_hip_queue **d_qps, union xnvme_cmd_sqe *h_cmds,
+		union xnvme_cmd_sqe *d_cmds, int *d_errs, int *h_errs, uint32_t nqueues,
 		uint32_t qdepth, const char *phase)
 {
 	uint32_t total = nqueues * qdepth;
@@ -770,7 +792,7 @@ extern "C" int
 xnvmeperf_hip_verify_io(struct xnvme_dev **devs, const struct xnvmeperf_args *args)
 {
 	struct xnvme_hip_queue **h_qps, **d_qps = NULL;
-	union xnvme_spec_sqe *h_cmds, *d_cmds = NULL;
+	union xnvme_cmd_sqe *h_cmds, *d_cmds = NULL;
 	void ***bufs, ***prp_bufs;
 	void *cmp_buf;
 	uint32_t threads_per_dev, total_threads, total_queues;
@@ -791,7 +813,7 @@ xnvmeperf_hip_verify_io(struct xnvme_dev **devs, const struct xnvmeperf_args *ar
 	total_queues = (uint32_t)args->ndevs * args->nqueues;
 
 	h_qps = (struct xnvme_hip_queue **)calloc(total_queues, sizeof(*h_qps));
-	h_cmds = (union xnvme_spec_sqe *)calloc(total_threads, sizeof(*h_cmds));
+	h_cmds = (union xnvme_cmd_sqe *)calloc(total_threads, sizeof(*h_cmds));
 	bufs = (void ***)calloc(total_queues, sizeof(*bufs));
 	prp_bufs = (void ***)calloc(total_queues, sizeof(*prp_bufs));
 	h_errs = (int *)malloc(total_threads * sizeof(*h_errs));
@@ -811,7 +833,7 @@ xnvmeperf_hip_verify_io(struct xnvme_dev **devs, const struct xnvmeperf_args *ar
 	}
 
 	err = xnvmeperf_hip_build_cmds(devs, args->ndevs, args->iosize, args->qdepth,
-				       XNVME_SPEC_NVM_OPC_WRITE, args->nqueues, bufs, prp_bufs,
+				       XNVME_SPEC_NVM_WRITE_OPCODE, args->nqueues, bufs, prp_bufs,
 				       h_cmds);
 	if (err) {
 		xnvme_cli_perr("Failed: xnvmeperf_hip_build_cmds()", err);
@@ -839,9 +861,9 @@ xnvmeperf_hip_verify_io(struct xnvme_dev **devs, const struct xnvmeperf_args *ar
 	}
 
 	for (uint32_t idx = 0; idx < total_threads; idx++) {
-		h_cmds[idx].nvm.slba = (uint64_t)idx * nlbas;
+		sqe_set_slba(&h_cmds[idx], (uint64_t)idx * nlbas);
 		err = fill_pattern(bufs[idx / args->qdepth][idx % args->qdepth], args->iosize,
-				   h_cmds[idx].nvm.slba, nlbas);
+				   sqe_get_slba(&h_cmds[idx]), nlbas);
 		if (err) {
 			xnvme_cli_perr("Failed: fill_pattern()", err);
 			goto cleanup;
@@ -858,7 +880,9 @@ xnvmeperf_hip_verify_io(struct xnvme_dev **devs, const struct xnvmeperf_args *ar
 	/* Read back through the same GPU queue path, into cleared buffers, so that a read
 	 * which moves no data cannot pass for one that returned the pattern */
 	for (uint32_t idx = 0; idx < total_threads; idx++) {
-		h_cmds[idx].common.opcode = XNVME_SPEC_NVM_OPC_READ;
+		h_cmds[idx].common.cdw0 = (uint32_t)xnvme_bits_set(
+			h_cmds[idx].common.cdw0, XNVME_SPEC_BASE_COMMON_COMMAND_FORMAT_CDW0_OPC,
+			XNVME_SPEC_NVM_READ_OPCODE);
 		herr = hipMemset(bufs[idx / args->qdepth][idx % args->qdepth], 0, args->iosize);
 		if (herr != hipSuccess) {
 			fprintf(stderr, "Failed: hipMemset(): %s\n", hipGetErrorString(herr));
@@ -885,7 +909,8 @@ xnvmeperf_hip_verify_io(struct xnvme_dev **devs, const struct xnvmeperf_args *ar
 			uint32_t t = i % args->qdepth;
 			size_t diff = 0;
 
-			err = fill_pattern(cmp_buf, args->iosize, h_cmds[idx].nvm.slba, nlbas);
+			err = fill_pattern(cmp_buf, args->iosize, sqe_get_slba(&h_cmds[idx]),
+					   nlbas);
 			if (err) {
 				fprintf(stderr,
 					"Failed: fill_pattern() for dev=%s q=%u t=%u, err: %d\n",
@@ -904,7 +929,7 @@ xnvmeperf_hip_verify_io(struct xnvme_dev **devs, const struct xnvmeperf_args *ar
 			if (diff) {
 				fprintf(stderr, "  MISMATCH at dev=%s q=%u t=%u slba=%lu\n",
 					args->dev_uris[d], q, t,
-					(unsigned long)h_cmds[idx].nvm.slba);
+					(unsigned long)sqe_get_slba(&h_cmds[idx]));
 				mismatches++;
 			}
 		}
