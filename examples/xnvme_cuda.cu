@@ -181,7 +181,8 @@ main(int argc, char **argv)
 	lba_nbytes = xnvme_dev_get_geo(dev)->lba_nbytes;
 	nsid = xnvme_dev_get_nsid(dev);
 	if (compare && (fail_at >= 0) &&
-	    !(xnvme_dev_get_ctrlr(dev)->oncs & XNVME_SPEC_IDFY_CTRLR_ONCS_COMPARE)) {
+	    !xnvme_bits_get(xnvme_dev_get_ctrlr(dev)->oncs,
+			    XNVME_SPEC_BASE_IDENTIFY_CONTROLLER_ONCS_NVMCMPS)) {
 		err = -ENOTSUP;
 		xnvme_cli_perr("the controller does not support Compare", err);
 		goto exit;
@@ -280,8 +281,8 @@ main(int argc, char **argv)
 
 	for (size_t i = 0; i < qdepth; i++) {
 		int expected = ((long)i != fail_at) ? 0
-			       : compare            ? STATUS_COMPARE_FAILURE
-						    : XNVME_STATUS_CODE_LBA_RANGE;
+			       : compare ? STATUS_COMPARE_FAILURE
+					 : XNVME_SPEC_NVM_GENERIC_COMMAND_STATUS_LBA_OUT_OF_RANGE;
 
 		if (h_errors[i] != expected) {
 			fprintf(stderr, "thread %zu: status %d, expected %d\n", i, h_errors[i],
