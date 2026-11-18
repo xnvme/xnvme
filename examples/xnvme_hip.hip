@@ -157,7 +157,7 @@ run_kernel(struct xnvme_hip_queue *gpu_queue, union xnvme_cmd_sqe *h_cmds,
 	   union xnvme_cmd_sqe *d_cmds, size_t qdepth, uint8_t opcode, unsigned rounds,
 	   long fail_at, int compare, int *d_errors)
 {
-	int fail_status = XNVME_STATUS_CODE_LBA_RANGE;
+	int fail_status = XNVME_SPEC_NVM_GENERIC_COMMAND_STATUS_LBA_OUT_OF_RANGE;
 
 	int h_errors[64] = {0};
 	hipError_t herr;
