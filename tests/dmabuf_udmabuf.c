@@ -98,8 +98,20 @@ nvm_rw(struct xnvme_dev *dev, int wr, char *buf, uint64_t nbytes)
 		int err;
 
 		xnvme_dev_get_cmd_ctx(dev, &ctx);
-		err = wr ? xnvme_nvm_write(&ctx, nsid, slba, nlb, buf + off, NULL)
-			 : xnvme_nvm_read(&ctx, nsid, slba, nlb, buf + off, NULL);
+		if (wr) {
+			struct xnvme_cmd_prep_nvm_write_args args = {
+				.nsid = nsid, .slba = slba, .nlb = nlb};
+
+			err = xnvme_cmd_prep_nvm_write(&ctx.cmd, &args);
+		} else {
+			struct xnvme_cmd_prep_nvm_read_args args = {
+				.nsid = nsid, .slba = slba, .nlb = nlb};
+
+			err = xnvme_cmd_prep_nvm_read(&ctx.cmd, &args);
+		}
+		if (!err) {
+			err = xnvme_cmd_pass(&ctx, buf + off, len, NULL, 0);
+		}
 		if (err || xnvme_cmd_ctx_cpl_status(&ctx)) {
 			xnvme_cli_pinf("FAILED: %s at offset %" PRIu64 "; err(%d)",
 				       wr ? "write" : "read", off, err);
@@ -224,14 +236,20 @@ check_mixed_iov(struct xnvme_dev *dev, char *hbuf, char *vaddr)
 	size_t nbytes = geo->lba_nbytes > 4096 ? geo->lba_nbytes : 4096;
 	struct iovec dvec[2] = {{.iov_base = hbuf, .iov_len = nbytes},
 				{.iov_base = vaddr, .iov_len = nbytes}};
+	struct xnvme_cmd_prep_nvm_read_args args = {
+		.nsid = xnvme_dev_get_nsid(dev),
+		.slba = 0,
+		.nlb = (uint16_t)(2 * nbytes / geo->lba_nbytes - 1),
+	};
 	struct xnvme_cmd_ctx ctx = {0};
 	int err;
 
 	xnvme_dev_get_cmd_ctx(dev, &ctx);
-	ctx.cmd.common.opcode = XNVME_SPEC_NVM_OPC_READ;
-	ctx.cmd.common.nsid = xnvme_dev_get_nsid(dev);
-	ctx.cmd.nvm.slba = 0;
-	ctx.cmd.nvm.nlb = (uint16_t)(2 * nbytes / geo->lba_nbytes - 1);
+	err = xnvme_cmd_prep_nvm_read(&ctx.cmd, &args);
+	if (err) {
+		xnvme_cli_perr("xnvme_cmd_prep_nvm_read()", err);
+		return err;
+	}
 	err = xnvme_cmd_pass_iov(&ctx, dvec, 2, 2 * nbytes, NULL, 0);
 	if (err != -EINVAL) {
 		xnvme_cli_pinf("FAILED: a vector over the heap and a dma-buf; err(%d)", err);
@@ -248,17 +266,19 @@ check_iov(struct xnvme_dev *dev, const char *expected, char *vaddr)
 	size_t nbytes = geo->lba_nbytes > 4096 ? geo->lba_nbytes : 4096;
 	struct iovec dvec[2] = {{.iov_base = vaddr + 2 * nbytes, .iov_len = nbytes},
 				{.iov_base = vaddr, .iov_len = nbytes}};
+	struct xnvme_cmd_prep_nvm_read_args args = {
+		.nsid = xnvme_dev_get_nsid(dev),
+		.slba = 0,
+		.nlb = (uint16_t)(2 * nbytes / geo->lba_nbytes - 1),
+	};
 	struct xnvme_cmd_ctx ctx = {0};
 	int err;
 
 	fill_complement(vaddr + 2 * nbytes, expected, nbytes);
 	fill_complement(vaddr, expected + nbytes, nbytes);
 	xnvme_dev_get_cmd_ctx(dev, &ctx);
-	ctx.cmd.common.opcode = XNVME_SPEC_NVM_OPC_READ;
-	ctx.cmd.common.nsid = xnvme_dev_get_nsid(dev);
-	ctx.cmd.nvm.slba = 0;
-	ctx.cmd.nvm.nlb = (uint16_t)(2 * nbytes / geo->lba_nbytes - 1);
-	err = xnvme_cmd_pass_iov(&ctx, dvec, 2, 2 * nbytes, NULL, 0);
+	err = xnvme_cmd_prep_nvm_read(&ctx.cmd, &args);
+	err = err ? err : xnvme_cmd_pass_iov(&ctx, dvec, 2, 2 * nbytes, NULL, 0);
 	if (err || xnvme_cmd_ctx_cpl_status(&ctx)) {
 		xnvme_cli_pinf("FAILED: a read into a vector over the dma-buf; err(%d)", err);
 		return err ? err : -EIO;
@@ -513,6 +533,11 @@ check_untranslated_async(struct xnvme_dev *dev, char *vaddr, char *host)
 {
 	const struct xnvme_geo *geo = xnvme_dev_get_geo(dev);
 	struct iovec dvec[1] = {{.iov_base = vaddr, .iov_len = geo->lba_nbytes}};
+	struct xnvme_cmd_prep_nvm_read_args one = {.nsid = xnvme_dev_get_nsid(dev)};
+	struct xnvme_cmd_prep_nvm_read_args two = {
+		.nsid = xnvme_dev_get_nsid(dev),
+		.nlb = (uint16_t)(8192 / geo->lba_nbytes - 1),
+	};
 	struct xnvme_queue *queue = NULL;
 	struct xnvme_cmd_ctx *ctx;
 	int err;
@@ -525,10 +550,11 @@ check_untranslated_async(struct xnvme_dev *dev, char *vaddr, char *host)
 	xnvme_queue_set_cb(queue, cb_put, NULL);
 
 	ctx = xnvme_queue_get_cmd_ctx(queue);
-	ctx->cmd.common.opcode = XNVME_SPEC_NVM_OPC_READ;
-	ctx->cmd.common.nsid = xnvme_dev_get_nsid(dev);
-	ctx->cmd.nvm.slba = 0;
-	ctx->cmd.nvm.nlb = 0;
+	err = xnvme_cmd_prep_nvm_read(&ctx->cmd, &one);
+	if (err) {
+		xnvme_cli_perr("xnvme_cmd_prep_nvm_read()", err);
+		goto exit;
+	}
 	err = xnvme_cmd_pass_iov(ctx, dvec, 1, geo->lba_nbytes, NULL, 0);
 	if (err != -EINVAL) {
 		xnvme_cli_pinf("FAILED: a vector over the dma-buf on a queue; err(%d)", err);
@@ -538,10 +564,11 @@ check_untranslated_async(struct xnvme_dev *dev, char *vaddr, char *host)
 	xnvme_queue_put_cmd_ctx(queue, ctx);
 
 	ctx = xnvme_queue_get_cmd_ctx(queue);
-	ctx->cmd.common.opcode = XNVME_SPEC_NVM_OPC_READ;
-	ctx->cmd.common.nsid = xnvme_dev_get_nsid(dev);
-	ctx->cmd.nvm.slba = 0;
-	ctx->cmd.nvm.nlb = (uint16_t)(8192 / geo->lba_nbytes - 1);
+	err = xnvme_cmd_prep_nvm_read(&ctx->cmd, &two);
+	if (err) {
+		xnvme_cli_perr("xnvme_cmd_prep_nvm_read()", err);
+		goto exit;
+	}
 	err = xnvme_cmd_pass(ctx, host, 8192, NULL, 0);
 	if (err != -EINVAL) {
 		xnvme_cli_pinf("FAILED: host memory running into a dma-buf on a queue; err(%d)",
@@ -564,19 +591,29 @@ check_untranslated_sync(struct xnvme_dev *dev, char *vaddr)
 {
 	const struct xnvme_geo *geo = xnvme_dev_get_geo(dev);
 	struct iovec dvec[1] = {{.iov_base = vaddr, .iov_len = geo->lba_nbytes}};
+	struct xnvme_cmd_prep_nvm_read_args read = {.nsid = xnvme_dev_get_nsid(dev)};
+	struct xnvme_cmd_prep_adm_identify_args idfy = {.cns = XNVME_SPEC_IDFY_CTRLR};
 	struct xnvme_cmd_ctx ctx = {0};
 	int err;
 
 	xnvme_dev_get_cmd_ctx(dev, &ctx);
-	err = xnvme_nvm_read(&ctx, xnvme_dev_get_nsid(dev), 0, 0, vaddr, NULL);
+	err = xnvme_cmd_prep_nvm_read(&ctx.cmd, &read);
+	if (err) {
+		xnvme_cli_perr("xnvme_cmd_prep_nvm_read()", err);
+		return err;
+	}
+	err = xnvme_cmd_pass(&ctx, vaddr, geo->lba_nbytes, NULL, 0);
 	if (err != -EINVAL) {
 		xnvme_cli_pinf("FAILED: a synchronous read into the dma-buf; err(%d)", err);
 		return err ? err : -EIO;
 	}
 
 	xnvme_dev_get_cmd_ctx(dev, &ctx);
-	ctx.cmd.common.opcode = XNVME_SPEC_NVM_OPC_READ;
-	ctx.cmd.common.nsid = xnvme_dev_get_nsid(dev);
+	err = xnvme_cmd_prep_nvm_read(&ctx.cmd, &read);
+	if (err) {
+		xnvme_cli_perr("xnvme_cmd_prep_nvm_read()", err);
+		return err;
+	}
 	err = xnvme_cmd_pass_iov(&ctx, dvec, 1, geo->lba_nbytes, NULL, 0);
 	if (err != -EINVAL) {
 		xnvme_cli_pinf(
@@ -585,7 +622,12 @@ check_untranslated_sync(struct xnvme_dev *dev, char *vaddr)
 	}
 
 	xnvme_dev_get_cmd_ctx(dev, &ctx);
-	err = xnvme_adm_idfy_ctrlr(&ctx, (void *)vaddr);
+	err = xnvme_cmd_prep_adm_identify(&ctx.cmd, &idfy);
+	if (err) {
+		xnvme_cli_perr("xnvme_cmd_prep_adm_identify()", err);
+		return err;
+	}
+	err = xnvme_cmd_pass_admin(&ctx, vaddr, 4096, NULL, 0);
 	if (err != -EINVAL) {
 		xnvme_cli_pinf("FAILED: an admin command into the dma-buf; err(%d)", err);
 		return err ? err : -EIO;
