@@ -423,7 +423,8 @@ exit:
 static int
 check_admin(struct xnvme_dev *dev, char *vaddr)
 {
-	struct xnvme_cmd_prep_adm_identify_args args = {.cns = XNVME_SPEC_IDFY_CTRLR};
+	struct xnvme_cmd_prep_adm_identify_args args = {
+		.cns = XNVME_SPEC_BASE_CNS_IDENTIFY_CONTROLLER_DATA_STRUCTURE};
 	struct xnvme_cmd_ctx ctx = {0};
 	char *idfy;
 	int err;
@@ -779,7 +780,8 @@ check_untranslated_sync(struct xnvme_dev *dev, char *vaddr)
 	const struct xnvme_geo *geo = xnvme_dev_get_geo(dev);
 	struct iovec dvec[1] = {{.iov_base = vaddr, .iov_len = geo->lba_nbytes}};
 	struct xnvme_cmd_prep_nvm_read_args read = {.nsid = xnvme_dev_get_nsid(dev)};
-	struct xnvme_cmd_prep_adm_identify_args idfy = {.cns = XNVME_SPEC_IDFY_CTRLR};
+	struct xnvme_cmd_prep_adm_identify_args idfy = {
+		.cns = XNVME_SPEC_BASE_CNS_IDENTIFY_CONTROLLER_DATA_STRUCTURE};
 	struct xnvme_cmd_ctx ctx = {0};
 	int err;
 
