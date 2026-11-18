@@ -27,9 +27,10 @@
 #define TRANSPORT_FABRIC_CAP_TO_UNIT_NS (500ULL * 1000000ULL)
 #define TRANSPORT_FABRIC_READY_TIMEOUT_NS (5ULL * 1000000000ULL)
 
-// Fabrics specific status codes
-#define TRANSPORT_FABRIC_SCT_COMMAND_SPECIFIC 0x1
-#define TRANSPORT_FABRIC_SC_CONNECT_INVALID_PARAMS 0x82
+// The bits of AUTHREQ and IATTR in the Connect response; the generated spec headers have SCS only
+#define TRANSPORT_FABRIC_CONNECT_AUTHREQ_ATR 0x2
+#define TRANSPORT_FABRIC_CONNECT_AUTHREQ_ASCR 0x4
+#define TRANSPORT_FABRIC_CONNECT_IATTR_IPS 0x1
 
 // Minimum retry interval for ready state in nanoseconds, 100us min, 5ms max
 #define TRANSPORT_FABRIC_RETRY_MIN_NS (100ULL * 1000ULL)
@@ -55,15 +56,6 @@ static pthread_once_t g_transport_fabric_host_once = PTHREAD_ONCE_INIT;
 static uint8_t g_transport_fabric_hostid[16];
 static char g_transport_fabric_hostnqn[sizeof(TRANSPORT_FABRIC_HOSTNQN_UUID_BASE) +
 				       TRANSPORT_FABRIC_UUID_STR_LEN];
-
-static inline void
-_transport_fabric_set_empty_sgl(struct xnvme_spec_sgl_descriptor *sgl)
-{
-	sgl->addr = 0;
-	sgl->generic.type = XNVME_SPEC_SGL_DESCR_TYPE_KEYED_DATA_BLOCK;
-	sgl->generic.subtype = XNVME_SPEC_SGL_DESCR_SUBTYPE_ADDRESS;
-	sgl->unkeyed.len = 0;
-}
 
 /**
  * Parses the canonical text form of a UUID, "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx", into its 16
@@ -155,43 +147,59 @@ _transport_fabric_host_init(void)
 	TRANSPORT_DEBUG("INFO: default hostnqn: %s", g_transport_fabric_hostnqn);
 }
 
+// Writes the Fabrics command of @sqe_nbytes bytes at @fsqe into @ctx, with an empty keyed SGL
 static inline void
-_transport_fabric_handle_connect(struct xnvme_transport_qpair *qpair, void *buf)
+_transport_fabric_cmd_init(struct xnvme_cmd_ctx *ctx, const void *fsqe, size_t sqe_nbytes)
 {
-	struct xnvme_spec_cqe *cpl = buf;
-	struct xnvme_spec_transports_connect_resp_cpl *connect_cpl =
-		(struct xnvme_spec_transports_connect_resp_cpl *)cpl;
-	uint8_t sc = xnvme_bits_get(cpl->status, XNVME_SPEC_CQE_STATUS_SC);
-	uint8_t sct = xnvme_bits_get(cpl->status, XNVME_SPEC_CQE_STATUS_SCT);
+	memcpy(&ctx->cmd, fsqe, sqe_nbytes);
+	ctx->cmd.common.cdw0 = (uint32_t)xnvme_bits_set(
+		ctx->cmd.common.cdw0, XNVME_SPEC_BASE_COMMON_COMMAND_FORMAT_CDW0_OPC,
+		XNVME_SPEC_FABRICS_FABRICS_OPCODE);
+	xnvme_transport_sqe_set_keyed_sgl(&ctx->cmd, NULL, 0, 0);
+}
+
+static inline void
+_transport_fabric_handle_connect(struct xnvme_transport_qpair *qpair,
+				 struct xnvme_spec_base_completion_queue_entry *cpl)
+{
+	struct xnvme_spec_base_connect_response rsp;
+	uint8_t sc = xnvme_bits_get(cpl->status, XNVME_SPEC_BASE_COMPLETION_QUEUE_ENTRY_STATUS_SC);
+	uint8_t sct =
+		xnvme_bits_get(cpl->status, XNVME_SPEC_BASE_COMPLETION_QUEUE_ENTRY_STATUS_SCT);
+	uint16_t cntlid, authreq;
+
+	memcpy(&rsp, cpl, sizeof(rsp));
 
 	if (sc != 0) {
 		TRANSPORT_ERROR("FAILED: Fabric Connect rejected, sc: %u sct: %u", sc, sct);
-		if (sct == TRANSPORT_FABRIC_SCT_COMMAND_SPECIFIC &&
-		    sc == TRANSPORT_FABRIC_SC_CONNECT_INVALID_PARAMS) {
+		if (sct == XNVME_SPEC_BASE_STATUS_CODE_TYPE_COMMAND_SPECIFIC_STATUS &&
+		    sc == XNVME_SPEC_BASE_COMMAND_SPECIFIC_FABRICS_STATUS_CONNECT_INVALID_PARAMETERS) {
+			// SCS holds the Invalid Parameter Offset in bits 15:0 and IATTR in 23:16
 			TRANSPORT_ERROR(
-				"FAILED: invalid parameter, ipo: %u ips: %" PRIu64,
-				connect_cpl->connect_invalid.ipo,
-				xnvme_bits_get(connect_cpl->connect_invalid.iattr,
-					       XNVME_SPEC_TRANSPORTS_CONNECT_RESP_CPL_IATTR_IPS));
+				"FAILED: invalid parameter, ipo: %u ips: %u",
+				(unsigned)(rsp.scs & 0xffff),
+				(unsigned)((rsp.scs >> 16) & TRANSPORT_FABRIC_CONNECT_IATTR_IPS));
 		}
 		xnvme_transport_debug_print_cpl_error_code(cpl);
 		XNVME_TRANSPORT_QPAIR_SET_STATE_ERROR(qpair);
 		return;
 	}
 
+	// On success, SCS holds the Controller ID in bits 15:0 and AUTHREQ in 31:16
+	cntlid = rsp.scs & 0xffff;
+	authreq = rsp.scs >> 16;
+
 	// Authentication is not supported yet, return error if required
-	if (xnvme_bits_get(connect_cpl->success.authreq,
-			   XNVME_SPEC_TRANSPORTS_CONNECT_RESP_CPL_AUTHREQ_ASCR)) {
+	if (authreq & TRANSPORT_FABRIC_CONNECT_AUTHREQ_ASCR) {
 		TRANSPORT_ERROR("ERROR: Fabric Connect accepted, but authentication is "
 				"required (ascr=1)");
 		XNVME_TRANSPORT_QPAIR_SET_STATE_ERROR(qpair);
-	} else if (xnvme_bits_get(connect_cpl->success.authreq,
-				  XNVME_SPEC_TRANSPORTS_CONNECT_RESP_CPL_AUTHREQ_ATR)) {
+	} else if (authreq & TRANSPORT_FABRIC_CONNECT_AUTHREQ_ATR) {
 		TRANSPORT_ERROR("ERROR: Fabric Connect accepted, but authentication is "
 				"required (atr=1)");
 		XNVME_TRANSPORT_QPAIR_SET_STATE_ERROR(qpair);
 	} else {
-		qpair->attr.cntlid = connect_cpl->success.cntlid;
+		qpair->attr.cntlid = cntlid;
 		TRANSPORT_DEBUG("INFO: Fabric Connect accepted, cntlid: %u", qpair->attr.cntlid);
 		qpair->state = XNVME_TRANSPORT_QPAIR_STATE_READY;
 	}
@@ -203,25 +211,17 @@ static int
 _transport_fabric_prop_get(struct xnvme_transport_qpair *admin_qpair, uint32_t property,
 			   bool is_8byte, uint64_t *value)
 {
+	struct xnvme_spec_base_property_get_command_submission_queue_entry fsqe = {
+		.fctype = XNVME_TRANSPORT_FCTYPE_PROPERTY_GET,
+		.attrib = is_8byte ? XNVME_SPEC_BASE_PRS_8_BYTES : XNVME_SPEC_BASE_PRS_4_BYTES,
+		.ofst = htole32(property),
+	};
+	struct xnvme_spec_base_property_get_response rsp;
 	struct xnvme_cmd_ctx ctx = {0};
-	struct xnvme_spec_transports_cmd *fcmd = (struct xnvme_spec_transports_cmd *)&ctx.cmd;
-	struct xnvme_spec_transports_generic_cpl *cpl =
-		(struct xnvme_spec_transports_generic_cpl *)&ctx.cpl;
 	int err;
 
 	xnvme_dev_get_cmd_ctx(admin_qpair->dev, &ctx);
-	fcmd->fcommon.opcode = XNVME_SPEC_TRANSPORTS_OPC;
-
-	fcmd->fcommon.flags =
-		xnvme_bits_set(fcmd->fcommon.flags, XNVME_SPEC_TRANSPORTS_COMMON_CMD_FLAGS_PSDT,
-			       XNVME_SPEC_PSDT_SGL_MPTR_CONTIGUOUS);
-	_transport_fabric_set_empty_sgl(&fcmd->fcommon.sgl1);
-
-	fcmd->property_get.fctype = XNVME_SPEC_TRANSPORTS_COMMAND_PROPERTY_GET;
-	fcmd->property_get.attrib = xnvme_bits_set(
-		fcmd->property_get.attrib, XNVME_SPEC_TRANSPORTS_PROPERTY_GET_CMD_ATTRIB_PRS,
-		is_8byte ? 0b001 : 0b000);
-	fcmd->property_get.ofst = htole32(property);
+	_transport_fabric_cmd_init(&ctx, &fsqe, sizeof(fsqe));
 
 	err = xnvme_transport_qpair_submit_sync(admin_qpair, &ctx);
 	if (err) {
@@ -229,15 +229,18 @@ _transport_fabric_prop_get(struct xnvme_transport_qpair *admin_qpair, uint32_t p
 		return err;
 	}
 
-	if (xnvme_bits_get(cpl->prop_get.status, XNVME_SPEC_CQE_STATUS_SC)) {
+	if (xnvme_bits_get(ctx.cpl.status, XNVME_SPEC_BASE_COMPLETION_QUEUE_ENTRY_STATUS_SC)) {
 		TRANSPORT_ERROR("FAILED: property get 0x%x, sc: 0x%" PRIx64 ", sct: 0x%" PRIx64,
 				property,
-				xnvme_bits_get(cpl->prop_get.status, XNVME_SPEC_CQE_STATUS_SC),
-				xnvme_bits_get(cpl->prop_get.status, XNVME_SPEC_CQE_STATUS_SCT));
+				xnvme_bits_get(ctx.cpl.status,
+					       XNVME_SPEC_BASE_COMPLETION_QUEUE_ENTRY_STATUS_SC),
+				xnvme_bits_get(ctx.cpl.status,
+					       XNVME_SPEC_BASE_COMPLETION_QUEUE_ENTRY_STATUS_SCT));
 		return -EIO;
 	}
 
-	*value = is_8byte ? cpl->prop_get.value : cpl->prop_get.ddw;
+	memcpy(&rsp, &ctx.cpl, sizeof(rsp));
+	*value = is_8byte ? rsp.value : (uint32_t)rsp.value;
 
 	return 0;
 }
@@ -266,26 +269,17 @@ static int
 _transport_fabric_prop_set32(struct xnvme_transport_qpair *admin_qpair, uint32_t property,
 			     uint32_t value)
 {
+	struct xnvme_spec_base_property_set_command_submission_queue_entry fsqe = {
+		.fctype = XNVME_TRANSPORT_FCTYPE_PROPERTY_SET,
+		.attrib = XNVME_SPEC_BASE_PUS_4_BYTES,
+		.ofst = property,
+		.value = value,
+	};
 	struct xnvme_cmd_ctx ctx = {0};
-	struct xnvme_spec_transports_cmd *fcmd = (struct xnvme_spec_transports_cmd *)&ctx.cmd;
-	struct xnvme_spec_transports_generic_cpl *cpl =
-		(struct xnvme_spec_transports_generic_cpl *)&ctx.cpl;
 	int err;
 
 	xnvme_dev_get_cmd_ctx(admin_qpair->dev, &ctx);
-	ctx.cmd.common.opcode = XNVME_SPEC_TRANSPORTS_OPC;
-
-	fcmd->fcommon.flags =
-		xnvme_bits_set(fcmd->fcommon.flags, XNVME_SPEC_TRANSPORTS_COMMON_CMD_FLAGS_PSDT,
-			       XNVME_SPEC_PSDT_SGL_MPTR_CONTIGUOUS);
-	_transport_fabric_set_empty_sgl(&fcmd->fcommon.sgl1);
-
-	fcmd->property_set.fctype = XNVME_SPEC_TRANSPORTS_COMMAND_PROPERTY_SET;
-	fcmd->property_set.attrib =
-		xnvme_bits_set(fcmd->property_set.attrib,
-			       XNVME_SPEC_TRANSPORTS_PROPERTY_SET_CMD_ATTRIB_PUS, 0b000);
-	fcmd->property_set.ofst = property;
-	fcmd->property_set.ddw = value;
+	_transport_fabric_cmd_init(&ctx, &fsqe, sizeof(fsqe));
 
 	err = xnvme_transport_qpair_submit_sync(admin_qpair, &ctx);
 	if (err) {
@@ -293,11 +287,13 @@ _transport_fabric_prop_set32(struct xnvme_transport_qpair *admin_qpair, uint32_t
 		return err;
 	}
 
-	if (xnvme_bits_get(cpl->prop_set.status, XNVME_SPEC_CQE_STATUS_SC)) {
+	if (xnvme_bits_get(ctx.cpl.status, XNVME_SPEC_BASE_COMPLETION_QUEUE_ENTRY_STATUS_SC)) {
 		TRANSPORT_ERROR("FAILED: property set 0x%x, sc: 0x%" PRIx64 ", sct: 0x%" PRIx64,
 				property,
-				xnvme_bits_get(cpl->prop_set.status, XNVME_SPEC_CQE_STATUS_SC),
-				xnvme_bits_get(cpl->prop_set.status, XNVME_SPEC_CQE_STATUS_SCT));
+				xnvme_bits_get(ctx.cpl.status,
+					       XNVME_SPEC_BASE_COMPLETION_QUEUE_ENTRY_STATUS_SC),
+				xnvme_bits_get(ctx.cpl.status,
+					       XNVME_SPEC_BASE_COMPLETION_QUEUE_ENTRY_STATUS_SCT));
 		xnvme_transport_print_completion(&ctx.cpl);
 		return -EIO;
 	}
@@ -308,7 +304,7 @@ _transport_fabric_prop_set32(struct xnvme_transport_qpair *admin_qpair, uint32_t
 static inline void
 _transport_fabric_connect_data_init(struct xnvme_transport_qpair *qpair, void *buf)
 {
-	struct xnvme_spec_transports_connect_data *data = buf;
+	struct xnvme_spec_base_connect_command_data *data = buf;
 	const char *hostnqn;
 
 	memset(data, 0, sizeof(*data));
@@ -343,17 +339,20 @@ _transport_fabric_connect_data_init(struct xnvme_transport_qpair *qpair, void *b
 int
 xnvme_transport_fabric_connect(struct xnvme_transport_qpair *qpair)
 {
-	struct xnvme_spec_transports_connect_data *connect_data;
+	struct xnvme_spec_base_connect_command_submission_queue_entry fsqe = {
+		.fctype = XNVME_TRANSPORT_FCTYPE_CONNECT,
+		.qid = qpair->attr.qid,
+		// SQSIZE is 0's based, the minimum qsize of 2 keeps it valid for an I/O queue
+		.sqsize = qpair->attr.qsize - 1,
+		.cattr = XNVME_SPEC_BASE_CONNECT_COMMAND_SUBMISSION_QUEUE_ENTRY_CATTR_INDIVIOQDELS,
+	};
+	struct xnvme_spec_base_connect_command_data *connect_data;
 	struct xnvme_cmd_ctx ctx = {0};
-	union xnvme_spec_sqe *cmd = &ctx.cmd;
-	struct xnvme_spec_transports_cmd *fcmd = (struct xnvme_spec_transports_cmd *)&ctx.cmd;
-	struct xnvme_spec_sgl_descriptor *sgl = &fcmd->connect.sgl1;
 	void *handle = NULL;
 	void *buffer = NULL;
 	uint32_t rkey = 0;
 	int err;
 
-	xnvme_dev_get_cmd_ctx(qpair->dev, &ctx);
 	buffer = xnvme_buf_virt_alloc(0x1000, sizeof(*connect_data));
 	if (!buffer) {
 		TRANSPORT_ERROR("FAILED: xnvme_buf_virt_alloc() for connect_data");
@@ -372,24 +371,13 @@ xnvme_transport_fabric_connect(struct xnvme_transport_qpair *qpair)
 		"INFO: Fabric connect data buffer allocated at %p, size: %zu, rkey: %" PRIu32,
 		buffer, sizeof(*connect_data), rkey);
 
-	cmd->common.opcode = XNVME_SPEC_TRANSPORTS_OPC; /* Fabric command opcode */
-	/* There are no fused fabrics commands, so FUSE stays zero */
-	cmd->common.flags = xnvme_bits_set(0, XNVME_SPEC_CMD_COMMON_FLAGS_PSDT,
-					   XNVME_SPEC_PSDT_SGL_MPTR_CONTIGUOUS);
-
-	fcmd->connect.fctype = XNVME_SPEC_TRANSPORTS_COMMAND_CONNECT;
-	fcmd->connect.recfmt = 0;
-	fcmd->connect.qid = qpair->attr.qid;
-	// SQSIZE is 0's based, the minimum qsize of 2 keeps it valid for an I/O queue
-	fcmd->connect.sqsize = qpair->attr.qsize - 1;
-	fcmd->connect.kato = 0;     /* No keep-alive timeout */
-	fcmd->connect.nvmsetid = 0; /* Default NVM set */
-	fcmd->connect.cattr =
-		xnvme_bits_set(0, XNVME_SPEC_TRANSPORTS_CONNECT_CMD_CATTR_INDIVIOQDELS, 1);
+	// RECFMT, KATO and NVMSETID stay zero: record format 0, no keep-alive, the default NVM set
+	xnvme_dev_get_cmd_ctx(qpair->dev, &ctx);
+	_transport_fabric_cmd_init(&ctx, &fsqe, sizeof(fsqe));
 
 	_transport_fabric_connect_data_init(qpair, buffer);
 
-	xnvme_transport_keyed_sgl_init(sgl, buffer, sizeof(*connect_data), rkey);
+	xnvme_transport_sqe_set_keyed_sgl(&ctx.cmd, buffer, sizeof(*connect_data), rkey);
 
 	err = xnvme_transport_qpair_submit_sync(qpair, &ctx);
 	if (err) {
@@ -433,7 +421,7 @@ _transport_sleep_ns(uint64_t ns)
 // Polls CSTS.RDY until it equals @rdy, backing off exponentially, or fails with -ETIMEDOUT
 static int
 _transport_fabric_wait_ready(struct xnvme_transport_qpair *admin_qpair, bool rdy,
-			     uint64_t timeout_ns, struct xnvme_spec_ctrlr_csts *csts)
+			     uint64_t timeout_ns, uint32_t *csts)
 {
 	uint64_t start = _xnvme_timer_clock_sample();
 	uint64_t interval = TRANSPORT_FABRIC_RETRY_MIN_NS;
@@ -442,13 +430,13 @@ _transport_fabric_wait_ready(struct xnvme_transport_qpair *admin_qpair, bool rdy
 	for (;;) {
 		uint64_t elapsed;
 
-		err = _transport_fabric_prop_get32(admin_qpair, XNVME_SPEC_TRANSPORTS_PROP_CSTS,
-						   &csts->cdw0);
+		err = _transport_fabric_prop_get32(
+			admin_qpair, offsetof(struct xnvme_spec_base_registers, csts), csts);
 		if (err) {
 			return err;
 		}
 
-		if (!!xnvme_bits_get(csts->cdw0, XNVME_SPEC_CTRLR_CSTS_CDW0_RDY) == rdy) {
+		if (!!xnvme_bits_get(*csts, XNVME_SPEC_BASE_REGISTERS_CSTS_RDY) == rdy) {
 			return 0;
 		}
 
@@ -465,9 +453,9 @@ _transport_fabric_wait_ready(struct xnvme_transport_qpair *admin_qpair, bool rdy
 }
 
 static inline uint64_t
-_transport_calculate_timeout(struct xnvme_spec_ctrlr_cap cap)
+_transport_calculate_timeout(uint64_t cap)
 {
-	uint64_t to = xnvme_bits_get(cap.cdw0, XNVME_SPEC_CTRLR_CAP_CDW0_TO);
+	uint64_t to = xnvme_bits_get(cap, XNVME_SPEC_BASE_REGISTERS_CAP_TO);
 	uint64_t timeout_ns =
 		to ? to * TRANSPORT_FABRIC_CAP_TO_UNIT_NS : TRANSPORT_FABRIC_READY_TIMEOUT_NS;
 	timeout_ns = timeout_ns < TRANSPORT_FABRIC_READY_TIMEOUT_NS
@@ -477,26 +465,28 @@ _transport_calculate_timeout(struct xnvme_spec_ctrlr_cap cap)
 }
 
 static inline int
-_transport_calculate_css(struct xnvme_spec_ctrlr_cap cap, struct xnvme_spec_ctrlr_cc *cc)
+_transport_calculate_css(uint64_t cap, uint32_t *cc)
 {
-	uint64_t iocss = xnvme_bits_get(cap.cdw1, XNVME_SPEC_CTRLR_CAP_CDW1_IOCSS);
-	uint64_t ncss = xnvme_bits_get(cap.cdw1, XNVME_SPEC_CTRLR_CAP_CDW1_NCSS);
-	uint64_t noiocss = xnvme_bits_get(cap.cdw1, XNVME_SPEC_CTRLR_CAP_CDW1_NOIOCSS);
+	// CAP.CSS, bits 44:37, holds NCSS in bit 0, IOCSS in bit 6 and NOIOCSS in bit 7
+	uint64_t cap_css = xnvme_bits_get(cap, XNVME_SPEC_BASE_REGISTERS_CAP_CSS);
+	uint64_t iocss = (cap_css >> 6) & 0x1;
+	uint64_t ncss = cap_css & 0x1;
+	uint64_t noiocss = (cap_css >> 7) & 0x1;
 	uint64_t css;
 
 	if (iocss) {
-		css = XNVME_SPEC_CC_CSS_ALL_IO_SUPPORTED;
+		css = XNVME_TRANSPORT_CC_CSS_ALL_IO;
 	} else if (ncss) {
-		css = XNVME_SPEC_CC_CSS_NVM_IO_SUPPORTED;
+		css = XNVME_TRANSPORT_CC_CSS_NVM;
 	} else if (noiocss) {
-		css = XNVME_SPEC_CC_CSS_ADMIN_ONLY_SUPPORTED;
+		css = XNVME_TRANSPORT_CC_CSS_ADMIN_ONLY;
 	} else {
 		TRANSPORT_ERROR(
 			"FAILED: unsupported IO command set configuration, cap.css: 0x%" PRIx64,
 			noiocss | iocss | ncss);
 		return -EINVAL;
 	}
-	cc->cdw0 = xnvme_bits_set(cc->cdw0, XNVME_SPEC_CTRLR_CC_CDW0_CSS, css);
+	*cc = (uint32_t)xnvme_bits_set(*cc, XNVME_SPEC_BASE_REGISTERS_CC_CSS, css);
 
 	return 0;
 }
@@ -506,22 +496,24 @@ xnvme_transport_fabric_enable(struct xnvme_transport_ctrlr *ctrlr,
 			      struct xnvme_transport_qpair *admin_qpair, bool is_discovery,
 			      uint16_t *mqes)
 {
-	struct xnvme_spec_ctrlr_cap cap;
-	struct xnvme_spec_ctrlr_cc cc;
-	struct xnvme_spec_ctrlr_csts csts = {0};
+	uint64_t cap;
+	uint32_t cc;
+	uint32_t csts = 0;
 	uint64_t timeout_ns;
 	int err;
 
 	// determine controller capabilities
-	err = _transport_fabric_prop_get64(admin_qpair, XNVME_SPEC_TRANSPORTS_PROP_CAP, &cap.raw);
+	err = _transport_fabric_prop_get64(admin_qpair,
+					   offsetof(struct xnvme_spec_base_registers, cap), &cap);
 	if (err) {
 		return err;
 	}
 	if (mqes) {
-		*mqes = xnvme_bits_get(cap.cdw0, XNVME_SPEC_CTRLR_CAP_CDW0_MQES);
+		*mqes = xnvme_bits_get(cap, XNVME_SPEC_BASE_REGISTERS_CAP_MQES);
 	}
 
-	err = _transport_fabric_prop_get32(admin_qpair, XNVME_SPEC_TRANSPORTS_PROP_CC, &cc.raw);
+	err = _transport_fabric_prop_get32(admin_qpair,
+					   offsetof(struct xnvme_spec_base_registers, cc), &cc);
 	if (err) {
 		return err;
 	}
@@ -537,13 +529,13 @@ xnvme_transport_fabric_enable(struct xnvme_transport_ctrlr *ctrlr,
 
 	// A controller that is already enabled must be left as is, as disabling it is not handled
 	// here
-	if (xnvme_bits_get(cc.cdw0, XNVME_SPEC_CTRLR_CC_CDW0_EN)) {
+	if (xnvme_bits_get(cc, XNVME_SPEC_BASE_REGISTERS_CC_EN)) {
 		return 0;
 	}
 
 	// host configures controller settings
 	if (is_discovery) {
-		cc = (struct xnvme_spec_ctrlr_cc){0}; // Cleared for discovery controllers
+		cc = 0; // Cleared for discovery controllers
 	} else {
 		err = _transport_calculate_css(cap, &cc);
 		if (err) {
@@ -551,21 +543,22 @@ xnvme_transport_fabric_enable(struct xnvme_transport_ctrlr *ctrlr,
 		}
 
 		// memory page size, default to 4KiB
-		cc.cdw0 = xnvme_bits_set(cc.cdw0, XNVME_SPEC_CTRLR_CC_CDW0_MPS, 0b000);
+		cc = (uint32_t)xnvme_bits_set(cc, XNVME_SPEC_BASE_REGISTERS_CC_MPS, 0b000);
 		// round-robin
-		cc.cdw0 = xnvme_bits_set(cc.cdw0, XNVME_SPEC_CTRLR_CC_CDW0_AMS, 0b000);
+		cc = (uint32_t)xnvme_bits_set(cc, XNVME_SPEC_BASE_REGISTERS_CC_AMS, 0b000);
 
 		// NVME specification allows different queue entry sizes, but
 		// spdk only allows 64b for IO Submission Queue Entries
 		// IO Submission Queue Entry Size, 64 bytes
-		cc.cdw0 = xnvme_bits_set(cc.cdw0, XNVME_SPEC_CTRLR_CC_CDW0_IOSQES, 0b0110);
+		cc = (uint32_t)xnvme_bits_set(cc, XNVME_SPEC_BASE_REGISTERS_CC_IOSQES, 0b0110);
 		// IO Completion Queue Entry Size, 16 bytes
-		cc.cdw0 = xnvme_bits_set(cc.cdw0, XNVME_SPEC_CTRLR_CC_CDW0_IOCQES, 0b0100);
+		cc = (uint32_t)xnvme_bits_set(cc, XNVME_SPEC_BASE_REGISTERS_CC_IOCQES, 0b0100);
 	}
 
 	// enable controller
-	cc.cdw0 = xnvme_bits_set(cc.cdw0, XNVME_SPEC_CTRLR_CC_CDW0_EN, 1);
-	err = _transport_fabric_prop_set32(admin_qpair, XNVME_SPEC_TRANSPORTS_PROP_CC, cc.raw);
+	cc = (uint32_t)xnvme_bits_set(cc, XNVME_SPEC_BASE_REGISTERS_CC_EN, 1);
+	err = _transport_fabric_prop_set32(admin_qpair,
+					   offsetof(struct xnvme_spec_base_registers, cc), cc);
 	if (err) {
 		return err;
 	}
@@ -579,7 +572,7 @@ xnvme_transport_fabric_enable(struct xnvme_transport_ctrlr *ctrlr,
 	xnvme_transport_hexdump_range(TRANSPORT_DEBUG_CATEGORY_FABRICS, &csts, sizeof(csts));
 
 	TRANSPORT_DEBUG("INFO: Controller CSTS Ready: %" PRIu64,
-			xnvme_bits_get(csts.cdw0, XNVME_SPEC_CTRLR_CSTS_CDW0_RDY));
+			xnvme_bits_get(csts, XNVME_SPEC_BASE_REGISTERS_CSTS_RDY));
 
 	if (is_discovery) {
 		err = xnvme_transport_discovery_get_log(ctrlr, admin_qpair);

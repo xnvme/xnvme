@@ -94,7 +94,7 @@ Review the headers
 ------------------
 
 For a command, the generator writes the opcode and the masks of the fields of
-the dwords, and no struct: ``union xnvme_spec_sqe`` of ``libxnvme_spec.h``
+the dwords, and no struct: ``union xnvme_cmd_sqe`` of ``libxnvme_cmd.h``
 holds the dwords of a submission queue entry, and the command preps write
 them. The commands of the Management Interface are not in a submission queue
 entry, but the data model records their dwords by number alone, so their
