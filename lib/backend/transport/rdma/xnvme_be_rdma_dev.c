@@ -314,7 +314,7 @@ xnvme_be_rdma_dev_open(struct xnvme_dev *dev)
 	TRANSPORT_DEBUG("INFO: dev->opts: \n\t\tnsid: 0x%x\n\t\tsubnqn: %s\n\t\thostnqn: %s",
 			dev->opts.nsid, dev->opts.subnqn, dev->opts.hostnqn);
 
-	dev->ident.csi = XNVME_SPEC_CSI_NVM;
+	dev->ident.csi = XNVME_SPEC_BASE_CSI_NVM_COMMAND_SET;
 	if (_rdma_dev_is_controller(dev)) {
 		dev->ident.dtype = XNVME_DEV_TYPE_NVME_CONTROLLER;
 	} else {

@@ -53,8 +53,8 @@ yace can also run the generator and parse the headers:
        --generator-option xnvme_cmd_prep.spec=/tmp/senfd/merged.spec.document.json \
        --output /tmp/prep
 
-Run it without ``--emit``. The headers use ``union xnvme_spec_sqe`` of
-``libxnvme_spec.h`` without including it, so the checks that
+Run it without ``--emit``. The headers use ``union xnvme_cmd_sqe`` of
+``libxnvme_cmd.h`` without including it, so the checks that
 ``--emit capi`` builds fail on the headers alone.
 
 The records only grow
