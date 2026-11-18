@@ -85,7 +85,15 @@ read_into(struct xnvme_dev *dev, void *buf)
 
 	xnvme_dev_get_cmd_ctx(dev, &ctx);
 
-	err = xnvme_nvm_read(&ctx, xnvme_dev_get_nsid(dev), 0x0, 0, buf, NULL);
+	struct xnvme_cmd_prep_nvm_read_args rd = {
+		.nsid = xnvme_dev_get_nsid(dev),
+	};
+
+	err = xnvme_cmd_prep_nvm_read(&ctx.cmd, &rd);
+	if (!err) {
+		err = xnvme_cmd_pass(&ctx, buf, (size_t)xnvme_dev_get_geo(ctx.dev)->lba_nbytes,
+				     NULL, 0);
+	}
 	if (!err && xnvme_cmd_ctx_cpl_status(&ctx)) {
 		err = -EIO;
 	}
@@ -194,7 +202,17 @@ read_lbas(struct xnvme_dev *dev, uint16_t nlb, void *buf)
 
 	xnvme_dev_get_cmd_ctx(dev, &ctx);
 
-	err = xnvme_nvm_read(&ctx, xnvme_dev_get_nsid(dev), 0x0, nlb, buf, NULL);
+	struct xnvme_cmd_prep_nvm_read_args rd = {
+		.nsid = xnvme_dev_get_nsid(dev),
+		.nlb = nlb,
+	};
+
+	err = xnvme_cmd_prep_nvm_read(&ctx.cmd, &rd);
+	if (!err) {
+		err = xnvme_cmd_pass(&ctx, buf,
+				     (size_t)(nlb + 1) * xnvme_dev_get_geo(ctx.dev)->lba_nbytes,
+				     NULL, 0);
+	}
 	if (!err && xnvme_cmd_ctx_cpl_status(&ctx)) {
 		err = -EIO;
 	}
@@ -226,6 +244,10 @@ on_read(struct xnvme_cmd_ctx *ctx, void *cb_arg)
 static int
 read_lbas_queued(struct xnvme_dev *dev, uint16_t nlb, void *buf)
 {
+	struct xnvme_cmd_prep_nvm_read_args rd = {
+		.nsid = xnvme_dev_get_nsid(dev),
+		.nlb = nlb,
+	};
 	struct read_done done = {0};
 	struct xnvme_queue *queue = NULL;
 	struct xnvme_cmd_ctx *ctx;
@@ -243,7 +265,11 @@ read_lbas_queued(struct xnvme_dev *dev, uint16_t nlb, void *buf)
 	}
 	xnvme_cmd_ctx_set_cb(ctx, on_read, &done);
 
-	err = xnvme_nvm_read(ctx, xnvme_dev_get_nsid(dev), 0x0, nlb, buf, NULL);
+	err = xnvme_cmd_prep_nvm_read(&ctx->cmd, &rd);
+	if (!err) {
+		err = xnvme_cmd_pass(
+			ctx, buf, (size_t)(nlb + 1) * xnvme_dev_get_geo(dev)->lba_nbytes, NULL, 0);
+	}
 	if (err) {
 		xnvme_queue_put_cmd_ctx(queue, ctx);
 		goto exit;
@@ -539,6 +565,9 @@ mptr_write(struct xnvme_dev *dev, enum mptr_path path, void *mbuf, size_t mbuf_n
 	const struct xnvme_geo *geo = xnvme_dev_get_geo(dev);
 	struct xnvme_cmd_ctx sync_ctx = {0};
 	struct xnvme_cmd_ctx *ctx = &sync_ctx;
+	struct xnvme_cmd_prep_nvm_write_args wr = {
+		.nsid = xnvme_dev_get_nsid(dev),
+	};
 	struct xnvme_queue *queue = NULL;
 	struct read_done done = {0};
 	struct iovec dvec;
@@ -570,14 +599,10 @@ mptr_write(struct xnvme_dev *dev, enum mptr_path path, void *mbuf, size_t mbuf_n
 	} else {
 		xnvme_dev_get_cmd_ctx(dev, ctx);
 	}
-	ctx->cmd.common.opcode = XNVME_SPEC_NVM_OPC_WRITE;
-	ctx->cmd.common.nsid = xnvme_dev_get_nsid(dev);
-	ctx->cmd.nvm.slba = 0;
-	ctx->cmd.nvm.nlb = 0;
-
-	if ((path == MPTR_SYNC_IOV) || (path == MPTR_QUEUE_IOV)) {
+	err = xnvme_cmd_prep_nvm_write(&ctx->cmd, &wr);
+	if (!err && ((path == MPTR_SYNC_IOV) || (path == MPTR_QUEUE_IOV))) {
 		err = xnvme_cmd_pass_iov(ctx, &dvec, 1, geo->lba_nbytes, mbuf, mbuf_nbytes);
-	} else {
+	} else if (!err) {
 		err = xnvme_cmd_pass(ctx, dbuf, geo->lba_nbytes, mbuf, mbuf_nbytes);
 	}
 
