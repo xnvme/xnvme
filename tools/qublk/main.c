@@ -122,16 +122,18 @@ geo_type_rejection(enum xnvme_geo_type type)
  * sectors, else UINT32_MAX sectors rounded down to whole blocks.
  */
 static void
-dev_init_discard(struct qublk_dev *dev, const struct xnvme_spec_idfy_ctrlr *ctrlr,
+dev_init_discard(struct qublk_dev *dev, const struct xnvme_spec_base_identify_controller *ctrlr,
 		 uint8_t passes_nvme)
 {
-	const struct xnvme_spec_nvm_idfy_ctrlr *nvm =
-		(const struct xnvme_spec_nvm_idfy_ctrlr *)xnvme_dev_get_ctrlr_css(dev->xdev);
+	const struct xnvme_spec_nvm_io_command_set_specific_identify_controller *nvm =
+		(const struct xnvme_spec_nvm_io_command_set_specific_identify_controller *)
+			xnvme_dev_get_ctrlr_css(dev->xdev);
 	uint8_t sect_shift = dev->lba_shift - XNVME_UNIVERSAL_SECT_SH;
 	uint64_t max_lbas = UINT32_MAX >> sect_shift;
 
-	dev->has_dsm = passes_nvme && ctrlr && dev->geo->type != XNVME_GEO_ZONED &&
-		       xnvme_bits_get(ctrlr->oncs, XNVME_SPEC_IDFY_CTRLR_ONCS_DSM);
+	dev->has_dsm =
+		passes_nvme && ctrlr && dev->geo->type != XNVME_GEO_ZONED &&
+		xnvme_bits_get(ctrlr->oncs, XNVME_SPEC_BASE_IDENTIFY_CONTROLLER_ONCS_NVMDSMSV);
 	if (!dev->has_dsm) {
 		return;
 	}
@@ -151,18 +153,20 @@ dev_init_discard(struct qublk_dev *dev, const struct xnvme_spec_idfy_ctrlr *ctrl
  * xNVMe does not expose CAP.MPSMIN; a larger page only allows more.
  */
 static void
-dev_init_write_zeroes(struct qublk_dev *dev, const struct xnvme_spec_idfy_ctrlr *ctrlr,
-		      uint8_t passes_nvme, uint32_t cap_max)
+dev_init_write_zeroes(struct qublk_dev *dev,
+		      const struct xnvme_spec_base_identify_controller *ctrlr, uint8_t passes_nvme,
+		      uint32_t cap_max)
 {
-	const struct xnvme_spec_nvm_idfy_ctrlr *nvm =
-		(const struct xnvme_spec_nvm_idfy_ctrlr *)xnvme_dev_get_ctrlr_css(dev->xdev);
-	const struct xnvme_spec_idfy_ns *ns = xnvme_dev_get_ns(dev->xdev);
+	const struct xnvme_spec_nvm_io_command_set_specific_identify_controller *nvm =
+		(const struct xnvme_spec_nvm_io_command_set_specific_identify_controller *)
+			xnvme_dev_get_ctrlr_css(dev->xdev);
+	const struct xnvme_spec_nvm_identify_namespace *ns = xnvme_dev_get_ns(dev->xdev);
 	uint8_t sect_shift = dev->lba_shift - XNVME_UNIVERSAL_SECT_SH;
 	uint64_t max_lbas = cap_max >> dev->lba_shift;
 
 	dev->has_write_zeroes =
 		passes_nvme && ctrlr && dev->geo->type != XNVME_GEO_ZONED &&
-		xnvme_bits_get(ctrlr->oncs, XNVME_SPEC_IDFY_CTRLR_ONCS_WRITE_ZEROES);
+		xnvme_bits_get(ctrlr->oncs, XNVME_SPEC_BASE_IDENTIFY_CONTROLLER_ONCS_NVMWZSV);
 	if (!dev->has_write_zeroes) {
 		return;
 	}
@@ -178,8 +182,9 @@ dev_init_write_zeroes(struct qublk_dev *dev, const struct xnvme_spec_idfy_ctrlr 
 
 	// The kernel's NVME_NS_DEAC: deallocated blocks read as zeroes, and
 	// Write Zeroes may deallocate
-	dev->wz_deac = (ns->dlfeat & XNVME_SPEC_IDFY_NS_DLFEAT_READ_VALUE) == 1 &&
-		       (ns->dlfeat & XNVME_SPEC_IDFY_NS_DLFEAT_WRITE_ZERO_DEALLOCATE);
+	dev->wz_deac =
+		xnvme_bits_get(ns->dlfeat, XNVME_SPEC_NVM_IDENTIFY_NAMESPACE_DLFEAT_DRB) == 1 &&
+		xnvme_bits_get(ns->dlfeat, XNVME_SPEC_NVM_IDENTIFY_NAMESPACE_DLFEAT_WZDS);
 }
 
 // Largest power of two not above 'val', as a shift; the kernel shifts a 32-bit 1
@@ -203,10 +208,10 @@ pow2_floor_shift(uint64_t val)
  * chunk.
  */
 static void
-dev_init_limits(struct qublk_dev *dev, const struct xnvme_spec_idfy_ctrlr *ctrlr,
+dev_init_limits(struct qublk_dev *dev, const struct xnvme_spec_base_identify_controller *ctrlr,
 		uint8_t passes_nvme)
 {
-	const struct xnvme_spec_idfy_ns *ns = xnvme_dev_get_ns(dev->xdev);
+	const struct xnvme_spec_nvm_identify_namespace *ns = xnvme_dev_get_ns(dev->xdev);
 	uint64_t bs = 1ull << dev->lba_shift;
 	uint64_t atomic_bs = bs, phys_bs = bs, io_opt = 0;
 	uint32_t iob;
@@ -221,13 +226,15 @@ dev_init_limits(struct qublk_dev *dev, const struct xnvme_spec_idfy_ctrlr *ctrlr
 
 	// A non-zero NABO is not supported by the kernel, which falls back to bs
 	if (!ns->nabo) {
-		if ((ns->nsfeat & XNVME_SPEC_IDFY_NS_NSFEAT_NS_ATOMIC_WRITE_UNIT) && ns->nawupf) {
+		if (xnvme_bits_get(ns->nsfeat, XNVME_SPEC_NVM_IDENTIFY_NAMESPACE_NSFEAT_NSABP) &&
+		    ns->nawupf) {
 			atomic_bs = (1ull + ns->nawupf) * bs;
 		} else {
 			atomic_bs = (1ull + ctrlr->awupf) * bs;
 		}
 	}
-	if (ns->nsfeat & XNVME_SPEC_IDFY_NS_NSFEAT_OPTIMAL_PERFORMANCE) {
+	// The kernel reads only bit 4 of OPTPERF, as NVME_NS_FEAT_IO_OPT
+	if (xnvme_bits_get(ns->nsfeat, XNVME_SPEC_NVM_IDENTIFY_NAMESPACE_NSFEAT_OPTPERF) & 0x1) {
 		phys_bs = (1ull + ns->npwg) * bs;
 		if (ns->nows) {
 			io_opt = (1ull + ns->nows) * bs;
@@ -248,7 +255,7 @@ dev_init_limits(struct qublk_dev *dev, const struct xnvme_spec_idfy_ctrlr *ctrlr
 static int
 dev_init(struct qublk_dev *dev, uint32_t want_max_io)
 {
-	const struct xnvme_spec_idfy_ctrlr *ctrlr;
+	const struct xnvme_spec_base_identify_controller *ctrlr;
 	uint8_t passes_nvme;
 	uint32_t cap_max;
 
@@ -270,8 +277,9 @@ dev_init(struct qublk_dev *dev, uint32_t want_max_io)
 
 	ctrlr = xnvme_dev_get_ctrlr(dev->xdev);
 	passes_nvme = backend_passes_nvme(dev->xdev);
-	dev->has_vwc =
-		ctrlr ? (uint8_t)xnvme_bits_get(ctrlr->vwc, XNVME_SPEC_IDFY_CTRLR_VWC_PRESENT) : 1;
+	dev->has_vwc = ctrlr ? (uint8_t)xnvme_bits_get(
+				       ctrlr->vwc, XNVME_SPEC_BASE_IDENTIFY_CONTROLLER_VWC_VWCP)
+			     : 1;
 	dev->has_fua = backend_honours_fua(dev->xdev);
 	dev_init_discard(dev, ctrlr, passes_nvme);
 	dev_init_limits(dev, ctrlr, passes_nvme);
