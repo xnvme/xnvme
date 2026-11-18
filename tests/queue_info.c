@@ -567,11 +567,12 @@ external(struct xnvme_dev *dev, void *sq, void *cq, struct xnvme_queue **queue,
 static int
 drive_read(struct xnvme_dev *dev, const struct xnvme_queue_info *info)
 {
-	volatile struct xnvme_spec_cqe *cqe = (void *)(uintptr_t)info->cq.va;
+	volatile struct xnvme_spec_base_completion_queue_entry *cqe =
+		(void *)(uintptr_t)info->cq.va;
 	volatile uint32_t *sqtdbl = (void *)(uintptr_t)(info->doorbells.va + info->nvme.sqdb);
 	volatile uint32_t *cqhdbl = (void *)(uintptr_t)(info->doorbells.va + info->nvme.cqdb);
 	size_t nbytes = xnvme_dev_get_geo(dev)->lba_nbytes;
-	union xnvme_spec_sqe *sqe = (void *)(uintptr_t)info->sq.va;
+	union xnvme_cmd_sqe *sqe = (void *)(uintptr_t)info->sq.va;
 	struct xnvme_cmd_prep_nvm_read_args args = {.nsid = xnvme_dev_get_nsid(dev)};
 	struct xnvme_cmd_ctx ctx = {0};
 	char *got = NULL, *want = NULL;
@@ -599,8 +600,9 @@ drive_read(struct xnvme_dev *dev, const struct xnvme_queue_info *info)
 		xnvme_cli_perr("xnvme_cmd_prep_nvm_read()", err);
 		goto exit;
 	}
-	ctx.cmd.common.dptr.prp.prp1 = phys;
-	ctx.cmd.common.cid = 0xbeef;
+	ctx.cmd.common.dptr.prp1_prp2.prp1 = phys;
+	ctx.cmd.common.cdw0 = xnvme_bits_set(
+		ctx.cmd.common.cdw0, XNVME_SPEC_BASE_COMMON_COMMAND_FORMAT_CDW0_CID, 0xbeef);
 	memcpy(sqe, &ctx.cmd, sizeof(*sqe));
 
 	atomic_thread_fence(memory_order_release);

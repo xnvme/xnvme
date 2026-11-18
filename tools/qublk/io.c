@@ -187,8 +187,10 @@ submit_commit_and_fetch(struct qublk_queue *q, struct qublk_io *io, int result)
 static int
 nvme_status_errno(struct xnvme_cmd_ctx *ctx)
 {
-	uint16_t sct = xnvme_bits_get(ctx->cpl.status, XNVME_SPEC_CQE_STATUS_SCT);
-	uint16_t sc = xnvme_bits_get(ctx->cpl.status, XNVME_SPEC_CQE_STATUS_SC);
+	uint16_t sct =
+		xnvme_bits_get(ctx->cpl.status, XNVME_SPEC_BASE_COMPLETION_QUEUE_ENTRY_STATUS_SCT);
+	uint16_t sc =
+		xnvme_bits_get(ctx->cpl.status, XNVME_SPEC_BASE_COMPLETION_QUEUE_ENTRY_STATUS_SC);
 
 	switch (sct) {
 	case XNVME_STATUS_CODE_TYPE_GENERIC:
@@ -341,11 +343,16 @@ log_status(struct qublk_queue *q, struct qublk_io *io, const struct xnvme_cmd_ct
 	fprintf(stderr,
 		"qublk: dev%d q%d tag %u: I/O Cmd(0x%x) @ LBA %llu, %u blocks, I/O Error (sct "
 		"0x%x / sc 0x%x)%s%s, completing with %d (%s)\n",
-		q->dev->dev_id, q->q_id, io->tag, ctx->cmd.common.opcode, lba, blocks,
-		(unsigned)xnvme_bits_get(status, XNVME_SPEC_CQE_STATUS_SCT),
-		(unsigned)xnvme_bits_get(status, XNVME_SPEC_CQE_STATUS_SC),
-		(status & XNVME_SPEC_CQE_STATUS_M) ? " MORE" : "",
-		(status & XNVME_SPEC_CQE_STATUS_DNR) ? " DNR" : "", result, strerror(-result));
+		q->dev->dev_id, q->q_id, io->tag,
+		(unsigned)xnvme_bits_get(ctx->cmd.common.cdw0,
+					 XNVME_SPEC_BASE_COMMON_COMMAND_FORMAT_CDW0_OPC),
+		lba, blocks,
+		(unsigned)xnvme_bits_get(status,
+					 XNVME_SPEC_BASE_COMPLETION_QUEUE_ENTRY_STATUS_SCT),
+		(unsigned)xnvme_bits_get(status, XNVME_SPEC_BASE_COMPLETION_QUEUE_ENTRY_STATUS_SC),
+		(status & XNVME_SPEC_BASE_COMPLETION_QUEUE_ENTRY_STATUS_M) ? " MORE" : "",
+		(status & XNVME_SPEC_BASE_COMPLETION_QUEUE_ENTRY_STATUS_DNR) ? " DNR" : "", result,
+		strerror(-result));
 }
 
 static void

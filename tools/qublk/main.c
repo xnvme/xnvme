@@ -469,9 +469,13 @@ nsids_read(const char *uri, const struct xnvme_opts *xopts, uint32_t **nsids, ui
 		uint32_t count = 0, *grown;
 
 		xnvme_dev_get_cmd_ctx(xdev, &ctx);
-		ctx.cmd.common.opcode = XNVME_SPEC_ADM_OPC_IDFY;
+		ctx.cmd.common.cdw0 = xnvme_bits_set(
+			ctx.cmd.common.cdw0, XNVME_SPEC_BASE_COMMON_COMMAND_FORMAT_CDW0_OPC,
+			XNVME_SPEC_ADM_OPC_IDFY);
 		ctx.cmd.common.nsid = prev;
-		ctx.cmd.idfy.cns = XNVME_SPEC_IDFY_NSLIST;
+		ctx.cmd.common.cdw10 =
+			xnvme_bits_set(ctx.cmd.common.cdw10, XNVME_SPEC_ADMIN_IDENTIFY_CDW10_CNS,
+				       XNVME_SPEC_IDFY_NSLIST);
 
 		err = xnvme_buf_clear(buf, sizeof(page));
 		if (!err) {
