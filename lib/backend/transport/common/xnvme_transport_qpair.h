@@ -20,7 +20,6 @@
 struct xnvme_transport_qpair;
 struct xnvme_transport_qpair_ops;
 struct xnvme_transport_ns;
-struct xnvme_spec_cqe;
 
 #define XNVME_TRANSPORT_QPAIR_SET_STATE_ERROR(qpair)                      \
 	do {                                                              \
@@ -231,7 +230,7 @@ xnvme_transport_qpair_destroy(struct xnvme_transport_qpair *qpair, struct xnvme_
  */
 int
 xnvme_transport_qpair_complete(struct xnvme_transport_qpair *qpair,
-			       const struct xnvme_spec_cqe *cpl);
+			       const struct xnvme_spec_base_completion_queue_entry *cpl);
 
 /**
  * Posts the command in @ctx, the hot-path data-plane entry. The request CID
@@ -250,7 +249,7 @@ xnvme_transport_qpair_submit(struct xnvme_transport_qpair *qpair, struct xnvme_c
 		return -EBUSY;
 	}
 
-	ctx->cmd.common.cid = req->cid;
+	xnvme_transport_sqe_set_cid(&ctx->cmd, req->cid);
 
 	err = qpair->ops->qpair_submit(qpair, &ctx->cmd, sizeof(ctx->cmd), req->cid);
 	if (err) {
@@ -374,13 +373,12 @@ xnvme_transport_cmd_set_sgl(struct xnvme_cmd_ctx *ctx, void *dbuf, size_t dbuf_n
 	uint32_t key;
 	int err;
 
-	ctx->cmd.common.flags =
-		xnvme_bits_set(ctx->cmd.common.flags, XNVME_SPEC_CMD_COMMON_FLAGS_PSDT,
-			       XNVME_SPEC_PSDT_SGL_MPTR_CONTIGUOUS);
-
 	// Commands without data carry a zeroed data block descriptor
 	if (!dbuf || !dbuf_nbytes) {
-		memset(&ctx->cmd.common.dptr.sgl, 0, sizeof(ctx->cmd.common.dptr.sgl));
+		ctx->cmd.common.cdw0 = (uint32_t)xnvme_bits_set(
+			ctx->cmd.common.cdw0, XNVME_SPEC_BASE_COMMON_COMMAND_FORMAT_CDW0_PSDT,
+			XNVME_SPEC_BASE_PSDT_SGLS_USED_MPTR_ADDRESS);
+		memset(&ctx->cmd.common.dptr, 0, sizeof(ctx->cmd.common.dptr));
 		return 0;
 	}
 
@@ -399,7 +397,7 @@ xnvme_transport_cmd_set_sgl(struct xnvme_cmd_ctx *ctx, void *dbuf, size_t dbuf_n
 		return err;
 	}
 
-	xnvme_transport_keyed_sgl_init(&ctx->cmd.common.dptr.sgl, dbuf, dbuf_nbytes, key);
+	xnvme_transport_sqe_set_keyed_sgl(&ctx->cmd, dbuf, dbuf_nbytes, key);
 
 	return 0;
 }
@@ -427,11 +425,13 @@ xnvme_transport_cmd_sync(struct xnvme_transport_qpair *qpair, struct xnvme_cmd_c
 
 	// An NVMe error status fails the command, as with the other backends
 	if (xnvme_cmd_ctx_cpl_status(ctx)) {
-		_TRANSPORT_ERROR(TRANSPORT_DEBUG_CATEGORY_CMD,
-				 "FAILED: command completed with sc: 0x%" PRIx64
-				 ", sct: 0x%" PRIx64,
-				 xnvme_bits_get(ctx->cpl.status, XNVME_SPEC_CQE_STATUS_SC),
-				 xnvme_bits_get(ctx->cpl.status, XNVME_SPEC_CQE_STATUS_SCT));
+		_TRANSPORT_ERROR(
+			TRANSPORT_DEBUG_CATEGORY_CMD,
+			"FAILED: command completed with sc: 0x%" PRIx64 ", sct: 0x%" PRIx64,
+			xnvme_bits_get(ctx->cpl.status,
+				       XNVME_SPEC_BASE_COMPLETION_QUEUE_ENTRY_STATUS_SC),
+			xnvme_bits_get(ctx->cpl.status,
+				       XNVME_SPEC_BASE_COMPLETION_QUEUE_ENTRY_STATUS_SCT));
 		return -EIO;
 	}
 
@@ -458,7 +458,7 @@ xnvme_transport_qpair_flush_all_active(struct xnvme_transport_qpair *qpair)
 	struct xnvme_transport_req_pool *pool = qpair->req_pool;
 	struct xnvme_transport_req *req       = &pool->reqs[0];
 	struct xnvme_cmd_ctx *ctx;
-	struct xnvme_spec_cqe *cpl;
+	struct xnvme_spec_base_completion_queue_entry *cpl;
 
 	for (uint64_t i = 0; i < pool->entries; i++) {
 		req = &pool->reqs[i];
@@ -467,12 +467,15 @@ xnvme_transport_qpair_flush_all_active(struct xnvme_transport_qpair *qpair)
 			cpl = &ctx->cpl;
 
 			// write failed completion
-			cpl->status = xnvme_bits_set(cpl->status, XNVME_SPEC_CQE_STATUS_SC,
-						     XNVME_SPEC_PATH_SC_COMMAND_ABORTED);
-			cpl->status = xnvme_bits_set(cpl->status, XNVME_SPEC_CQE_STATUS_SCT,
-						     XNVME_STATUS_CODE_TYPE_PATH);
-			cpl->status =
-				xnvme_bits_set(cpl->status, XNVME_SPEC_CQE_STATUS_DNR, false);
+			cpl->status = xnvme_bits_set(
+				cpl->status, XNVME_SPEC_BASE_COMPLETION_QUEUE_ENTRY_STATUS_SC,
+				XNVME_SPEC_BASE_PATH_RELATED_STATUS_COMMAND_ABORTED_BY_HOST);
+			cpl->status = xnvme_bits_set(
+				cpl->status, XNVME_SPEC_BASE_COMPLETION_QUEUE_ENTRY_STATUS_SCT,
+				XNVME_SPEC_BASE_STATUS_CODE_TYPE_PATH_RELATED_STATUS);
+			cpl->status = xnvme_bits_set(
+				cpl->status, XNVME_SPEC_BASE_COMPLETION_QUEUE_ENTRY_STATUS_DNR,
+				false);
 			cpl->cid = req->cid;
 
 			// write failed request

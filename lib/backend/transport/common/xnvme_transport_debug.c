@@ -39,7 +39,7 @@ static const char *g_xnvme_transport_debug_category_str[TRANSPORT_DEBUG_CATEGORY
 };
 
 static inline const char *
-_transport_debug_resolve_generic_sc(struct xnvme_spec_cqe *cpl)
+_transport_debug_resolve_generic_sc(struct xnvme_spec_base_completion_queue_entry *cpl)
 {
 	static const char *generic_codes[] = {
 		[0x00] = "Successful Completion",
@@ -96,7 +96,7 @@ _transport_debug_resolve_generic_sc(struct xnvme_spec_cqe *cpl)
 		[0x08] = "Unrecovered Error",   [0x09] = "Key Exists",
 	};
 
-	uint8_t sc = xnvme_bits_get(cpl->status, XNVME_SPEC_CQE_STATUS_SC);
+	uint8_t sc = xnvme_bits_get(cpl->status, XNVME_SPEC_BASE_COMPLETION_QUEUE_ENTRY_STATUS_SC);
 
 	if (sc <= 0x2C) {
 		return generic_codes[sc] ? generic_codes[sc] : "Unknown";
@@ -108,7 +108,7 @@ _transport_debug_resolve_generic_sc(struct xnvme_spec_cqe *cpl)
 }
 
 static inline const char *
-_transport_debug_resolve_io_sc(struct xnvme_spec_cqe *cpl)
+_transport_debug_resolve_io_sc(struct xnvme_spec_base_completion_queue_entry *cpl)
 {
 	static const char *io_codes[] = {
 		[0x00] = "Conflicting Attributes",
@@ -148,7 +148,7 @@ _transport_debug_resolve_io_sc(struct xnvme_spec_cqe *cpl)
 		[0x06] = "Too Many Open Zones",  [0x07] = "Invalid Zone State Transition",
 	};
 
-	uint8_t sc = xnvme_bits_get(cpl->status, XNVME_SPEC_CQE_STATUS_SC);
+	uint8_t sc = xnvme_bits_get(cpl->status, XNVME_SPEC_BASE_COMPLETION_QUEUE_ENTRY_STATUS_SC);
 
 	if (sc >= 0x80 && sc <= 0x9C) {
 		return io_codes[sc - 0x80];
@@ -160,7 +160,7 @@ _transport_debug_resolve_io_sc(struct xnvme_spec_cqe *cpl)
 }
 
 static inline const char *
-_transport_debug_resolve_fabrics_sc(struct xnvme_spec_cqe *cpl)
+_transport_debug_resolve_fabrics_sc(struct xnvme_spec_base_completion_queue_entry *cpl)
 {
 	// indexed by sc - 0x80; gaps at 0x06-0x0F are NULL
 	static const char *fabrics_codes[] = {
@@ -170,7 +170,7 @@ _transport_debug_resolve_fabrics_sc(struct xnvme_spec_cqe *cpl)
 		[0x10] = "Discover Restart",           [0x11] = "Authentication Required",
 	};
 
-	uint8_t sc = xnvme_bits_get(cpl->status, XNVME_SPEC_CQE_STATUS_SC);
+	uint8_t sc = xnvme_bits_get(cpl->status, XNVME_SPEC_BASE_COMPLETION_QUEUE_ENTRY_STATUS_SC);
 
 	if (sc >= 0xB0 && sc <= 0xBF) {
 		return "Transport Specific";
@@ -182,7 +182,7 @@ _transport_debug_resolve_fabrics_sc(struct xnvme_spec_cqe *cpl)
 }
 
 static inline const char *
-_transport_debug_resolve_command_specific_sc(struct xnvme_spec_cqe *cpl)
+_transport_debug_resolve_command_specific_sc(struct xnvme_spec_base_completion_queue_entry *cpl)
 {
 	// 0x04 and 0x17 are unassigned (NULL)
 	static const char *cmd_codes[] = {
@@ -252,7 +252,7 @@ _transport_debug_resolve_command_specific_sc(struct xnvme_spec_cqe *cpl)
 		[0x41] = "Cross-Controller Reset Limit Exceeded",
 	};
 
-	uint8_t sc = xnvme_bits_get(cpl->status, XNVME_SPEC_CQE_STATUS_SC);
+	uint8_t sc = xnvme_bits_get(cpl->status, XNVME_SPEC_BASE_COMPLETION_QUEUE_ENTRY_STATUS_SC);
 
 	if (sc <= 0x41) {
 		return cmd_codes[sc] ? cmd_codes[sc] : "Unknown";
@@ -270,7 +270,7 @@ _transport_debug_resolve_command_specific_sc(struct xnvme_spec_cqe *cpl)
 }
 
 void
-xnvme_transport_debug_print_cpl_error_code(struct xnvme_spec_cqe *cpl)
+xnvme_transport_debug_print_cpl_error_code(struct xnvme_spec_base_completion_queue_entry *cpl)
 {
 	static const char *sct_names[] = {
 		[0x0] = "Generic Command Status",
@@ -279,10 +279,12 @@ xnvme_transport_debug_print_cpl_error_code(struct xnvme_spec_cqe *cpl)
 		[0x3] = "Path Related Errors",
 	};
 
-	uint8_t sct = xnvme_bits_get(cpl->status, XNVME_SPEC_CQE_STATUS_SCT);
-	uint8_t sc = xnvme_bits_get(cpl->status, XNVME_SPEC_CQE_STATUS_SC);
-	uint8_t m = xnvme_bits_get(cpl->status, XNVME_SPEC_CQE_STATUS_M);
-	uint8_t dnr = xnvme_bits_get(cpl->status, XNVME_SPEC_CQE_STATUS_DNR);
+	uint8_t sct =
+		xnvme_bits_get(cpl->status, XNVME_SPEC_BASE_COMPLETION_QUEUE_ENTRY_STATUS_SCT);
+	uint8_t sc = xnvme_bits_get(cpl->status, XNVME_SPEC_BASE_COMPLETION_QUEUE_ENTRY_STATUS_SC);
+	uint8_t m = xnvme_bits_get(cpl->status, XNVME_SPEC_BASE_COMPLETION_QUEUE_ENTRY_STATUS_M);
+	uint8_t dnr =
+		xnvme_bits_get(cpl->status, XNVME_SPEC_BASE_COMPLETION_QUEUE_ENTRY_STATUS_DNR);
 	const char *sct_name = (sct <= 0x3) ? sct_names[sct] : "Unknown";
 	const char *sc_name;
 

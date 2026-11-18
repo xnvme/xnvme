@@ -15,8 +15,8 @@
 #include <xnvme_transport_ns.h>
 #include <xnvme_transport_qpair.h>
 
-#define XNVME_MIN_CAPSULE_SIZE sizeof(union xnvme_spec_sqe)
-#define XNVME_MIN_COMPLETION_SIZE sizeof(struct xnvme_spec_cqe)
+#define XNVME_MIN_CAPSULE_SIZE sizeof(union xnvme_cmd_sqe)
+#define XNVME_MIN_COMPLETION_SIZE sizeof(struct xnvme_spec_base_completion_queue_entry)
 #define XNVME_TRANSPORT_MAX_QSIZE 4096
 
 #define TRANSPORT_DEBUG_CATEGORY TRANSPORT_DEBUG_CATEGORY_CORE_QPAIR
@@ -189,7 +189,7 @@ xnvme_transport_qpair_destroy(struct xnvme_transport_qpair *qpair, struct xnvme_
 
 int
 xnvme_transport_qpair_complete(struct xnvme_transport_qpair *qpair,
-			       const struct xnvme_spec_cqe *cpl)
+			       const struct xnvme_spec_base_completion_queue_entry *cpl)
 {
 	struct xnvme_transport_req *req;
 	struct xnvme_cmd_ctx *ctx;
