@@ -43,7 +43,6 @@ NAMESPACES: dict[str, set[str]] = {
         "xnvme_kvs",
         "xnvme_pi",
         "xnvme_spec",
-        "xnvme_spec_transports",
         "xnvme_spec_base",
         "xnvme_spec_boot",
         "xnvme_spec_cp",

@@ -445,11 +445,11 @@ nsids_read(const char *uri, const struct xnvme_opts *xopts, uint32_t **nsids, ui
 		xnvme_dev_get_cmd_ctx(xdev, &ctx);
 		ctx.cmd.common.cdw0 = xnvme_bits_set(
 			ctx.cmd.common.cdw0, XNVME_SPEC_BASE_COMMON_COMMAND_FORMAT_CDW0_OPC,
-			XNVME_SPEC_ADM_OPC_IDFY);
+			XNVME_SPEC_ADMIN_IDENTIFY_OPCODE);
 		ctx.cmd.common.nsid = prev;
 		ctx.cmd.common.cdw10 =
 			xnvme_bits_set(ctx.cmd.common.cdw10, XNVME_SPEC_ADMIN_IDENTIFY_CDW10_CNS,
-				       XNVME_SPEC_IDFY_NSLIST);
+				       XNVME_SPEC_BASE_CNS_ACTIVE_NAMESPACE_ID_LIST);
 
 		err = xnvme_buf_clear(buf, sizeof(page));
 		if (!err) {

@@ -167,7 +167,7 @@ run_kernel(struct xnvme_hip_queue *gpu_queue, union xnvme_cmd_sqe *h_cmds,
 		return -EIO;
 	}
 	for (size_t i = 0; i < qdepth; i++) {
-		int expected = ((long)i == fail_at) ? XNVME_STATUS_CODE_LBA_RANGE : 0;
+		int expected = ((long)i == fail_at) ? XNVME_SPEC_NVM_GENERIC_COMMAND_STATUS_LBA_OUT_OF_RANGE : 0;
 
 		if (h_errors[i] != expected) {
 			fprintf(stderr, "thread %zu: status %d, expected %d\n", i, h_errors[i],
