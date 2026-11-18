@@ -292,7 +292,8 @@ main(int argc, char **argv)
 		goto exit;
 	}
 	if (compare && (fail_at >= 0) &&
-	    !(xnvme_dev_get_ctrlr(dev)->oncs & XNVME_SPEC_IDFY_CTRLR_ONCS_COMPARE)) {
+	    !xnvme_bits_get(xnvme_dev_get_ctrlr(dev)->oncs,
+			    XNVME_SPEC_BASE_IDENTIFY_CONTROLLER_ONCS_NVMCMPS)) {
 		err = -ENOTSUP;
 		xnvme_cli_perr("the controller does not support Compare", err);
 		goto exit;
