@@ -1,1 +1,1 @@
-xnvme perf hip-run --help
+xnvme perf-storage hip-run --help
