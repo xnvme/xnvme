@@ -158,6 +158,7 @@ def test_version_flag_matches_env_library(cijoe):
         "xnvme homi",
         "xnvme qublk",
         "xnvme perf-storage",
+        "xnvme perf-buf",
         "xnvme perf-xfer",
     ]:
         # qublk is only built where the ublk UAPI header is available
