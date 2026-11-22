@@ -239,14 +239,18 @@ a DMA mask above 32 bits for this, and `uio_pci_generic` sets none: The mask is
 wide once the `nvme` driver has bound the controller since boot. With vfio,
 with a mask of 32 bits, and where the kernel refuses the controller, the server
 imports on behalf of uPCIe's misc device, and `amdgpu` then moves the buffer to
-system memory. Behind an IOMMU that description cannot come from mapping the
-dma-buf, since `IOMMU_IOAS_MAP_FILE` does not accept one exported by CUDA or
-HIP; it is installed from the physical addresses behind it instead, by the
-server here and by a process that opened the controller for itself. A region
-registered again, for another controller, is handed the description it already
-has, so the addresses a client resolves through do not change. The heap is
-registered this way when the client opens the controller, and a buffer the
-client allocated itself the same way when it hands it to
+system memory. Behind an IOMMU, a dma-buf that `IOMMU_IOAS_MAP_FILE` accepts,
+such as one a vfio-pci device exports, is mapped with it. One exported by CUDA
+or HIP is not accepted, and its description is installed from the physical
+addresses behind it instead, by the server here and by a process that opened
+the controller for itself. Either way, a dma-buf registered again, for another
+controller, gets the description it already has, so the addresses a client
+resolves through do not change, and it stays mapped until its last
+registration is unregistered. Another dma-buf of the same memory, exported
+again, is mapped with `IOMMU_IOAS_MAP_FILE` at addresses of its own, so its
+registration at the same address through another controller returns `-EBUSY`.
+The heap is registered this way when the client opens the controller, and a
+buffer the client allocated itself the same way when it hands it to
 `xnvme_buf_register()`: one registration per buffer and controller, given back
 on `xnvme_buf_unregister()` or with the connection. The heap of a HIP client
 moves to system memory all the same, since the client imports it on behalf of
