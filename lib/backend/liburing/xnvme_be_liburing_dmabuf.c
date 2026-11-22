@@ -65,6 +65,11 @@ static struct xnvme_be_liburing_dmabuf *g_registries;
 static void
 _entry_release(struct xnvme_be_liburing_dmabuf_entry *entry)
 {
+	struct xnvme_buf_reg *reg = xnvme_buf_reg_any(entry);
+
+	if (reg) {
+		xnvme_buf_reg_remove(reg);
+	}
 	if (entry->fd >= 0) {
 		close(entry->fd);
 	}
@@ -357,7 +362,7 @@ exit:
 
 int
 xnvme_be_liburing_dmabuf_add(const struct xnvme_dev *dev, void *vaddr, size_t nbytes, int fd,
-			     uint64_t dmabuf_offset)
+			     uint64_t dmabuf_offset, enum xnvme_buf_xfer xfer)
 {
 	struct xnvme_be_liburing_dmabuf_entry *entry;
 	struct xnvme_be_liburing_dmabuf *registry;
@@ -401,6 +406,14 @@ xnvme_be_liburing_dmabuf_add(const struct xnvme_dev *dev, void *vaddr, size_t nb
 		XNVME_DEBUG("FAILED: _registry_add(), err: %d", index);
 		err = index;
 		goto exit;
+	}
+	if (xfer != XNVME_BUF_XFER_CPU) {
+		err = xnvme_buf_reg_add_xfer(&registry->entries[index], vaddr, nbytes, 0, xfer);
+		if (err) {
+			registry->entries[index].fd = -1;
+			_entry_release(&registry->entries[index]);
+			goto exit;
+		}
 	}
 
 	err = 0;

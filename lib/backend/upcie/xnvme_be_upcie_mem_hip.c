@@ -151,12 +151,13 @@ _reach(const struct xnvme_dev *dev, void *vaddr, size_t nbytes)
 }
 
 static int
-_add(const struct xnvme_dev *dev, void *vaddr, size_t nbytes, uint64_t offset)
+_add(const struct xnvme_dev *dev, void *vaddr, size_t nbytes, uint64_t offset,
+     enum xnvme_buf_xfer xfer)
 {
 	const struct xnvme_be_upcie_state *state = &xnvme_be_state(dev)->upcie_state;
 	int err;
 
-	err = xnvme_buf_reg_add(state->dmem, vaddr, nbytes, offset);
+	err = xnvme_buf_reg_add_xfer(state->dmem, vaddr, nbytes, offset, xfer);
 	if (err) {
 		_unmap(dev, vaddr, offset, NULL);
 	}
@@ -207,7 +208,7 @@ xnvme_be_upcie_hip_buf_register_dmabuf(const struct xnvme_dev *dev, int fd, void
 		return err;
 	}
 
-	return _add(dev, vaddr, nbytes, 0);
+	return _add(dev, vaddr, nbytes, 0, xnvme_buf_xfer_probe(vaddr));
 }
 
 static int
@@ -228,7 +229,7 @@ xnvme_be_upcie_hip_buf_register(const struct xnvme_dev *dev, void *vaddr, size_t
 		return err;
 	}
 
-	return _add(dev, vaddr, nbytes, offset);
+	return _add(dev, vaddr, nbytes, offset, XNVME_BUF_XFER_HIP);
 }
 
 static int
