@@ -476,6 +476,7 @@ def test_frontend_perf_program(cijoe):
     err, state = cijoe.run("xnvme")
     assert not err
     assert "xnvme perf-storage" in state.output()
+    assert "xnvme perf-buf" in state.output()
     assert "xnvme perf-xfer" in state.output()
 
     err, _ = cijoe.run("xnvme perf-storage --help")

@@ -21,9 +21,13 @@ if thread_dep.found()
     xnvmeperf_deps += [hip_dep]
   endif
 
-  # Both programs build every source: xnvmeperf_cuda.cu calls fill_pattern() and
+  # Every program builds every source: xnvmeperf_cuda.cu calls fill_pattern() and
   # print_intermediate_result() of xnvmeperf.c, and perf_xfer.c the GPU copy path.
-  foreach prog : [['xnvme-perf-storage', 'perf_storage.c'], ['xnvme-perf-xfer', 'perf_xfer.c']]
+  foreach prog : [
+    ['xnvme-perf-storage', 'perf_storage.c'],
+    ['xnvme-perf-buf', 'perf_buf.c'],
+    ['xnvme-perf-xfer', 'perf_xfer.c'],
+  ]
     libexec_names += prog[0]
     executable(
       prog[0],
