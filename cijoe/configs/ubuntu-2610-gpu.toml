@@ -49,9 +49,8 @@ nsid = 2
 labels = [ "hip", "meta_sep" ]
 driver_attachment = "userspace"
 
-# The second controller of the rig 'second-controller', which the homi servers
-# for upcie-hip and upcie serve beside the first, for a buffer or a dma-buf
-# registered through both
+# The second controller of the rig 'second-controller', for a buffer or a dma-buf
+# registered through two controllers, and for payloads of one 512-byte LBA
 [[devices]]
 uri = "0000:05:00.0"
 nsid = 1
