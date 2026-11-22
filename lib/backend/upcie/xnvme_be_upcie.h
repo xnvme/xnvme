@@ -293,6 +293,17 @@ int
 xnvme_be_upcie_buf_reg_ref(struct dmamem *dmem, uint64_t heap, size_t heap_nbytes, void *vaddr,
 			   size_t nbytes);
 
+/** -EBUSY when a registration of `dmem` holds the range but starts below `vaddr`, or starts at
+ * `vaddr` with another size or another dma-buf than `fd`; a dma-buf is registered whole, so either
+ * names another dma-buf */
+int
+xnvme_be_upcie_dmabuf_check_base(struct dmamem *dmem, int fd, void *vaddr, size_t nbytes);
+
+/** Record the dma-buf `fd` with the registration of `dmem` at `vaddr`, for
+ * xnvme_be_upcie_dmabuf_check_base() */
+void
+xnvme_be_upcie_dmabuf_set_ident(struct dmamem *dmem, int fd, void *vaddr, size_t nbytes);
+
 /** Give back a reference of the registration holding `vaddr`; `last` is set to the registration
  * when that was its last, to unregister and remove, and to NULL otherwise */
 int
