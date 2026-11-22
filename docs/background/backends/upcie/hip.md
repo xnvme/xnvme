@@ -85,6 +85,6 @@ is refused, `xnvme_hip_queue_create()` returns `-ENOTSUP`. A process holds
 such queues or queues with `XNVME_QUEUE_P2P_CQ_MIRROR`, not both at once, as
 for **upcie-cuda**.
 
-`xnvme perf hip-run` and `hip-verify` of {ref}`sec-tools-xnvmeperf` create
+`xnvme perf-storage hip-run` and `hip-verify` of {ref}`sec-tools-xnvmeperf` create
 these queues, take `--sq-hostmem`, and take `--homi-id` to run as clients of
 a HOMI server.

@@ -14,7 +14,7 @@ def test_run_read(cijoe, device, be_opts, cli_args):
     homi_arg = f"--homi-id {homi_id}" if homi_id else ""
 
     err, _ = cijoe.run(
-        f"xnvme perf run --iopattern read --qdepth 32 --iosize 4096 --runtime 1"
+        f"xnvme perf-storage run --iopattern read --qdepth 32 --iosize 4096 --runtime 1"
         f" --cpumask 0x1 --be {be_opts['be']} {homi_arg} {device['uri']}"
     )
     assert not err
@@ -26,7 +26,7 @@ def test_run_write(cijoe, device, be_opts, cli_args):
     homi_arg = f"--homi-id {homi_id}" if homi_id else ""
 
     err, _ = cijoe.run(
-        f"xnvme perf run --iopattern write --qdepth 32 --iosize 4096 --runtime 1"
+        f"xnvme perf-storage run --iopattern write --qdepth 32 --iosize 4096 --runtime 1"
         f" --cpumask 0x1 --be {be_opts['be']} {homi_arg} {device['uri']}"
     )
     assert not err
@@ -38,7 +38,7 @@ def test_run_randread(cijoe, device, be_opts, cli_args):
     homi_arg = f"--homi-id {homi_id}" if homi_id else ""
 
     err, _ = cijoe.run(
-        f"xnvme perf run --iopattern randread --qdepth 32 --iosize 4096 --runtime 1"
+        f"xnvme perf-storage run --iopattern randread --qdepth 32 --iosize 4096 --runtime 1"
         f" --cpumask 0x1 --be {be_opts['be']} {homi_arg} {device['uri']}"
     )
     assert not err
@@ -50,7 +50,7 @@ def test_run_randwrite(cijoe, device, be_opts, cli_args):
     homi_arg = f"--homi-id {homi_id}" if homi_id else ""
 
     err, _ = cijoe.run(
-        f"xnvme perf run --iopattern randwrite --qdepth 32 --iosize 4096 --runtime 1"
+        f"xnvme perf-storage run --iopattern randwrite --qdepth 32 --iosize 4096 --runtime 1"
         f" --cpumask 0x1 --be {be_opts['be']} {homi_arg} {device['uri']}"
     )
     assert not err
@@ -64,7 +64,7 @@ def test_run_randread_reap(cijoe, device, be_opts, cli_args):
     homi_arg = f"--homi-id {homi_id}" if homi_id else ""
 
     err, state = cijoe.run(
-        f"xnvme perf run --iopattern randread --qdepth 32 --iosize 4096 --runtime 1"
+        f"xnvme perf-storage run --iopattern randread --qdepth 32 --iosize 4096 --runtime 1"
         f" --cpumask 0x1 --completion reap --be {be_opts['be']} {homi_arg}"
         f" {device['uri']}"
     )
@@ -81,7 +81,7 @@ def test_run_completion_unknown(cijoe, device, be_opts, cli_args):
     """--completion takes 'cb' or 'reap', and the run fails for anything else"""
 
     err, state = cijoe.run(
-        f"xnvme perf run --iopattern randread --qdepth 32 --iosize 4096 --runtime 1"
+        f"xnvme perf-storage run --iopattern randread --qdepth 32 --iosize 4096 --runtime 1"
         f" --cpumask 0x1 --completion nosuch --be {be_opts['be']} {device['uri']}"
     )
     assert err, "an unknown --completion was accepted"
@@ -99,7 +99,7 @@ def test_verify(cijoe, device, be_opts, cli_args):
     homi_arg = f"--homi-id {homi_id}" if homi_id else ""
 
     err, _ = cijoe.run(
-        f"xnvme perf verify --iosize 4096 --count 64"
+        f"xnvme perf-storage verify --iosize 4096 --count 64"
         f" --be {be_opts['be']} {homi_arg} {device['uri']}"
     )
     assert not err
@@ -118,7 +118,7 @@ def test_verify_reap(cijoe, device, be_opts, cli_args):
     homi_arg = f"--homi-id {homi_id}" if homi_id else ""
 
     err, _ = cijoe.run(
-        f"xnvme perf verify --iosize 4096 --count 64 --completion reap"
+        f"xnvme perf-storage verify --iosize 4096 --count 64 --completion reap"
         f" --be {be_opts['be']} {homi_arg} {device['uri']}"
     )
     assert not err
@@ -137,7 +137,7 @@ def test_verify_separate_metadata(cijoe, device, be_opts, cli_args):
     homi_arg = f"--homi-id {homi_id}" if homi_id else ""
 
     err, state = cijoe.run(
-        f"xnvme perf verify --iosize 4096 --count 16"
+        f"xnvme perf-storage verify --iosize 4096 --count 16"
         f" --be {be_opts['be']} {homi_arg} '{device['uri']}/?nsid={device['nsid']}'"
     )
     assert not err, state.output()
@@ -158,7 +158,7 @@ def _verify_gpu(cijoe, device, be_opts, iosize, extra=""):
     homi_arg = f"--homi-id {homi_id}" if homi_id else ""
 
     err, state = cijoe.run(
-        f"xnvme perf verify --iosize {iosize} --count 16 {extra}"
+        f"xnvme perf-storage verify --iosize {iosize} --count 16 {extra}"
         f" --be {be_opts['be']} {homi_arg} '{device['uri']}/?nsid={device['nsid']}'"
     )
     assert not err, state.output()
@@ -200,7 +200,7 @@ def test_run_p2p_cq_mirror_nqueues(cijoe, device, be_opts, cli_args, nqueues):
 
     # A queue whose completions do not reach the kernel waits without end
     err, state = cijoe.run(
-        f"timeout 120 xnvme perf run --iopattern randread --qdepth 32 --iosize 4096"
+        f"timeout 120 xnvme perf-storage run --iopattern randread --qdepth 32 --iosize 4096"
         f" --runtime 2 --cpumask {hex((1 << nqueues) - 1)} --nqueues {nqueues}"
         f" --p2p-cq-mirror --be {be_opts['be']} {homi_arg} {device['uri']}"
     )
@@ -237,7 +237,7 @@ def test_cuda_run_randread(cijoe, device, be_opts, cli_args, qdepth):
     homi_arg = f"--homi-id {homi_id}" if homi_id else ""
 
     err, state = cijoe.run(
-        f"xnvme perf cuda-run --iopattern randread --qdepth {qdepth} --iosize 4096"
+        f"xnvme perf-storage cuda-run --iopattern randread --qdepth {qdepth} --iosize 4096"
         f" --runtime 3 {homi_arg} {device['uri']}"
     )
     assert not err, state.output()
@@ -258,7 +258,7 @@ def test_cuda_verify(cijoe, device, be_opts, cli_args):
     homi_arg = f"--homi-id {homi_id}" if homi_id else ""
 
     err, state = cijoe.run(
-        f"xnvme perf cuda-verify --iosize 4096 --qdepth 32 --nqueues 2"
+        f"xnvme perf-storage cuda-verify --iosize 4096 --qdepth 32 --nqueues 2"
         f" {homi_arg} {device['uri']}"
     )
     assert not err, state.output()
@@ -276,7 +276,7 @@ def test_run_qdepth_past_the_pool_is_refused(cijoe, device, be_opts, cli_args):
     homi_arg = f"--homi-id {homi_id}" if homi_id else ""
 
     err, _ = cijoe.run(
-        f"xnvme perf run --iopattern read --qdepth 2048 --iosize 4096 --runtime 1"
+        f"xnvme perf-storage run --iopattern read --qdepth 2048 --iosize 4096 --runtime 1"
         f" --cpumask 0x1 --be {be_opts['be']} {homi_arg} {device['uri']}"
     )
     assert err, "a queue deeper than the backend tracks was accepted"
@@ -289,7 +289,7 @@ def test_run_uri_nsid(cijoe, device, be_opts, cli_args):
     homi_id = get_homi_id()
     homi_arg = f"--homi-id {homi_id}" if homi_id else ""
     err, _ = cijoe.run(
-        f"xnvme perf run --iopattern read --qdepth 32 --iosize 4096 --runtime 1"
+        f"xnvme perf-storage run --iopattern read --qdepth 32 --iosize 4096 --runtime 1"
         f" --cpumask 0x1 --be {be_opts['be']} {homi_arg}"
         f" '{device['uri']}/?nsid={device['nsid']}'"
     )
@@ -304,7 +304,7 @@ def test_run_uri_nsid_inactive(cijoe, device, be_opts, cli_args):
     homi_arg = f"--homi-id {homi_id}" if homi_id else ""
     nsid = cijoe_config_inactive_nsid(device)
     err, state = cijoe.run(
-        f"xnvme perf run --iopattern read --qdepth 32 --iosize 4096 --runtime 1"
+        f"xnvme perf-storage run --iopattern read --qdepth 32 --iosize 4096 --runtime 1"
         f" --cpumask 0x1 --be {be_opts['be']} {homi_arg}"
         f" '{device['uri']}/?nsid={nsid}'"
     )
@@ -326,7 +326,7 @@ def test_run_polled_stop_continue(cijoe, device, be_opts, cli_args, completion):
         pytest.skip(reason="Only io_uring polls for completions with --poll_io")
 
     err, state = cijoe.run(
-        f"xnvme perf run --iopattern randread --qdepth 32 --iosize 4096 --runtime 3"
+        f"xnvme perf-storage run --iopattern randread --qdepth 32 --iosize 4096 --runtime 3"
         f" --cpumask 0x1 --poll_io 1 --direct --completion {completion}"
         f" --be {be_opts['be']} {device['uri']}"
         " > /tmp/xnvme-perf-polled.out 2>&1 & pid=$!;"
@@ -353,7 +353,7 @@ def test_hip_run(cijoe, device, be_opts, cli_args, nqueues, extra):
     homi_arg = f"--homi-id {homi_id}" if homi_id else ""
 
     err, state = cijoe.run(
-        f"xnvme perf hip-run --iopattern randread --qdepth 32 --iosize 4096 --runtime 2"
+        f"xnvme perf-storage hip-run --iopattern randread --qdepth 32 --iosize 4096 --runtime 2"
         f" --nqueues {nqueues} {extra} --be upcie-hip {homi_arg} {device['uri']}"
     )
     skip_if_gpu_doorbells_unsupported(err, state)
@@ -383,7 +383,7 @@ def test_hip_verify(cijoe, device, be_opts, cli_args, nqueues, extra):
     homi_arg = f"--homi-id {homi_id}" if homi_id else ""
 
     err, state = cijoe.run(
-        f"xnvme perf hip-verify --qdepth 32 --iosize 4096 --nqueues {nqueues} {extra}"
+        f"xnvme perf-storage hip-verify --qdepth 32 --iosize 4096 --nqueues {nqueues} {extra}"
         f" --be upcie-hip {homi_arg} {device['uri']}"
     )
     skip_if_gpu_doorbells_unsupported(err, state)

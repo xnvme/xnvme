@@ -32,7 +32,7 @@ def test_gpu_buffers_reach_the_controller_under_vfio(cijoe, device, be_opts, cli
     homi_arg = f"--homi-id {homi_id}" if homi_id else ""
 
     err, state = cijoe.run(
-        f"xnvme perf verify {uri} --be {be_opts['be']} {homi_arg}"
+        f"xnvme perf-storage verify {uri} --be {be_opts['be']} {homi_arg}"
         " --iosize 4096 --count 32"
     )
     if err and "Operation not supported" in state.output():
