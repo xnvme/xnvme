@@ -15,6 +15,8 @@ struct xnvme_dev;
 struct xnvme_queue_liburing;
 struct xnvme_be_liburing_dmabuf;
 
+#include <xnvme_buf.h>
+
 // Returns 0 when the kernel can register dma-bufs with io_uring, -ENOTSUP when not
 int
 xnvme_be_liburing_dmabuf_supported(void);
@@ -25,7 +27,8 @@ xnvme_be_liburing_dmabuf_ref(const struct xnvme_dev *dev, const void *vaddr, siz
 			     bool within);
 
 int
-xnvme_be_liburing_dmabuf_add(const struct xnvme_dev *dev, void *vaddr, size_t nbytes, int fd);
+xnvme_be_liburing_dmabuf_add(const struct xnvme_dev *dev, void *vaddr, size_t nbytes, int fd,
+			     enum xnvme_buf_xfer xfer);
 
 int
 xnvme_be_liburing_dmabuf_unref(const struct xnvme_dev *dev, const void *vaddr);
