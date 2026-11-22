@@ -9,6 +9,7 @@
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <xnvme_be_upcie.h>
 #include <xnvme_be_upcie_cplane_client.h>
@@ -428,6 +429,46 @@ xnvme_be_upcie_buf_reg_ref(struct dmamem *dmem, uint64_t heap, size_t heap_nbyte
 	}
 
 	return -ENOENT;
+}
+
+/** The inode number of the file of `fd`, which tells one dma-buf from another; 0 on error */
+static uint64_t
+_dmabuf_ident(int fd)
+{
+	struct stat st;
+
+	return fstat(fd, &st) ? 0 : (uint64_t)st.st_ino;
+}
+
+int
+xnvme_be_upcie_dmabuf_check_base(struct dmamem *dmem, int fd, void *vaddr, size_t nbytes)
+{
+	struct xnvme_buf_reg *reg;
+
+	if (xnvme_buf_reg_find(dmem, vaddr, nbytes, &reg)) {
+		return 0;
+	}
+	if (reg->vaddr != vaddr) {
+		XNVME_DEBUG("FAILED: vaddr(%p) is inside the range registered at %p", vaddr,
+			    reg->vaddr);
+		return -EBUSY;
+	}
+	if ((reg->nbytes != nbytes) || (reg->ident != _dmabuf_ident(fd))) {
+		XNVME_DEBUG("FAILED: another dma-buf or memory is registered at vaddr(%p)", vaddr);
+		return -EBUSY;
+	}
+
+	return 0;
+}
+
+void
+xnvme_be_upcie_dmabuf_set_ident(struct dmamem *dmem, int fd, void *vaddr, size_t nbytes)
+{
+	struct xnvme_buf_reg *reg;
+
+	if (!xnvme_buf_reg_find(dmem, vaddr, nbytes, &reg)) {
+		reg->ident = _dmabuf_ident(fd);
+	}
 }
 
 int
