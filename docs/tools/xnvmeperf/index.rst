@@ -13,7 +13,7 @@ writing a known per-LBA pattern and reading it back.
 bounce path described below.
 
 **xnvme perf-buf** measures what preparing memory for a device costs:
-``register`` times registering a dma-buf with a device.
+``register`` times registering a dma-buf or host memory with a device.
 
 Two subcommands of **xnvme perf-storage**, ``cuda-run`` and ``cuda-verify``,
 need a build with CUDA support (``XNVME_BE_UPCIE_CUDA_ENABLED``); without it
@@ -143,6 +143,17 @@ so the exporter decides the size. With ``--homi-id`` the registrations go
 through the server::
 
    xnvme perf-buf register 0000:01:00.0 --be upcie --dmabuf-fd 3 --count 100
+
+Without ``--dmabuf-fd``, ``register`` times ``xnvme_buf_register()`` of host
+memory of each size of ``--mib``, sizes in MiB separated by commas. The memory
+is of base pages, or of the hugetlb pages of ``--huge``, ``2M`` or ``1G``,
+which must be reserved. Each size is timed twice: ``faulted`` is memory written
+before the first registration, so that its pages are faulted in, and
+``untouched`` is memory mapped afresh for each registration and never written.
+upcie on ``uio_pci_generic`` registers only whole hugetlb pages of its heap's
+page size, see :ref:`sec-backends-upcie-host-limitations`. For example::
+
+   xnvme perf-buf register 0000:01:00.0 --be libvfn --mib 2,64,1024 --huge 2M --count 20
 
 ``verify`` — Data integrity check
 ==================================
