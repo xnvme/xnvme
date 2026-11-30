@@ -130,18 +130,22 @@ int
 xnvme_buf_vtophys(const struct xnvme_dev *dev, void *buf, uint64_t *phys);
 
 /**
- * Register memory of the caller's for use as command payload with the given device
+ * Register memory the caller allocated for use as command payload with the given device
  *
- * Registering makes memory the caller allocated itself, rather than with xnvme_buf_alloc(),
- * usable as the payload of commands to the device.
- * What it does differs per backend, from programming an IOMMU on the caller's behalf, to a
- * dma-buf export, to nothing at all. With SPDK, a registration is the process's, for every device.
+ * Registering makes memory that the caller did not allocate with xnvme_buf_alloc() usable as the
+ * payload of commands to the device. Which memory a backend accepts, host memory or CUDA or HIP
+ * memory, and what registering does differ per backend; the section "Registering memory" of the
+ * documentation lists both. With SPDK, a registration belongs to the process and applies to every
+ * device. A backend may register more than the given range: io_uring_dmabuf registers the whole
+ * CUDA or HIP allocation that holds vaddr, so registering another part of that allocation
+ * increments the reference count of the same registration.
  *
- * Each registration is given back by one call to xnvme_buf_unregister(). Registering a range
- * that is registered already, or a range within one, is counted on that registration rather than
- * registered again; a range that overlaps a registration otherwise is refused with `-EBUSY`.
- * Memory from xnvme_buf_alloc() is usable already, and registering and unregistering it does
- * nothing.
+ * Call xnvme_buf_unregister() once for each successful call of this function. Where a backend
+ * registers memory, registering a range that is registered already, or a range within one,
+ * increments the reference count of that registration, and registering a range that otherwise
+ * overlaps a registration returns `-EBUSY`. On upcie and io_uring_dmabuf, registering host memory
+ * that overlaps a dma-buf registered with xnvme_buf_register_dmabuf() returns `-EBUSY`. Memory
+ * from xnvme_buf_alloc() is usable already, and registering and unregistering it does nothing.
  *
  * @note Unregister the memory with xnvme_buf_unregister()
  * @note vaddr and nbytes must be multiples of the alignment given by xnvme_buf_get_alignment()
@@ -149,7 +153,7 @@ xnvme_buf_vtophys(const struct xnvme_dev *dev, void *buf, uint64_t *phys);
  * same device, queue or buffer; see Thread Safety in the API documentation
  *
  * @param dev Device handle obtained with xnvme_dev_open()
- * @param vaddr The address the caller accesses the memory at
+ * @param vaddr The address of the memory; for CUDA or HIP memory, the device pointer
  * @param nbytes The number of bytes to register, starting at vaddr
  *
  * @return On success, 0 is returned. On error, negative `errno` is returned.
@@ -160,29 +164,38 @@ xnvme_buf_register(const struct xnvme_dev *dev, void *vaddr, size_t nbytes);
 /**
  * Register a dma-buf for use as command payload with the given device
  *
- * Commands and xnvme_buf_unregister() name the dma-buf by vaddr, the address of its first byte in
- * the caller's address space; its size is that of the dma-buf. Neither registering nor a command
- * accesses the memory with the CPU, so vaddr may name a range the caller cannot access, such as
- * one mapped PROT_NONE or a GPU's memory. The library keeps a duplicate of fd while the dma-buf is
- * registered, so the caller may close fd once this returns. Registering the dma-buf again at the
- * same vaddr is counted, as xnvme_buf_register() counts memory. Through a further device, register
- * the same dma-buf, by fd or a duplicate of it: another dma-buf of the same memory may be mapped
- * at other addresses, and then returns `-EBUSY`.
+ * The caller chooses vaddr. The registered range starts at vaddr and has the size of the dma-buf.
+ * A command with a payload address in the range transfers to or from the dma-buf at the offset of
+ * the payload address from vaddr. A backend translates the payload address when building the
+ * command. Neither registering nor building a command accesses the range with the CPU, so the
+ * range need not be mapped, and may be mapped PROT_NONE or be GPU memory. While the dma-buf is
+ * registered, keep other memory from being mapped in the range, for example by reserving the
+ * range with mmap() and PROT_NONE, since a payload there transfers to or from the dma-buf. On
+ * io_uring_dmabuf, only xnvme_cmd_pass() on a queue translates the payload address, for a payload
+ * that lies within the range; the other commands return `-EINVAL` for a payload that overlaps
+ * the range.
  *
- * @note Unregister the dma-buf with xnvme_buf_unregister()
- * @note vaddr and the size of the dma-buf must be multiples of the alignment given by
- * xnvme_buf_get_alignment()
+ * The caller may close fd once this function returns. Registering the dma-buf again at vaddr
+ * increments the reference count of the registration, as xnvme_buf_register() does. To register
+ * the dma-buf with another device, pass fd or a duplicate of fd. On upcie, upcie-cuda and
+ * upcie-hip, a different dma-buf of the same memory can be mapped at another device address, and
+ * registering that dma-buf at vaddr then returns `-EBUSY`.
+ *
+ * @note Unregister the dma-buf with xnvme_buf_unregister(), passing vaddr
+ * @note vaddr and the size of the dma-buf must be multiples of 4096 on upcie, and of the GPU page
+ * size on upcie-cuda and upcie-hip
  * @note Control plane: serialised with the other control-plane calls, not with I/O on the
  * same device, queue or buffer; see Thread Safety in the API documentation
  *
  * @param dev Device handle obtained with xnvme_dev_open()
- * @param fd File descriptor of the dma-buf
- * @param vaddr The address that names the first byte of the dma-buf
+ * @param fd File descriptor of a dma-buf
+ * @param vaddr The address the caller chooses for the first byte of the dma-buf
  *
  * @return On success, 0 is returned. On error, negative `errno` is returned; `-ENOSYS` when the
- * device does not register dma-bufs, and `-EBUSY` when vaddr lies inside a registered range, the
- * dma-buf partly overlaps one, or a different dma-buf registered at vaddr through another device
- * is mapped at other addresses.
+ * device does not register dma-bufs, `-EINVAL` when fd is not a dma-buf, and `-EBUSY` when vaddr
+ * lies inside a registered range, the dma-buf partly overlaps one, the dma-buf overlaps registered
+ * host memory, or, on upcie, upcie-cuda and upcie-hip, a different dma-buf of the same memory is
+ * registered at vaddr through another device.
  *
  * @errno
  */

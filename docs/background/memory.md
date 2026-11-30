@@ -4,7 +4,8 @@
 
 Memory from `xnvme_buf_alloc()` is usable as command payload on every backend.
 Memory the application allocated itself becomes usable once it is registered
-with `xnvme_buf_register()`, and is given back with `xnvme_buf_unregister()`.
+with `xnvme_buf_register()`, and is unregistered with
+`xnvme_buf_unregister()`.
 What registering does differs per backend: the library may program an IOMMU on
 the caller's behalf, export the memory as a dma-buf, hand it to SPDK, or do
 nothing at all.
@@ -22,9 +23,12 @@ xnvme_buf_unregister(dev, buf);
 
 The rules are the same on every backend that registers memory:
 
-- Each register is given back by one unregister.
+- Each successful call to `xnvme_buf_register()` needs one call to
+  `xnvme_buf_unregister()`.
 - Registering a range within a registered range is counted on it. Any other
   overlap fails with `-EBUSY`.
+- Host memory and a dma-buf from `xnvme_buf_register_dmabuf()` do not
+  overlap: registering either over the other fails with `-EBUSY`.
 - Registering memory from `xnvme_buf_alloc()` does nothing.
 - `vaddr` and `nbytes` are multiples of the alignment from
   `xnvme_buf_get_alignment()`.
@@ -35,12 +39,12 @@ The rules are the same on every backend that registers memory:
 |---|---|---|---|
 | `posix` (Linux, FreeBSD, macOS), `hugepage` (Linux) | Any host memory | Nothing | See {ref}`sec-background-memory-io-path` |
 | `windows` | Any host memory | Nothing | See {ref}`sec-background-memory-io-path` |
-| `io_uring_dmabuf` | Host and GPU memory | Host: nothing. GPU: {ref}`a dma-buf export, registered with io_uring <sec-platforms-linux-async-io_uring_dmabuf>` | Page |
+| `io_uring_dmabuf` | Host and GPU memory | Host: a record of the range. GPU: {ref}`a dma-buf export, registered with io_uring <sec-platforms-linux-async-io_uring_dmabuf>` | Page |
 | `libvfn` | Host memory | {ref}`An IOMMU mapping <sec-backends-libvfn-memory>` | Page |
 | `spdk` over PCIe | {ref}`Host memory, depending on the IOMMU <sec-backends-spdk-memory>` | {ref}`spdk_mem_register() <sec-backends-spdk-memory>` | 2 MiB |
 | `spdk` over RDMA | Any host memory | {ref}`spdk_mem_register() <sec-backends-spdk-memory>` | 2 MiB |
 | `spdk` over TCP | Any host memory | Nothing | See {ref}`sec-background-memory-io-path` |
-| `upcie` | {ref}`Host memory, depending on the IOMMU <sec-backends-upcie-host-limitations>`; a dma-buf with `xnvme_buf_register_dmabuf()` | {ref}`An IOMMU mapping at an IOVA equal to its address; without an IOMMU, an entry in the heap's address table <sec-backends-upcie-host-limitations>`; a dma-buf, an IOMMU mapping of it, or served, the dma-buf registered with the server | Page, or the IOMMU's where larger; without an IOMMU, the heap's hugepage; a dma-buf, page |
+| `upcie` | {ref}`Host memory, depending on the IOMMU <sec-backends-upcie-host-limitations>`; a dma-buf with `xnvme_buf_register_dmabuf()` | {ref}`An IOMMU mapping at an IOVA equal to its address; without an IOMMU, an entry in the heap's address table <sec-backends-upcie-host-limitations>`; a dma-buf, an IOMMU mapping of it; without an IOMMU, a table of its physical addresses from the `dmabuf_import` module; served, the dma-buf registered with the server | Page, or the IOMMU's where larger; without an IOMMU, the heap's hugepage; a dma-buf, 4096 bytes |
 | `upcie-cuda`, `upcie-hip` | GPU memory | {ref}`An entry in the device's address table, and under vfio-pci an IOMMU mapping; served, a dma-buf export registered with the server <sec-backends-upcie-cuda-memory-register>` | GPU page |
 | `driverkit` (macOS) | Nothing, `-ENOSYS` | | |
 
@@ -48,11 +52,11 @@ The rules are the same on every backend that registers memory:
 addresses the caller names, which the CPU need not be able to access. upcie
 and io_uring_dmabuf take one, and upcie-cuda and upcie-hip take one as clients
 of a homi server; upcie-cuda and upcie-hip without a server, and the other
-backends, return `-ENOSYS`. Only a registration at the same address is counted
-on a registered dma-buf; one at an address inside a registered range returns
-`-EBUSY`. `xnvme_buf_unregister()` unregisters it. On upcie, a dma-buf that
-iommufd's `IOMMU_IOAS_MAP_FILE` returns an error for, such as a udmabuf, needs
-the `dmabuf_import` and `iommu_map_pa` modules.
+backends, return `-ENOSYS`. Only registering the dma-buf again at the same
+address is counted on a registered dma-buf; one at an address inside a
+registered range returns `-EBUSY`. `xnvme_buf_unregister()` unregisters it. On
+upcie, a dma-buf that iommufd's `IOMMU_IOAS_MAP_FILE` returns an error for,
+such as a udmabuf, needs the `dmabuf_import` and `iommu_map_pa` modules.
 
 (sec-background-memory-io-path)=
 
