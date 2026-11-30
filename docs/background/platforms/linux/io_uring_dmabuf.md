@@ -34,19 +34,22 @@ cudaMalloc(&buf, nbytes);
 xnvme_buf_register(dev, buf, nbytes);
 ```
 
-`xnvme_buf_register()` registers the allocation with the ring of every queue of
-the device, and a new queue registers the allocations already registered. IO on
-a registered buffer is submitted as `IORING_OP_READ_FIXED` / `IORING_OP_WRITE_FIXED`.
-The allocation is exported whole, as the CUDA or HIP allocation holding the
-range, and registered in whole pages, with the form of
+`xnvme_buf_register()` registers the allocation with the ring of every queue
+of the device, and a new queue registers the allocations already registered.
+IO on a registered buffer is submitted as `IORING_OP_READ_FIXED` /
+`IORING_OP_WRITE_FIXED`. The allocation is exported whole, as the CUDA or HIP
+allocation holding the range, and registered in whole pages, with the form of
 `IORING_REGISTER_BUFFERS_UPDATE` that takes a dma-buf, which the series under
 {ref}`sec-platforms-linux-async-io_uring_dmabuf-kernel` adds. Registering host
-memory does nothing. See {ref}`sec-background-memory` for what registering does
-on the other backends.
+memory records its range, so that a `dma-buf` registered over that range
+returns `-EBUSY`, as does host memory registered over a `dma-buf`. See
+{ref}`sec-background-memory` for what registering does on the other backends.
 
 A `dma-buf` from another exporter, such as `udmabuf` or a DMA heap, is
-registered with `xnvme_buf_register_dmabuf()`, given the address that names
-its first byte. Commands then name it by that address.
+registered with `xnvme_buf_register_dmabuf()`, given the address the caller
+chooses for its first byte. `xnvme_cmd_pass()` on a queue translates a payload
+address in the registered range to the buffer index and offset of the
+`dma-buf`.
 
 ```c
 xnvme_buf_register_dmabuf(dev, fd, buf);
@@ -58,7 +61,7 @@ xnvme_buf_register_dmabuf(dev, fd, buf);
 |---|---|
 | Target | A raw NVMe block device opened with `O_DIRECT`, `opts.direct`, which the open checks |
 | Polling | Not supported, `IORING_SETUP_IOPOLL` fails queue initialization |
-| Vectored | Not supported (`xnvme_cmd_pass_iov()`) |
+| Other commands | `xnvme_cmd_pass_iov()`, synchronous and admin commands return `-EINVAL` for a payload in a registered `dma-buf` |
 | Size | A `dma-buf` of at most 1 TiB, the kernel's limit for a registered buffer |
 | Count | At most 256 mapped allocations per device |
 | Threads | `xnvme_buf_register()` and `xnvme_buf_unregister()` must not run while IO is in flight on the device |
