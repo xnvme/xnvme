@@ -75,19 +75,9 @@ with the series, and the CI runs the backend there, on an emulated AMD GPU.
 
 ## IOMMU
 
-The `dma-buf` exported by CUDA and HIP holds physical addresses. When an IOMMU
-translates for the NVMe device, `xnvme_buf_register()` maps those addresses into
-the IOMMU domain of the device at IOVA == physical address.
+When an IOMMU translates for the NVMe device, the exporter of the `dma-buf`
+maps the GPU memory into the IOMMU domain of the device as the kernel NVMe
+driver attaches to it. No other kernel module is needed.
 
-This needs the `dmabuf-import` and `iommu-map-pa` kernel modules, see
-{ref}`sec-backends-upcie-cuda-kernel` and {ref}`sec-backends-upcie-cuda-iommu`.
-Without them `xnvme_buf_register()` fails. Alternatively, boot with `iommu=pt`,
-`amd_iommu=off` or `intel_iommu=off`. The IOMMU group is read from the
-controller of the namespace; where it cannot be found, as for the head of a
-native-multipath namespace, while IOMMU groups exist, `xnvme_buf_register()`
-fails with `-ENODEV` rather than map without the IOMMU.
-
-```{note}
-The `dma-buf` must be physically contiguous. See
-{ref}`sec-backends-upcie-cuda-iommu` for caveats of `iommu-map-pa`.
-```
+`amdgpu` does this, and so does the NVIDIA open kernel module from 610.43.02.
+Tested with 620.70.10.

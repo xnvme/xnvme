@@ -9,7 +9,6 @@
 #include <xnvme_be.h>
 
 #ifdef XNVME_BE_LIBURING_DMABUF_ENABLED
-#include <dirent.h>
 #include <errno.h>
 #include <pthread.h>
 #include <stdlib.h>
@@ -21,12 +20,6 @@
 #include <xnvme_be_liburing.h>
 #include <xnvme_be_liburing_dmabuf.h>
 #include <xnvme_be_state.h>
-// The uPCIe headers do not include their dependencies: dmabuf_import.h needs the
-// three before it, and the system headers that iommu_map_pa.h includes
-#include <upcie/debug.h>
-#include <upcie/dmabuf.h>
-#include <upcie/experimental/iommu_map_pa.h>
-#include <upcie/experimental/dmabuf_import.h>
 
 // The kernel's io_uring dma-buf registration, from include/uapi/linux/io_uring.h
 // of the series, which no liburing release has yet
@@ -50,9 +43,7 @@ XNVME_STATIC_ASSERT(sizeof(struct xnvme_io_uring_regbuf_desc) == 80, "Incorrect 
 struct xnvme_be_liburing_dmabuf_entry {
 	void *vaddr;
 	size_t nbytes;
-	uint64_t map_handle;
-	struct dmabuf import; ///< Attachment backing 'map_handle'
-	int fd;               ///< -1 when the entry is free
+	int fd; ///< -1 when the entry is free
 	uint32_t refs;
 };
 
@@ -69,152 +60,9 @@ struct xnvme_be_liburing_dmabuf {
 static pthread_mutex_t g_registries_mutex = PTHREAD_MUTEX_INITIALIZER;
 static struct xnvme_be_liburing_dmabuf *g_registries;
 
-static int
-_sysfs_read(const struct xnvme_dev *dev, const char *attr, char *buf, int buf_len)
-{
-	int err;
-
-	err = xnvme_be_linux_sysfs_dev_attr_to_buf((struct xnvme_dev *)dev, attr, buf, buf_len);
-	if (err) {
-		XNVME_DEBUG("FAILED: reading '%s' from sysfs, err: %d", attr, err);
-		return err;
-	}
-	buf[strcspn(buf, "\n")] = '\0';
-
-	return 0;
-}
-
-// Returns 1 when the IOMMU translates the controller's DMA, 0 when it does not, and a
-// negative errno when that cannot be told
-static int
-_iommu_translates(const struct xnvme_dev *dev)
-{
-	char type[32];
-	DIR *groups;
-	int ngroups = 0;
-
-	if (!_sysfs_read(dev, "device/device/iommu_group/type", type, sizeof(type))) {
-		// 'DMA' and 'DMA-FQ' translate; 'identity' and 'unmanaged' do not
-		return strncmp(type, "DMA", 3) ? 0 : 1;
-	}
-
-	// Without IOMMU groups nothing translates. With them, the namespace's controller
-	// was not found, as for the head of a native-multipath namespace, whose 'device'
-	// is the subsystem; mapping without the IOMMU then faults on the first DMA
-	groups = opendir("/sys/kernel/iommu_groups");
-	if (groups) {
-		for (struct dirent *ent = readdir(groups); ent; ent = readdir(groups)) {
-			ngroups += (ent->d_name[0] != '.');
-		}
-		closedir(groups);
-	}
-	if (!ngroups) {
-		return 0;
-	}
-
-	XNVME_DEBUG("FAILED: IOMMU groups exist, and the controller's is unknown");
-	return -ENODEV;
-}
-
-static int
-_iommu_fd(void)
-{
-	// The mappings live until unmapped or until this descriptor is closed
-	static int fd = -1;
-
-	if (fd < 0) {
-		fd = iommu_map_pa_open();
-	}
-
-	return fd;
-}
-
-static int
-_iommu_map(const struct xnvme_dev *dev, int dmabuf_fd, uint64_t *handle, struct dmabuf *import)
-{
-	struct dmabuf dmabuf = {0};
-	char bdf[32];
-	uint64_t *phys;
-	int fd, import_fd, err;
-
-	err = _sysfs_read(dev, "device/address", bdf, sizeof(bdf));
-	if (err) {
-		return err;
-	}
-
-	fd = _iommu_fd();
-	if (fd < 0) {
-		XNVME_DEBUG("FAILED: iommu_map_pa_open(), err: %d", fd);
-		return fd;
-	}
-
-	// Detaching closes the descriptor, which the caller still owns
-	import_fd = dup(dmabuf_fd);
-	if (import_fd < 0) {
-		return -errno;
-	}
-	err = dmabuf_import_attach(import_fd, &dmabuf);
-	if (err) {
-		XNVME_DEBUG("FAILED: dmabuf_import_attach(), err: %d", err);
-		close(import_fd);
-		return err;
-	}
-
-	phys = calloc(dmabuf.npages, sizeof(*phys));
-	if (!phys) {
-		err = -ENOMEM;
-		goto exit;
-	}
-
-	// The kernel hands the physical addresses of the dma-buf to the device, so
-	// they are mapped at IOVA == physical address and must be one physical run
-	for (size_t i = 0; i < dmabuf.npages; ++i) {
-		phys[i] = dmabuf.pages[i].addr;
-		if (i && (phys[i] != phys[i - 1] + dmabuf.pages[i - 1].len)) {
-			XNVME_DEBUG("FAILED: dma-buf is not physically contiguous");
-			err = -ENOTSUP;
-			goto exit;
-		}
-	}
-
-	err = iommu_map_pa_add(fd, bdf, dmabuf_fd, phys[0], (uint32_t)dmabuf.pages[0].len,
-			       (uint32_t)dmabuf.npages, phys,
-			       IOMMU_MAP_PA_PROT_READ | IOMMU_MAP_PA_PROT_WRITE, handle);
-	if (err) {
-		XNVME_DEBUG("FAILED: iommu_map_pa_add(%s), err: %d", bdf, err);
-	}
-
-exit:
-	free(phys);
-	if (err) {
-		dmabuf_import_detach(&dmabuf);
-		return err;
-	}
-	// Stays attached until unmapped, as the exporter may otherwise hand the
-	// physical addresses to the next dma-buf
-	*import = dmabuf;
-
-	return 0;
-}
-
-static void
-_iommu_unmap(uint64_t handle)
-{
-	int err;
-
-	err = iommu_map_pa_del(_iommu_fd(), handle);
-	if (err) {
-		XNVME_DEBUG("FAILED: iommu_map_pa_del(), err: %d", err);
-	}
-}
-
 static void
 _entry_release(struct xnvme_be_liburing_dmabuf_entry *entry)
 {
-	if (entry->map_handle) {
-		_iommu_unmap(entry->map_handle);
-		dmabuf_import_detach(&entry->import);
-	}
 	if (entry->fd >= 0) {
 		close(entry->fd);
 	}
@@ -259,7 +107,6 @@ _registry_add(struct xnvme_be_liburing_dmabuf *registry, void *vaddr, size_t nby
 {
 	struct xnvme_be_liburing_dmabuf_entry *entry;
 	uint32_t i;
-	int err;
 
 	for (i = 0; i < XNVME_BE_LIBURING_DMABUF_NENTRIES; ++i) {
 		if (registry->entries[i].fd < 0) {
@@ -272,18 +119,6 @@ _registry_add(struct xnvme_be_liburing_dmabuf *registry, void *vaddr, size_t nby
 		return -ENOMEM;
 	}
 	entry = &registry->entries[i];
-
-	err = _iommu_translates(registry->dev);
-	if (err < 0) {
-		return err;
-	}
-	if (err) {
-		err = _iommu_map(registry->dev, fd, &entry->map_handle, &entry->import);
-		if (err) {
-			XNVME_DEBUG("FAILED: _iommu_map(), err: %d", err);
-			return err;
-		}
-	}
 
 	entry->vaddr = vaddr;
 	entry->fd = fd;
