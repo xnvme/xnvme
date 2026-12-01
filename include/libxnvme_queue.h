@@ -336,3 +336,41 @@ xnvme_queue_desc_create(struct xnvme_dev *dev, void *sq, void *cq, uint32_t dept
  */
 int
 xnvme_queue_desc_delete(struct xnvme_dev *dev, const struct xnvme_queue_desc *desc);
+
+/**
+ * Allocate a Command Queue whose completions the caller copies from where the controller writes
+ * them
+ *
+ * The controller writes completions to 'cq', in memory registered with xnvme_buf_register() or
+ * xnvme_buf_register_dmabuf() as for xnvme_queue_desc_create(), for example VRAM beside the
+ * payloads. xnvme_queue_poke(), xnvme_queue_drain() and xnvme_queue_reap() read completions from
+ * 'mirror', memory the CPU reads, which the caller keeps a copy of 'cq', for example with a
+ * kernel on a GPU that xNVMe has no runtime for. The caller copies each entry in order once its
+ * phase tag in 'cq' says it is posted, and writes the entry's last 4 bytes, which hold the phase
+ * tag, after its first 12. The CPU submits, rings the doorbells and reaps as on any other queue.
+ * Each of 'cq' and 'mirror' holds capacity + 1 entries of 16 bytes, starts on a 4096-byte
+ * boundary, and is zeroed before the call. This is what ::XNVME_QUEUE_P2P_CQ_MIRROR does on
+ * upcie-cuda and upcie-hip, where xNVMe's own kernel copies; that flag is not taken here.
+ *
+ * Terminate the queue with xnvme_queue_term() before unregistering 'cq' or freeing 'mirror'.
+ *
+ * @note Control plane: serialised with the other control-plane calls, not with I/O on the
+ * same device, queue or buffer; see Thread Safety in the API documentation
+ *
+ * @param dev Device handle obtained with xnvme_dev_open_uri()
+ * @param capacity As for xnvme_queue_init()
+ * @param opts As for xnvme_queue_init(), without ::XNVME_QUEUE_P2P_CQ_MIRROR
+ * @param cq Where the controller writes completions
+ * @param mirror Where the CPU reads them
+ * @param[out] queue Pointer-pointer to the ::xnvme_queue to initialize
+ *
+ * @return On success, 0 is returned. On error, negative `errno` is returned; `-ENOSYS` when the
+ * backend is not upcie, `-ENOTSUP` when the controller is served by another process, and
+ * `-EINVAL` when 'cq' is not registered, not aligned or not contiguous, or 'mirror' is not
+ * aligned.
+ *
+ * @errno
+ */
+int
+xnvme_queue_init_mirrored(struct xnvme_dev *dev, uint16_t capacity, int opts, void *cq,
+			  void *mirror, struct xnvme_queue **queue);

@@ -17,6 +17,10 @@ Test queue pairs created in memory the caller provides
 .B
 \fBxnvme-test-queue-desc-create\fP(1)
 Create and delete queue pairs in memory the caller provides, check the descriptors, the doorbell dma-buf and the errors for memory that does not fit
+.TP
+.B
+\fBxnvme-test-queue-desc-mirror\fP(1)
+Read through a queue from \fBxnvme_queue_init_mirrored\fP(), a thread of the test copying each completion from where the controller writes it, and compare with sync reads
 .RE
 .PP
 

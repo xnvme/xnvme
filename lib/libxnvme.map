@@ -332,6 +332,7 @@
 		xnvme_queue_desc_doorbells;
 		xnvme_queue_desc_create;
 		xnvme_queue_desc_delete;
+		xnvme_queue_init_mirrored;
 
 		# libxnvme_cuda.h
 		xnvme_cuda_queue_create;
