@@ -788,6 +788,41 @@ xnvme_be_upcie_dmem_of(struct dmamem *dmem, void *buf)
 	return dmem;
 }
 
+int
+xnvme_be_upcie_mem_iova_contiguous(void *vaddr, size_t nbytes, uint64_t *iova)
+{
+	struct dmamem *host = &g_upcie_rte.mem.dmem;
+	struct dmamem *dmem = host;
+	struct xnvme_buf_reg *reg;
+
+	if (!vaddr || !nbytes) {
+		return -EINVAL;
+	}
+	if (g_dmabuf_dmem_alive && !xnvme_buf_reg_find(&g_dmabuf_dmem, vaddr, nbytes, &reg)) {
+		dmem = &g_dmabuf_dmem;
+	} else if (xnvme_buf_reg_find(host, vaddr, nbytes, &reg) &&
+		   !_in_heap((uint64_t)host->base_va, host->size, vaddr, nbytes)) {
+		XNVME_DEBUG("FAILED: vaddr(%p) nbytes(%zu) is neither registered nor in the heap",
+			    vaddr, nbytes);
+		return -EINVAL;
+	}
+
+	*iova = dmamem_va_to_iova(dmem, vaddr);
+	if (!*iova) {
+		return -EINVAL;
+	}
+	for (size_t off = 4096; off < nbytes; off += 4096) {
+		if (dmamem_va_to_iova(dmem, (char *)vaddr + off) != *iova + off) {
+			XNVME_DEBUG(
+				"FAILED: vaddr(%p) nbytes(%zu) is not contiguous at offset(%zu)",
+				vaddr, nbytes, off);
+			return -EINVAL;
+		}
+	}
+
+	return 0;
+}
+
 struct dmamem *
 xnvme_be_upcie_dmem_of_iov(struct dmamem *dmem, struct iovec *dvec, size_t dvec_cnt)
 {

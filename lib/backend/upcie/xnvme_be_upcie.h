@@ -294,6 +294,13 @@ struct xnvme_buf_reg;
 struct dmamem *
 xnvme_be_upcie_dmem_of(struct dmamem *dmem, void *buf);
 
+/**
+ * The device address of [vaddr, vaddr + nbytes) on the upcie interface, which must lie in the heap
+ * or in one registration and occupy contiguous device addresses; -EINVAL where it does not
+ */
+int
+xnvme_be_upcie_mem_iova_contiguous(void *vaddr, size_t nbytes, uint64_t *iova);
+
 /** The dmamem every payload of `dvec` translates through, as xnvme_be_upcie_dmem_of() gives it;
  * NULL when they translate through different ones */
 struct dmamem *

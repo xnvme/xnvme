@@ -237,3 +237,102 @@ xnvme_queue_set_cb(struct xnvme_queue *queue, xnvme_queue_cb cb, void *cb_arg);
  */
 int
 xnvme_queue_get_completion_fd(struct xnvme_queue *queue);
+
+/**
+ * A queue pair that a program other than the CPU drives, as that program needs to know it
+ *
+ * xnvme_queue_desc_create() fills it in. The program that drives the queue pair, for example a
+ * kernel on a GPU, writes submission queue entries into the submission queue, writes the new tail
+ * to the doorbell at byte offset 'sqdb' of the dma-buf from xnvme_queue_desc_doorbells(), and
+ * reaps completion queue entries, whose phase tag is 'phase' in the first pass over the
+ * completion queue and alternates with each pass after it. The doorbell at byte offset 'cqdb'
+ * takes the new completion queue head.
+ *
+ * @struct xnvme_queue_desc
+ */
+struct xnvme_queue_desc {
+	uint32_t qid;     ///< The identifier of the queue pair at the controller
+	uint32_t depth;   ///< The number of entries in each of the two queues
+	uint32_t sqdb;    ///< Byte offset of the SQ tail doorbell in the doorbell dma-buf
+	uint32_t cqdb;    ///< Byte offset of the CQ head doorbell in the doorbell dma-buf
+	uint32_t phase;   ///< The phase tag of the completions of the first pass, 1
+	uint32_t rsvd[3]; ///< Zero
+};
+
+/**
+ * Export the page of the controller's registers that holds the queue doorbells, as a dma-buf
+ *
+ * The program that drives a queue pair from xnvme_queue_desc_create() imports the dma-buf into its
+ * own address space and writes the doorbells at the offsets the ::xnvme_queue_desc names. The CPU
+ * cannot map the dma-buf: vfio-pci exports it for importers such as GPUs. Close the file
+ * descriptor when it is no longer needed; the importer keeps its own reference.
+ *
+ * @note Control plane: serialised with the other control-plane calls, not with I/O on the
+ * same device, queue or buffer; see Thread Safety in the API documentation
+ *
+ * @param dev Device handle obtained with xnvme_dev_open_uri()
+ * @param[out] nbytes The size of the dma-buf
+ *
+ * @return On success, the dma-buf file descriptor is returned. On error, negative `errno` is
+ * returned; `-ENOSYS` when the backend is not upcie, `-ENOTSUP` when the controller is not
+ * attached through a vfio-pci cdev, is served by another process, or the kernel cannot export
+ * a BAR as a dma-buf.
+ *
+ * @errno
+ */
+int
+xnvme_queue_desc_doorbells(struct xnvme_dev *dev, size_t *nbytes);
+
+/**
+ * Create an I/O queue pair in memory the caller provides, for a program other than the CPU
+ *
+ * The submission queue at 'sq' takes 'depth' entries of 64 bytes, and the completion queue at
+ * 'cq' 'depth' entries of 16 bytes. Each must lie in memory registered with xnvme_buf_register()
+ * or xnvme_buf_register_dmabuf(), start on a 4096-byte boundary, and occupy contiguous device
+ * addresses, which a dma-buf registration and memory from xnvme_buf_alloc() do. Zero the
+ * completion queue before the call, since an entry whose phase tag is 1 reads as a completion.
+ * xNVMe neither reads nor writes either queue.
+ *
+ * Delete the queue pair with xnvme_queue_desc_delete() before unregistering its memory and before
+ * closing the device.
+ *
+ * @note Control plane: serialised with the other control-plane calls, not with I/O on the
+ * same device, queue or buffer; see Thread Safety in the API documentation
+ *
+ * @param dev Device handle obtained with xnvme_dev_open_uri()
+ * @param sq The submission queue
+ * @param cq The completion queue
+ * @param depth The number of entries in each queue, at least 2 and at most the controller's
+ * maximum, CAP.MQES + 1
+ * @param[out] desc The queue pair, as the program that drives it needs to know it
+ *
+ * @return On success, 0 is returned. On error, negative `errno` is returned; `-ENOSYS` when the
+ * backend is not upcie, `-ENOTSUP` when the controller is served by another process, `-EINVAL`
+ * when a queue is not registered, not aligned or not contiguous, `-ERANGE` for a depth out of
+ * range, `-EBUSY` when the controller has no free queue identifier, and `-EPROTO` when the
+ * doorbells of the queue identifier lie outside the exported page.
+ *
+ * @errno
+ */
+int
+xnvme_queue_desc_create(struct xnvme_dev *dev, void *sq, void *cq, uint32_t depth,
+			struct xnvme_queue_desc *desc);
+
+/**
+ * Delete a queue pair created with xnvme_queue_desc_create()
+ *
+ * Stop the program driving the queue pair first: commands it has submitted and not reaped are
+ * aborted by the controller.
+ *
+ * @note Control plane: serialised with the other control-plane calls, not with I/O on the
+ * same device, queue or buffer; see Thread Safety in the API documentation
+ *
+ * @param dev The device handle the queue pair was created with
+ * @param desc The queue pair
+ *
+ * @return On success, 0 is returned. On error, negative `errno` is returned.
+ *
+ * @errno
+ */
+int
+xnvme_queue_desc_delete(struct xnvme_dev *dev, const struct xnvme_queue_desc *desc);

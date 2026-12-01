@@ -49,6 +49,25 @@ reserved regions.
 
 `uio_pci_generic` is unaffected, as its DMA addresses are physical.
 
+(sec-backends-upcie-host-queue-desc)=
+
+## Queue pairs driven by another device
+
+A GPU or another device can submit and reap the commands of an I/O queue pair
+that the CPU created, with no code of its vendor in xNVMe.
+`xnvme_queue_desc_create()` creates the pair in memory the caller registered
+with `xnvme_buf_register()` or `xnvme_buf_register_dmabuf()`, for example VRAM
+exported as a dma-buf, and fills a `struct xnvme_queue_desc` with the queue
+identifier, the depth, the phase tag of the first pass over the completion
+queue, and the offsets of the two doorbells. `xnvme_queue_desc_doorbells()`
+exports the page of BAR0 that holds the doorbells as a dma-buf, which the
+other device imports; the CPU cannot map it. xNVMe neither reads nor writes
+the queues, so the caller zeroes the completion queue before the call, and
+deletes the pair with `xnvme_queue_desc_delete()` once the other device has
+stopped. The doorbells come from vfio-pci, so the controller must be attached
+through a vfio-pci cdev on a kernel that exports a BAR as a dma-buf; a
+controller served by another process is not supported.
+
 (sec-backends-upcie-host-limitations)=
 
 ## Limitations
