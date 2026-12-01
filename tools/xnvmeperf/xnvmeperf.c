@@ -562,6 +562,10 @@ io_buf_free(struct xnvme_dev *dev, const struct xnvmeperf_args *args, void *buf)
 static void
 thread_term(struct xnvmeperf_thread *thread)
 {
+	if (!thread->jobs) {
+		return;
+	}
+
 	for (int i = 0; i < thread->ndevs; i++) {
 		struct xnvmeperf_job *job = &thread->jobs[i];
 
@@ -1067,7 +1071,7 @@ xnvmeperf_run(struct xnvmeperf_args *args)
 	struct xnvmeperf_thread *threads = NULL;
 	struct xnvme_dev **devs;
 	pthread_t *tids = NULL;
-	int total_jobs, err;
+	int total_jobs, nthreads, err;
 
 	// Pre-open all devices, as they can only be opened once.
 	err = xnvmeperf_open_devs(args, &devs);
@@ -1097,6 +1101,10 @@ xnvmeperf_run(struct xnvmeperf_args *args)
 		goto close_devs;
 	}
 
+	// args->ncpus shrinks to the threads started when pthread_create() fails;
+	// every thread initialized still has to be terminated.
+	nthreads = args->ncpus;
+
 	// Distribute job slots evenly across threads; overflow goes to the first
 	// few threads one slot at a time.
 	for (int i = 0; i < args->ncpus; i++) {
@@ -1114,7 +1122,7 @@ xnvmeperf_run(struct xnvmeperf_args *args)
 		err = thread_init(&threads[i], args);
 		if (err) {
 			fprintf(stderr, "Failed: thread_init() for thread: %d, err: %d\n", i, err);
-			goto close_devs;
+			goto term_threads;
 		}
 	}
 
@@ -1194,7 +1202,8 @@ skip_reporting:
 		}
 	}
 
-	for (int i = 0; i < args->ncpus; i++) {
+term_threads:
+	for (int i = 0; i < nthreads; i++) {
 		thread_term(&threads[i]);
 	}
 
