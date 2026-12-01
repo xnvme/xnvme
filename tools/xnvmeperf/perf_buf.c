@@ -268,6 +268,35 @@ host_map(size_t nbytes, int huge_shift)
 }
 
 /**
+ * The pages of --huge, or base pages, of which each size of --mib must be whole pages
+ */
+static int
+get_pages(struct xnvme_cli *cli, const size_t *sizes, int nsizes, int *huge_shift,
+	  size_t *page_nbytes)
+{
+	*huge_shift = 0;
+	if (cli->args.huge) {
+		*huge_shift = !strcmp(cli->args.huge, "2M")   ? 21
+			      : !strcmp(cli->args.huge, "1G") ? 30
+							      : 0;
+		if (!*huge_shift) {
+			xnvme_cli_perr("Error: --huge takes 2M or 1G", -EINVAL);
+			return -EINVAL;
+		}
+	}
+	*page_nbytes = *huge_shift ? (size_t)1 << *huge_shift : (size_t)sysconf(_SC_PAGESIZE);
+	for (int i = 0; i < nsizes; ++i) {
+		if (sizes[i] % *page_nbytes) {
+			xnvme_cli_perr("Error: each size of --mib must be whole pages of --huge",
+				       -EINVAL);
+			return -EINVAL;
+		}
+	}
+
+	return 0;
+}
+
+/**
  * With untouched, the memory is mapped afresh for each registration and never written; otherwise
  * it is written before the first registration, so its pages are faulted in.
  */
@@ -330,22 +359,9 @@ register_host(struct xnvme_cli *cli, uint32_t count)
 	if (nsizes < 0) {
 		return nsizes;
 	}
-	if (cli->args.huge) {
-		huge_shift = !strcmp(cli->args.huge, "2M")   ? 21
-			     : !strcmp(cli->args.huge, "1G") ? 30
-							     : 0;
-		if (!huge_shift) {
-			xnvme_cli_perr("Error: --huge takes 2M or 1G", -EINVAL);
-			return -EINVAL;
-		}
-	}
-	page_nbytes = huge_shift ? (size_t)1 << huge_shift : (size_t)sysconf(_SC_PAGESIZE);
-	for (int i = 0; i < nsizes; ++i) {
-		if (sizes[i] % page_nbytes) {
-			xnvme_cli_perr("Error: each size of --mib must be whole pages of --huge",
-				       -EINVAL);
-			return -EINVAL;
-		}
+	err = get_pages(cli, sizes, nsizes, &huge_shift, &page_nbytes);
+	if (err) {
+		return err;
 	}
 
 	usecs[0] = calloc(count, sizeof(double));
@@ -396,6 +412,23 @@ exit:
 }
 #endif
 
+#ifdef __linux__
+static int
+check_memory(struct xnvme_cli *cli)
+{
+	if (!cli->given[XNVME_CLI_OPT_DMABUF_FD] == !cli->given[XNVME_CLI_OPT_MIB]) {
+		xnvme_cli_perr("Error: give either --dmabuf-fd or --mib", -EINVAL);
+		return -EINVAL;
+	}
+	if (cli->given[XNVME_CLI_OPT_HUGE] && !cli->given[XNVME_CLI_OPT_MIB]) {
+		xnvme_cli_perr("Error: --huge applies to the host memory of --mib", -EINVAL);
+		return -EINVAL;
+	}
+
+	return 0;
+}
+#endif
+
 static int
 sub_register(struct xnvme_cli *cli)
 {
@@ -407,13 +440,9 @@ sub_register(struct xnvme_cli *cli)
 		return err;
 	}
 #ifdef __linux__
-	if (!cli->given[XNVME_CLI_OPT_DMABUF_FD] == !cli->given[XNVME_CLI_OPT_MIB]) {
-		xnvme_cli_perr("Error: give either --dmabuf-fd or --mib", -EINVAL);
-		return -EINVAL;
-	}
-	if (cli->given[XNVME_CLI_OPT_HUGE] && !cli->given[XNVME_CLI_OPT_MIB]) {
-		xnvme_cli_perr("Error: --huge applies to the host memory of --mib", -EINVAL);
-		return -EINVAL;
+	err = check_memory(cli);
+	if (err) {
+		return err;
 	}
 
 	return cli->given[XNVME_CLI_OPT_DMABUF_FD] ? register_dmabuf(cli, count)
@@ -504,6 +533,254 @@ exit:
 #endif
 }
 
+#ifdef __linux__
+#define LOOKUP_BATCH 1024
+#define LOOKUP_HEAP_NBYTES (2 * 1024 * 1024)
+
+struct lookup_times {
+	size_t nbytes;
+	double first;
+	double min;
+	double median;
+	double max;
+};
+
+/**
+ * Time xnvme_buf_vtophys() of addresses in the nbytes at base, one per page of page_nbytes in
+ * turn: one call first, then --count batches of LOOKUP_BATCH calls, as nanoseconds per call
+ */
+static int
+time_lookups(struct xnvme_dev *dev, uint8_t *base, size_t nbytes, size_t page_nbytes,
+	     uint32_t count, double *nsecs, struct lookup_times *times)
+{
+	size_t npages = nbytes / page_nbytes;
+	struct timespec t0;
+	uint64_t phys = 0;
+	int err;
+
+	clock_gettime(CLOCK_MONOTONIC, &t0);
+	err = xnvme_buf_vtophys(dev, base, &phys);
+	times->first = usecs_since(&t0) * 1e3;
+	if (err) {
+		xnvme_cli_perr("xnvme_buf_vtophys()", err);
+		return err;
+	}
+	if (!phys) {
+		xnvme_cli_perr("Error: xnvme_buf_vtophys() gave the address 0", -EINVAL);
+		return -EINVAL;
+	}
+
+	for (uint32_t i = 0; i < count; ++i) {
+		clock_gettime(CLOCK_MONOTONIC, &t0);
+		for (uint32_t j = 0; j < LOOKUP_BATCH; ++j) {
+			size_t page = ((size_t)i * LOOKUP_BATCH + j) % npages;
+
+			err = xnvme_buf_vtophys(dev, base + page * page_nbytes, &phys);
+			if (err) {
+				xnvme_cli_perr("xnvme_buf_vtophys()", err);
+				return err;
+			}
+		}
+		nsecs[i] = usecs_since(&t0) * 1e3 / LOOKUP_BATCH;
+	}
+
+	qsort(nsecs, count, sizeof(*nsecs), cmp_double);
+	times->nbytes = nbytes;
+	times->min = nsecs[0];
+	times->median =
+		(count % 2) ? nsecs[count / 2] : (nsecs[count / 2 - 1] + nsecs[count / 2]) / 2;
+	times->max = nsecs[count - 1];
+
+	return 0;
+}
+
+static void
+pr_lookups(int indent, const struct lookup_times *times)
+{
+	printf("%*sfirst_lookup_nsecs: %.1f\n", indent, "", times->first);
+	printf("%*slookup_nsecs: {min: %.1f, median: %.1f, max: %.1f}\n", indent, "", times->min,
+	       times->median, times->max);
+}
+
+/**
+ * Time looking up addresses in the dma-buf of --dmabuf-fd, named by addresses reserved with
+ * PROT_NONE and registered with dev
+ */
+static int
+lookup_dmabuf(struct xnvme_cli *cli, struct xnvme_dev *dev, uint32_t count, double *nsecs,
+	      struct lookup_times *times)
+{
+	off_t nbytes = lseek(cli->args.dmabuf_fd, 0, SEEK_END);
+	void *vaddr;
+	int err;
+
+	if (nbytes <= 0) {
+		err = nbytes < 0 ? -errno : -EINVAL;
+		xnvme_cli_perr("Error: --dmabuf-fd is no dma-buf this process holds", err);
+		return err;
+	}
+	vaddr = mmap(NULL, (size_t)nbytes, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE,
+		     -1, 0);
+	if (vaddr == MAP_FAILED) {
+		err = -errno;
+		xnvme_cli_perr("Error: no addresses for the dma-buf", err);
+		return err;
+	}
+
+	err = xnvme_buf_register_dmabuf(dev, cli->args.dmabuf_fd, vaddr);
+	if (err) {
+		xnvme_cli_perr("xnvme_buf_register_dmabuf()", err);
+	} else {
+		err = time_lookups(dev, vaddr, (size_t)nbytes, (size_t)sysconf(_SC_PAGESIZE),
+				   count, nsecs, times);
+		xnvme_buf_unregister(dev, vaddr);
+	}
+	munmap(vaddr, (size_t)nbytes);
+
+	return err;
+}
+
+/**
+ * Time looking up addresses in host memory of nbytes, of the pages of huge_shift, faulted in and
+ * registered with dev
+ */
+static int
+lookup_host(struct xnvme_dev *dev, size_t nbytes, int huge_shift, size_t page_nbytes,
+	    uint32_t count, double *nsecs, struct lookup_times *times)
+{
+	void *vaddr = host_map(nbytes, huge_shift);
+	int err;
+
+	if (!vaddr) {
+		err = -errno;
+		xnvme_cli_perr("Error: no host memory of the pages --huge asks for; reserve "
+			       "hugetlb pages",
+			       err);
+		return err;
+	}
+	memset(vaddr, 0x5a, nbytes);
+
+	err = xnvme_buf_register(dev, vaddr, nbytes);
+	if (err) {
+		xnvme_cli_perr("xnvme_buf_register()", err);
+	} else {
+		err = time_lookups(dev, vaddr, nbytes, page_nbytes, count, nsecs, times);
+		xnvme_buf_unregister(dev, vaddr);
+	}
+	munmap(vaddr, nbytes);
+
+	return err;
+}
+#endif
+
+static int
+sub_lookup(struct xnvme_cli *cli)
+{
+#ifdef __linux__
+	struct xnvme_opts opts = {0};
+	struct xnvme_dev *dev = NULL;
+	struct lookup_times heap_times = {0};
+	struct lookup_times times[BUF_NSIZES_MAX] = {0};
+	size_t sizes[BUF_NSIZES_MAX];
+	size_t page_nbytes = 0;
+	double *nsecs = NULL;
+	void *heap = NULL;
+	int huge_shift = 0, nsizes = 0;
+	uint32_t count;
+	int err;
+
+	err = get_count(cli, &count);
+	err = err ? err : check_memory(cli);
+	if (err) {
+		return err;
+	}
+	if (cli->given[XNVME_CLI_OPT_MIB]) {
+		nsizes = get_sizes(cli, sizes);
+		if (nsizes < 0) {
+			return nsizes;
+		}
+		err = get_pages(cli, sizes, nsizes, &huge_shift, &page_nbytes);
+		if (err) {
+			return err;
+		}
+	}
+
+	nsecs = calloc(count, sizeof(double));
+	if (!nsecs) {
+		err = -ENOMEM;
+		xnvme_cli_perr("Error: no memory for the times", err);
+		return err;
+	}
+
+	xnvme_opts_set_defaults(&opts);
+	xnvme_cli_to_opts(cli, &opts);
+	dev = xnvme_dev_open(cli->args.uri, &opts);
+	if (!dev) {
+		err = -errno;
+		xnvme_cli_perr("xnvme_dev_open()", err);
+		goto exit;
+	}
+
+	heap = xnvme_buf_alloc(dev, LOOKUP_HEAP_NBYTES);
+	if (!heap) {
+		err = -errno;
+		xnvme_cli_perr("xnvme_buf_alloc()", err);
+		goto exit;
+	}
+	err = time_lookups(dev, heap, LOOKUP_HEAP_NBYTES, (size_t)sysconf(_SC_PAGESIZE), count,
+			   nsecs, &heap_times);
+	if (err) {
+		goto exit;
+	}
+
+	// every lookup is timed before the first line of YAML, so that a runtime that prints as
+	// the memory is registered does not print into the YAML
+	if (cli->given[XNVME_CLI_OPT_DMABUF_FD]) {
+		err = lookup_dmabuf(cli, dev, count, nsecs, &times[0]);
+	}
+	for (int i = 0; !err && (i < nsizes); ++i) {
+		err = lookup_host(dev, sizes[i], huge_shift, page_nbytes, count, nsecs, &times[i]);
+	}
+	if (err) {
+		goto exit;
+	}
+
+	printf("xnvme_perf_buf_lookup:\n");
+	printf("  uri: '%s'\n", cli->args.uri);
+	printf("  be: '%s'\n", cli->args.be ? cli->args.be : "");
+	printf("  homi_id: %u\n", opts.homi_id);
+	printf("  count: %u\n", count);
+	printf("  batch: %u\n", LOOKUP_BATCH);
+	printf("  heap:\n");
+	printf("    nbytes: %zu\n", heap_times.nbytes);
+	pr_lookups(4, &heap_times);
+	if (cli->given[XNVME_CLI_OPT_DMABUF_FD]) {
+		printf("  dmabuf:\n");
+		printf("    nbytes: %zu\n", times[0].nbytes);
+		pr_lookups(4, &times[0]);
+	} else {
+		printf("  page_nbytes: %zu\n", page_nbytes);
+		printf("  sizes:\n");
+		for (int i = 0; i < nsizes; ++i) {
+			printf("  - nbytes: %zu\n", times[i].nbytes);
+			pr_lookups(4, &times[i]);
+		}
+	}
+
+exit:
+	if (heap) {
+		xnvme_buf_free(dev, heap);
+	}
+	xnvme_dev_close(dev);
+	free(nsecs);
+
+	return err;
+#else
+	xnvme_cli_perr("Error: lookup maps memory with the interfaces of Linux", -ENOTSUP);
+	return -ENOTSUP;
+#endif
+}
+
 static struct xnvme_cli_sub g_subs[] = {
 	{
 		"register",
@@ -547,6 +824,32 @@ static struct xnvme_cli_sub g_subs[] = {
 			{XNVME_CLI_OPT_URI, XNVME_CLI_POSA},
 			{XNVME_CLI_OPT_NON_POSA_TITLE, XNVME_CLI_SKIP},
 			{XNVME_CLI_OPT_MIB, XNVME_CLI_LREQ},
+			{XNVME_CLI_OPT_COUNT, XNVME_CLI_LOPT},
+			{XNVME_CLI_OPT_BE, XNVME_CLI_LOPT},
+			{XNVME_CLI_OPT_HOMI_ID, XNVME_CLI_LOPT},
+		},
+	},
+	{
+		"lookup",
+		"Time looking up the device address of registered memory",
+		"Look up the device address of an address in memory with xnvme_buf_vtophys(): "
+		"once, and then --count batches of 1024 lookups, 100 batches by default. Report "
+		"the nanoseconds of the first lookup, and the minimum, median and maximum per "
+		"lookup over the batches. The lookups go through the pages of the memory in turn: "
+		"first a buffer of 2 MiB from xnvme_buf_alloc(), then the registered memory, "
+		"either the dma-buf the process inherited as --dmabuf-fd, named by addresses "
+		"reserved with PROT_NONE, or host memory of each size of --mib, of base pages or "
+		"of the hugetlb pages of --huge, registered with xnvme_buf_register(). A lookup "
+		"includes taking the lock of the control plane, which a command does not. "
+		"Backends that translate no addresses return -ENOSYS.",
+		sub_lookup,
+		{
+			{XNVME_CLI_OPT_POSA_TITLE, XNVME_CLI_SKIP},
+			{XNVME_CLI_OPT_URI, XNVME_CLI_POSA},
+			{XNVME_CLI_OPT_NON_POSA_TITLE, XNVME_CLI_SKIP},
+			{XNVME_CLI_OPT_DMABUF_FD, XNVME_CLI_LOPT},
+			{XNVME_CLI_OPT_MIB, XNVME_CLI_LOPT},
+			{XNVME_CLI_OPT_HUGE, XNVME_CLI_LOPT},
 			{XNVME_CLI_OPT_COUNT, XNVME_CLI_LOPT},
 			{XNVME_CLI_OPT_BE, XNVME_CLI_LOPT},
 			{XNVME_CLI_OPT_HOMI_ID, XNVME_CLI_LOPT},

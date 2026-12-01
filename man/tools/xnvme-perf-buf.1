@@ -21,6 +21,10 @@ Register memory with the device and unregister it, once and then \fB--count\fP t
 .B
 \fBxnvme-perf-buf-heap\fP(1)
 Open the device with a host heap of each size of \fB--mib\fP and close it, once and then \fB--count\fP times, 100 by default. Report the microseconds of the first open and close apart, and the minimum, median and maximum of the \fB--count\fP after them. The upcie backends allocate the heap of hugetlb pages, lock it and map it for the device as they open it; XNVME_UPCIE_VFIO_MODE, iommufd or type1, chooses how they map it, and is printed. Other backends have no host heap.
+.TP
+.B
+\fBxnvme-perf-buf-lookup\fP(1)
+Look up the device address of an address in memory with xnvme_buf_vtophys(): once, and then \fB--count\fP batches of 1024 lookups, 100 batches by default. Report the nanoseconds of the first lookup, and the minimum, median and maximum per lookup over the batches. The lookups go through the pages of the memory in turn: first a buffer of 2 MiB from xnvme_buf_alloc(), then the registered memory, either the dma-buf the process inherited as \fB--dmabuf-fd\fP, named by addresses reserved with PROT_NONE, or host memory of each size of \fB--mib\fP, of base pages or of the hugetlb pages of \fB--huge\fP, registered with xnvme_buf_register(). A lookup includes taking the lock of the control plane, which a command does not. Backends that translate no addresses return \fB-ENOSYS\fP.
 .RE
 .PP
 
