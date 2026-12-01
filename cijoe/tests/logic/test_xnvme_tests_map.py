@@ -121,3 +121,24 @@ def test_mptr_registration(cijoe, device, be_opts, cli_args):
             reason="namespace has no out-of-band space; mptr is refused regardless"
         )
     assert not err
+
+
+@xnvme_parametrize(labels=["pcie"], opts=["be"])
+def test_hip_register_placement(cijoe, device, be_opts, cli_args):
+    if be_opts["be"] != "upcie-hip":
+        pytest.skip(reason="Registers memory from hipMalloc()")
+
+    # Without a server the buffer goes to uPCIe's own registry, and with vfio
+    # the server maps it itself: both import it on behalf of no device, and
+    # amdgpu moves it to system memory
+    if not get_homi_id():
+        pytest.skip(reason="uPCIe's registry imports on behalf of no device")
+    uri = device["uri"]
+    err, state = cijoe.run(
+        f"sh -c 'basename $(readlink -f /sys/bus/pci/devices/{uri}/driver)'"
+    )
+    if err or "uio_pci_generic" not in state.output():
+        pytest.skip(reason="With vfio the server imports on behalf of no device")
+
+    err, _ = cijoe.run(f"xnvme test map register_placement {cli_args}")
+    assert not err
