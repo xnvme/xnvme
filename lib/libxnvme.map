@@ -328,6 +328,10 @@
 		xnvme_queue_cb;
 		xnvme_queue_set_cb;
 		xnvme_queue_get_completion_fd;
+		xnvme_queue_desc;
+		xnvme_queue_desc_doorbells;
+		xnvme_queue_desc_create;
+		xnvme_queue_desc_delete;
 
 		# libxnvme_cuda.h
 		xnvme_cuda_queue_create;
