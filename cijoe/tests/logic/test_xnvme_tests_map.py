@@ -1,3 +1,5 @@
+import re
+
 import pytest
 
 from ..conftest import get_homi_id, xnvme_parametrize
@@ -138,4 +140,38 @@ def test_mptr_registration(cijoe, device, be_opts, cli_args):
         pytest.skip(
             reason="namespace has no out-of-band space; mptr is refused regardless"
         )
+    assert not err
+
+
+@xnvme_parametrize(labels=["pcie"], opts=["be"])
+def test_hip_register_placement(cijoe, device, be_opts, cli_args):
+    if be_opts["be"] != "upcie-hip":
+        pytest.skip(reason="Registers memory from hipMalloc()")
+
+    # Before Linux 6.15, amdgpu moves every pinned buffer to system memory
+    _, state = cijoe.run("uname -r")
+    release = re.search(r"(\d+)\.(\d+)", state.output())
+    if release and tuple(map(int, release.groups())) < (6, 15):
+        pytest.skip(reason="amdgpu keeps a pinned buffer in the GPU from Linux 6.15")
+
+    # Without a server the buffer goes to uPCIe's own registry, and with vfio
+    # the server maps it itself: both import it on behalf of uPCIe's misc
+    # device, and amdgpu moves it to system memory
+    if not get_homi_id():
+        pytest.skip(reason="uPCIe's registry imports on behalf of its misc device")
+    uri = device["uri"]
+    err, state = cijoe.run(
+        f"sh -c 'basename $(readlink -f /sys/bus/pci/devices/{uri}/driver)'"
+    )
+    if err or "uio_pci_generic" not in state.output():
+        pytest.skip(reason="With vfio the server imports on behalf of the misc device")
+
+    # uio_pci_generic sets no DMA mask: 32 bits remain unless nvme had the
+    # controller, and the server then imports on behalf of the misc device
+    _, state = cijoe.run(f"cat /sys/bus/pci/devices/{uri}/dma_mask_bits")
+    mask = re.search(r"\d+", state.output())
+    if mask and int(mask.group()) <= 32:
+        pytest.skip(reason="The controller's DMA mask is 32 bits")
+
+    err, _ = cijoe.run(f"xnvme test map register_placement {cli_args}")
     assert not err
