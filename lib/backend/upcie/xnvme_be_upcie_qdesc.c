@@ -11,7 +11,9 @@
 #include <unistd.h>
 #include <xnvme_be_upcie.h>
 #include <xnvme_be_state.h>
+#include <stdlib.h>
 #include <xnvme_lock.h>
+#include <xnvme_queue.h>
 
 #define QDESC_DB_NBYTES 4096
 
@@ -163,7 +165,71 @@ xnvme_queue_desc_delete(struct xnvme_dev *dev, const struct xnvme_queue_desc *de
 	return err;
 }
 
+static int
+_queue_init_mirrored(struct xnvme_queue *queue, void *cq, void *mirror)
+{
+	struct xnvme_queue_upcie *upcie_queue = (void *)queue;
+	struct xnvme_be_upcie_state *state = &xnvme_be_state(queue->base.dev)->upcie_state;
+	uint16_t depth = queue->base.capacity + 1;
+	uint64_t cq_iova;
+	int err;
+
+	err = xnvme_be_upcie_mem_iova_contiguous(cq, (size_t)depth * 16, &cq_iova);
+	if (err) {
+		XNVME_DEBUG("FAILED: the completion queue; err(%d)", err);
+		return err;
+	}
+	err = nvme_controller_create_io_qpair_dmamem_cq_iova(
+		state->ctrlr->ctrl, &upcie_queue->qpair, depth, &g_upcie_rte.mem.heap,
+		&upcie_queue->offsets.sq, &upcie_queue->offsets.cq, &upcie_queue->offsets.prp,
+		cq_iova);
+	if (err) {
+		XNVME_DEBUG("FAILED: creating a queue of %u; err(%d)", depth, err);
+		return err;
+	}
+	/* The heap's CQ stays allocated, for the delete to hand back, and is never written */
+	upcie_queue->qpair.cq = mirror;
+
+	return 0;
+}
+
+int
+xnvme_queue_init_mirrored(struct xnvme_dev *dev, uint16_t capacity, int opts, void *cq,
+			  void *mirror, struct xnvme_queue **queue)
+{
+	int err;
+
+	if (!queue || !cq || !mirror || ((uintptr_t)cq & 0xFFF) || ((uintptr_t)mirror & 0xFFF) ||
+	    (opts & XNVME_QUEUE_P2P_CQ_MIRROR)) {
+		return -EINVAL;
+	}
+
+	xnvme_lock();
+	err = _qdesc_dev_check(dev);
+	if (!err) {
+		err = xnvme_queue_alloc(dev, capacity, opts, queue);
+	}
+	if (!err) {
+		err = _queue_init_mirrored(*queue, cq, mirror);
+		if (err) {
+			free(*queue);
+			*queue = NULL;
+		}
+	}
+	xnvme_unlock();
+
+	return err;
+}
+
 #else
+
+int
+xnvme_queue_init_mirrored(struct xnvme_dev *XNVME_UNUSED(dev), uint16_t XNVME_UNUSED(capacity),
+			  int XNVME_UNUSED(opts), void *XNVME_UNUSED(cq),
+			  void *XNVME_UNUSED(mirror), struct xnvme_queue **XNVME_UNUSED(queue))
+{
+	return -ENOSYS;
+}
 
 int
 xnvme_queue_desc_doorbells(struct xnvme_dev *XNVME_UNUSED(dev), size_t *XNVME_UNUSED(nbytes))

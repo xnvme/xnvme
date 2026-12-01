@@ -3,11 +3,14 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 /**
- * Queue pairs created with xnvme_queue_desc_create() in memory the caller provides. The test
- * creates and deletes queue pairs and submits no I/O, so it leaves the namespace untouched.
+ * Queue pairs in memory the caller provides: created with xnvme_queue_desc_create(), and queues
+ * from xnvme_queue_init_mirrored() whose completions a thread of the test copies. The tests submit
+ * reads alone, so they leave the namespace untouched.
  */
 #include <errno.h>
 #include <libxnvme.h>
+#include <pthread.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -159,6 +162,179 @@ exit:
 	return err;
 }
 
+#define MIRROR_QD 64
+#define MIRROR_ROUNDS 8
+
+struct copier {
+	volatile uint32_t *cq;
+	volatile uint32_t *mirror;
+	uint32_t depth;
+	atomic_int stop;
+	uint64_t copied;
+};
+
+/* Each posted entry of the controller's CQ copied to the mirror, its phase tag's word last */
+static void *
+copier_run(void *arg)
+{
+	struct copier *c = arg;
+	uint32_t head = 0, phase = 1;
+
+	while (!atomic_load(&c->stop)) {
+		volatile uint32_t *e = c->cq + 4 * head, *m = c->mirror + 4 * head;
+		uint32_t dw3 = e[3];
+
+		if (((dw3 >> 16) & 1) != phase) {
+			continue;
+		}
+		atomic_thread_fence(memory_order_acquire);
+		m[0] = e[0];
+		m[1] = e[1];
+		m[2] = e[2];
+		atomic_thread_fence(memory_order_release);
+		m[3] = dw3;
+		c->copied += 1;
+		if (++head == c->depth) {
+			head = 0;
+			phase ^= 1;
+		}
+	}
+
+	return NULL;
+}
+
+static void
+cb_count(struct xnvme_cmd_ctx *ctx, void *cb_arg)
+{
+	uint64_t *completed = cb_arg;
+
+	if (xnvme_cmd_ctx_cpl_status(ctx)) {
+		xnvme_cmd_ctx_pr(ctx, XNVME_PR_DEF);
+	} else {
+		*completed += 1;
+	}
+	xnvme_queue_put_cmd_ctx(ctx->async.queue, ctx);
+}
+
+static int
+read_lba(struct xnvme_cmd_ctx *ctx, uint32_t nsid, uint64_t slba, void *buf, size_t nbytes)
+{
+	struct xnvme_cmd_prep_nvm_read_args rd = {.nsid = nsid, .slba = slba};
+	int err = xnvme_cmd_prep_nvm_read(&ctx->cmd, &rd);
+
+	return err ? err : xnvme_cmd_pass(ctx, buf, nbytes, NULL, 0);
+}
+
+static int
+test_mirror(struct xnvme_cli *cli)
+{
+	struct xnvme_dev *dev = cli->args.dev;
+	const struct xnvme_geo *geo = xnvme_dev_get_geo(dev);
+	uint32_t nsid = xnvme_dev_get_nsid(dev);
+	size_t lba = geo->lba_nbytes, nbytes = MIRROR_QD * geo->lba_nbytes;
+	struct copier c = {.depth = MIRROR_QD + 1};
+	struct xnvme_queue *queue = NULL;
+	void *cq = NULL, *mirror = NULL;
+	char *got = NULL, *want = NULL;
+	pthread_t thread;
+	int started = 0, fails = 0, err;
+
+	cq = xnvme_buf_alloc(dev, 4096);
+	got = xnvme_buf_alloc(dev, nbytes);
+	want = xnvme_buf_alloc(dev, nbytes);
+	if (!cq || !got || !want || posix_memalign(&mirror, 4096, 4096)) {
+		xnvme_cli_pinf("FAILED: allocating the queues and buffers");
+		err = -ENOMEM;
+		goto exit;
+	}
+	memset(cq, 0, 4096);
+	memset(mirror, 0, 4096);
+
+	fails += expect("XNVME_QUEUE_P2P_CQ_MIRROR",
+			xnvme_queue_init_mirrored(dev, MIRROR_QD, XNVME_QUEUE_P2P_CQ_MIRROR, cq,
+						  mirror, &queue),
+			-EINVAL);
+	fails += expect(
+		"a mirror off a page boundary",
+		xnvme_queue_init_mirrored(dev, MIRROR_QD, 0, cq, (char *)mirror + 16, &queue),
+		-EINVAL);
+
+	err = xnvme_queue_init_mirrored(dev, MIRROR_QD, 0, cq, mirror, &queue);
+	if (err) {
+		xnvme_cli_perr("xnvme_queue_init_mirrored()", err);
+		goto exit;
+	}
+	c.cq = cq;
+	c.mirror = mirror;
+	err = pthread_create(&thread, NULL, copier_run, &c);
+	if (err) {
+		xnvme_cli_perr("pthread_create()", -err);
+		err = -err;
+		goto exit;
+	}
+	started = 1;
+
+	for (uint64_t round = 0; round < MIRROR_ROUNDS && !err; ++round) {
+		uint64_t completed = 0, slba0 = (round * MIRROR_QD) % (geo->nsect - MIRROR_QD);
+
+		memset(got, 0xa5, nbytes);
+		xnvme_queue_set_cb(queue, cb_count, &completed);
+		for (uint64_t i = 0; i < MIRROR_QD && !err; ++i) {
+			struct xnvme_cmd_ctx *ctx = xnvme_queue_get_cmd_ctx(queue);
+
+			err = read_lba(ctx, nsid, slba0 + i, got + i * lba, lba);
+			if (err) {
+				xnvme_cli_perr("submitting a read", err);
+				xnvme_queue_put_cmd_ctx(queue, ctx);
+			}
+		}
+		if (!err) {
+			err = xnvme_queue_drain(queue);
+			err = err < 0 ? err : 0;
+		}
+		for (uint64_t i = 0; i < MIRROR_QD && !err; ++i) {
+			struct xnvme_cmd_ctx ctx = {0};
+
+			xnvme_dev_get_cmd_ctx(dev, &ctx);
+			err = read_lba(&ctx, nsid, slba0 + i, want + i * lba, lba);
+			if (!err && xnvme_cmd_ctx_cpl_status(&ctx)) {
+				err = -EIO;
+			}
+		}
+		if (err) {
+			xnvme_cli_perr("round", err);
+		} else if (completed != MIRROR_QD || memcmp(got, want, nbytes)) {
+			xnvme_cli_pinf("FAILED: round %" PRIu64 ": %" PRIu64
+				       " of %d reads completed, "
+				       "data %s",
+				       round, completed, MIRROR_QD,
+				       memcmp(got, want, nbytes) ? "differs" : "matches");
+			fails += 1;
+		}
+	}
+	if (!err) {
+		xnvme_cli_pinf("%d rounds of %d reads; the thread copied %" PRIu64 " completions",
+			       MIRROR_ROUNDS, MIRROR_QD, c.copied);
+	}
+	err = err ? err : (fails ? -EIO : 0);
+
+exit:
+	if (started) {
+		atomic_store(&c.stop, 1);
+		pthread_join(thread, NULL);
+	}
+	if (queue && xnvme_queue_term(queue) && !err) {
+		xnvme_cli_pinf("FAILED: xnvme_queue_term()");
+		err = -EIO;
+	}
+	free(mirror);
+	xnvme_buf_free(dev, want);
+	xnvme_buf_free(dev, got);
+	xnvme_buf_free(dev, cq);
+
+	return err;
+}
+
 //
 // Command-Line Interface (CLI) definition
 //
@@ -169,6 +345,20 @@ static struct xnvme_cli_sub g_subs[] = {
 		"Create and delete queue pairs in memory the caller provides, check the "
 		"descriptors, the doorbell dma-buf and the errors for memory that does not fit",
 		test_create,
+		{
+			{XNVME_CLI_OPT_POSA_TITLE, XNVME_CLI_SKIP},
+			{XNVME_CLI_OPT_URI, XNVME_CLI_POSA},
+
+			XNVME_CLI_SYNC_OPTS,
+		},
+	},
+	{
+		"mirror",
+		"Read through a queue whose completions a thread copies to the CPU's copy",
+		"Read through a queue from xnvme_queue_init_mirrored(), a thread of the test "
+		"copying "
+		"each completion from where the controller writes it, and compare with sync reads",
+		test_mirror,
 		{
 			{XNVME_CLI_OPT_POSA_TITLE, XNVME_CLI_SKIP},
 			{XNVME_CLI_OPT_URI, XNVME_CLI_POSA},

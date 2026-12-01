@@ -40,10 +40,9 @@ callback_noop(struct xnvme_cmd_ctx *XNVME_UNUSED(ctx), void *XNVME_UNUSED(cb_arg
 }
 
 int
-xnvme_queue_init(struct xnvme_dev *dev, uint16_t capacity, int opts, struct xnvme_queue **queue)
+xnvme_queue_alloc(struct xnvme_dev *dev, uint16_t capacity, int opts, struct xnvme_queue **queue)
 {
 	size_t queue_nbytes;
-	int err;
 
 	if (!dev) {
 		XNVME_DEBUG("FAILED: !dev");
@@ -76,6 +75,19 @@ xnvme_queue_init(struct xnvme_dev *dev, uint16_t capacity, int opts, struct xnvm
 		(*queue)->pool_storage[i].id = i;
 
 		SLIST_INSERT_HEAD(&(*queue)->base.pool, &((*queue)->pool_storage[i]), link);
+	}
+
+	return 0;
+}
+
+int
+xnvme_queue_init(struct xnvme_dev *dev, uint16_t capacity, int opts, struct xnvme_queue **queue)
+{
+	int err;
+
+	err = xnvme_queue_alloc(dev, capacity, opts, queue);
+	if (err) {
+		return err;
 	}
 
 	xnvme_lock();

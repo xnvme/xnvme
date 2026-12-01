@@ -50,4 +50,11 @@ struct xnvme_queue {
 };
 XNVME_STATIC_ASSERT(sizeof(struct xnvme_queue) == XNVME_BE_QUEUE_STATE_NBYTES, "Incorrect size")
 
+/**
+ * Allocate a queue and its command contexts, as xnvme_queue_init() does before the backend
+ * initializes it; free it with free() when the backend fails to
+ */
+int
+xnvme_queue_alloc(struct xnvme_dev *dev, uint16_t capacity, int opts, struct xnvme_queue **queue);
+
 #endif /* __INTERNAL_XNVME_QUEUE_H */
