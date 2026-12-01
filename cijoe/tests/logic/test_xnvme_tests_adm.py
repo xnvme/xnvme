@@ -101,6 +101,16 @@ def test_format(cijoe, device, be_opts, cli_args):
     if be_opts["admin"] == "ramdisk":
         pytest.skip(reason="[be=ramdisk] does not implement format")
 
+    err, state = cijoe.run(f"xnvme test adm idfy-ctrlr {cli_args}")
+    assert not err
+
+    oacs = 0
+    for line in state.output().split("\n"):
+        if line.strip().startswith("oacs:"):
+            oacs = int(line.split(":")[1].strip(), 0)
+    if not oacs & 0x2:
+        pytest.skip(reason="Controller does not advertise Format NVM (OACS bit 1)")
+
     # Reformat with the current LBA format to avoid changing the block size.
     err, state = cijoe.run(f"xnvme test adm idfy-ns {cli_args} --nsid {device['nsid']}")
     assert not err

@@ -55,6 +55,9 @@ def test_run_randwrite(cijoe, device, be_opts, cli_args):
 def test_run_randread_reap(cijoe, device, be_opts, cli_args):
     """Completions retrieved with xnvme_queue_reap() instead of called back"""
 
+    if be_opts["be"] == "rdma":
+        pytest.skip(reason="RDMA backend does not support this test (reap)")
+
     homi_id = get_homi_id()
     homi_arg = f"--homi-id {homi_id}" if homi_id else ""
 
@@ -103,6 +106,8 @@ def test_verify(cijoe, device, be_opts, cli_args):
 @xnvme_parametrize(labels=["nvm"], opts=["be"])
 def test_verify_reap(cijoe, device, be_opts, cli_args):
     """Data written and read back with completions reaped"""
+    if be_opts["be"] == "rdma":
+        pytest.skip(reason="RDMA backend does not support this test (reap)")
 
     if be_opts["be"] == "ramdisk":
         pytest.skip(
@@ -245,6 +250,9 @@ def test_run_polled_stop_continue(cijoe, device, be_opts, cli_args, completion):
     times; a poke or a reap reading the completion that is not there ends it
     with SIGSEGV.
     """
+
+    if be_opts["be"] == "rdma" and completion == "reap":
+        pytest.skip(reason="RDMA backend does not support this test (reap)")
 
     if be_opts["be"] not in ("io_uring", "io_uring_bdev", "io_uring_cmd"):
         pytest.skip(reason="Only io_uring polls for completions with --poll_io")

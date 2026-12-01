@@ -52,6 +52,9 @@ def test_init_io_term(cijoe, device, be_opts, cli_args):
 def test_reap(cijoe, device, be_opts, cli_args):
     """What xnvme_queue_reap() hands back: each command once, with its data"""
 
+    if be_opts["be"] == "rdma":
+        pytest.skip(reason="RDMA backend does not support this test (reap)")
+
     for qdepth in [8, 64]:
         err, _ = cijoe.run(f"xnvme test async-intf reap {cli_args} --qdepth {qdepth}")
         assert not err
@@ -79,6 +82,7 @@ def test_reap_cmd_fail(cijoe, device, be_opts, cli_args):
         "spdk",
         "libvfn",
         "upcie",
+        "rdma",
     )
     if not passes_nvme:
         pytest.skip(reason="The compare needs an interface that passes NVMe commands")
@@ -104,6 +108,9 @@ def test_cb(cijoe, device, be_opts, cli_args):
 @xnvme_parametrize(["dev"], opts=["be", "admin", "async"])
 def test_mode(cijoe, device, be_opts, cli_args):
     """A queue delivers completions only the way it was initialized for"""
+
+    if be_opts["be"] == "rdma":
+        pytest.skip(reason="RDMA backend does not support this test (reap)")
 
     err, _ = cijoe.run(f"xnvme test async-intf mode {cli_args}")
     assert not err

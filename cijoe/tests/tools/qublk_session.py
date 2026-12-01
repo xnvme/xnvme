@@ -87,14 +87,14 @@ def require_cuse(cijoe):
 
 def is_userspace_nvme(be):
     """
-    Whether 'be' is one of xNVMe's user-space NVMe drivers
+    Whether 'be' is one of xNVMe's user-space NVMe drivers, PCIe or fabrics
 
     xnvme_cuse_start() declines every other backend: a kernel-managed NVMe
     device already has /dev/nvme<X>n<Y> and /dev/ng<X>n<Y>, and anything else
     has no NVMe interface to mimic. So only these get /dev/ublkb<N>-nvme.
     """
 
-    return be in ("spdk", "libvfn") or be.startswith("upcie")
+    return be in ("spdk", "libvfn", "rdma") or be.startswith("upcie")
 
 
 def passes_nvme(be_opts):
