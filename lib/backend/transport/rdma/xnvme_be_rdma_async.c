@@ -57,10 +57,6 @@ xnvme_be_rdma_queue_init(struct xnvme_queue *q, int opts)
 	int capacity = q->base.capacity;
 	int err;
 
-	if (opts & XNVME_QUEUE_REAP) {
-		return -ENOSYS; // Reap not supported
-	}
-
 	// Ensure the queue capacity is at least 2 to match NVMe IO queue size requirements
 	// Queue capacity is adjusted to meet the xNVMe queue core initialization, since
 	// the core queue initializes all queue entries and allocates 1 entry more than the
@@ -71,6 +67,15 @@ xnvme_be_rdma_queue_init(struct xnvme_queue *q, int opts)
 	if (err) {
 		XNVME_DEBUG("Failed to create qpair: %d", err);
 		return err;
+	}
+
+	if (opts & XNVME_QUEUE_REAP) {
+		err = xnvme_transport_qpair_enable_reap(async_qpair);
+		if (err) {
+			XNVME_DEBUG("Failed to enable reap on qpair: %d", err);
+			xnvme_transport_qpair_destroy(async_qpair, state->ns);
+			return err;
+		}
 	}
 
 	err = xnvme_transport_qpair_connect(async_qpair);
@@ -103,6 +108,43 @@ int
 xnvme_be_rdma_queue_poke(struct xnvme_queue *q, uint32_t max)
 {
 	return xnvme_transport_qpair_poll(TO_RDMA_QUEUE_QPAIR(q), max);
+}
+
+/**
+ * Hands back the contexts held in the ring of the qpair, oldest first. When the array has room
+ * left it polls the qpair once, which moves what has completed since into the ring, and hands
+ * those back as well.
+ *
+ * A qpair that failed has aborted its commands in flight into the ring. Their contexts are
+ * handed back as any other, and the reap returns the error.
+ */
+int
+xnvme_be_rdma_queue_reap(struct xnvme_queue *q, struct xnvme_cmd_ctx **completions, uint32_t max,
+			 uint32_t *ncompleted)
+{
+	struct xnvme_transport_qpair *qpair = TO_RDMA_QUEUE_QPAIR(q);
+	struct xnvme_transport_cpl_ring *ring = qpair->cpl_ring;
+	uint32_t stored;
+	int err = 0;
+
+	stored = xnvme_transport_cpl_ring_pop(ring, completions, max);
+
+	if (stored < max && !xnvme_transport_qpair_has_error(qpair)) {
+		err = xnvme_transport_qpair_poll(qpair, max - stored);
+		if (err < 0) {
+			XNVME_DEBUG("FAILED: xnvme_transport_qpair_poll(), err: %d", err);
+		}
+		stored += xnvme_transport_cpl_ring_pop(ring, completions + stored, max - stored);
+	}
+
+	q->base.outstanding -= stored;
+	*ncompleted = stored;
+
+	if (err < 0) {
+		return err;
+	}
+
+	return xnvme_transport_qpair_has_error(qpair) ? -EIO : 0;
 }
 
 int
@@ -142,7 +184,7 @@ struct xnvme_be_async g_xnvme_be_rdma_async = {
 	.cmd_io = xnvme_be_rdma_async_cmd_io,
 	.cmd_iov = xnvme_be_rdma_async_cmd_iov,
 	.poke = xnvme_be_rdma_queue_poke,
-	.reap = xnvme_be_nosys_queue_reap,
+	.reap = xnvme_be_rdma_queue_reap,
 	.wait = xnvme_be_nosys_queue_wait,
 	.init = xnvme_be_rdma_queue_init,
 	.term = xnvme_be_rdma_queue_term,
