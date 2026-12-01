@@ -597,3 +597,103 @@ def test_perf_buf_heap(cijoe, device, be_opts, cli_args):
     assert [size["host_heap_nbytes"] for size in sizes] == [64 << 20, 128 << 20]
     for size in sizes:
         _check_times(size, ("open", "close"), 2, state.output())
+
+
+def _check_lookups(result, output):
+    """The times 'perf-buf lookup' prints of the memory it looked up in"""
+
+    assert result["first_lookup_nsecs"] > 0, output
+    nsecs = result["lookup_nsecs"]
+    assert 0 < nsecs["min"] <= nsecs["median"] <= nsecs["max"], output
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        "--count 2",
+        "--count 0 --mib 2",
+        "--mib 2 --dmabuf-fd 999",
+        "--mib 0",
+        "--mib 3 --huge 2M",
+        "--huge 2M --dmabuf-fd 999",
+    ],
+)
+@xnvme_parametrize(labels=["nvm"], opts=["be"])
+def test_perf_buf_lookup_args(cijoe, device, be_opts, cli_args, args):
+    """'perf-buf lookup' fails, before opening the device, for arguments it cannot use"""
+
+    if get_osname() != "linux":
+        pytest.skip(reason="Other platforms return -ENOTSUP for lookup")
+
+    err, state = cijoe.run(
+        f"xnvme perf-buf lookup {device['uri']} --be {be_opts['be']} {args}"
+    )
+    assert err, f"looked up with {args}"
+    assert "Invalid argument" in state.output(), state.output()
+
+
+@xnvme_parametrize(labels=["nvm"], opts=["be"])
+def test_perf_buf_lookup(cijoe, device, be_opts, cli_args):
+    """'perf-buf lookup --mib --huge 2M' times looking up heap and registered memory
+
+    Backends that translate no addresses return -ENOSYS. Skipped where the guest has
+    no free hugetlb pages of 2 MiB left for it.
+    """
+
+    if get_osname() != "linux":
+        pytest.skip(reason="Other platforms return -ENOTSUP for lookup")
+
+    homi_id = get_homi_id()
+    homi_arg = f"--homi-id {homi_id}" if homi_id else ""
+    err, state = cijoe.run(
+        f"xnvme perf-buf lookup {device['uri']} --be {be_opts['be']} {homi_arg}"
+        " --mib 2,4 --huge 2M --count 4"
+    )
+    if be_opts["be"] not in ("upcie", "libvfn", "spdk"):
+        assert err, state.output()
+        assert "Function not implemented" in state.output(), state.output()
+        return
+    if err and "Cannot allocate memory" in state.output():
+        pytest.skip(reason="No free hugetlb pages of 2 MiB")
+    assert not err, state.output()
+
+    result = yaml.safe_load(state.output())["xnvme_perf_buf_lookup"]
+    assert result["count"] == 4, state.output()
+    assert result["batch"] == 1024, state.output()
+    assert result["heap"]["nbytes"] == 2 << 20, state.output()
+    _check_lookups(result["heap"], state.output())
+    assert result["page_nbytes"] == 2 << 20, state.output()
+    assert [size["nbytes"] for size in result["sizes"]] == [2 << 20, 4 << 20]
+    for size in result["sizes"]:
+        _check_lookups(size, state.output())
+
+
+@xnvme_parametrize(labels=["pcie"], opts=["be"])
+def test_perf_buf_lookup_dmabuf(cijoe, device, be_opts, cli_args):
+    """'perf-buf lookup --dmabuf-fd' times looking up an inherited dma-buf
+
+    Host memory through udmabuf, as for test_perf_buf_register.
+    """
+
+    if be_opts["be"] != "upcie":
+        pytest.skip(reason="xnvme_buf_register_dmabuf() of host memory is upcie's")
+
+    err, _ = cijoe.run("test -c /dev/udmabuf && test -c /dev/dmabuf_import")
+    if err:
+        pytest.skip(reason="Requires /dev/udmabuf and the dmabuf_import module")
+
+    homi_id = get_homi_id()
+    homi_arg = f"--homi-id {homi_id}" if homi_id else ""
+    script = base64.b64encode(_UDMABUF_RUN_PY.encode()).decode()
+    err, state = cijoe.run(
+        f"echo {script} | base64 -d > /tmp/xnvme-perf-udmabuf.py"
+        f" && python3 /tmp/xnvme-perf-udmabuf.py xnvme perf-buf lookup {device['uri']}"
+        f" --be {be_opts['be']} {homi_arg} --dmabuf-fd @FD@ --count 16"
+    )
+    assert not err, state.output()
+
+    result = yaml.safe_load(state.output())["xnvme_perf_buf_lookup"]
+    assert result["count"] == 16, state.output()
+    _check_lookups(result["heap"], state.output())
+    assert result["dmabuf"]["nbytes"] == 2 * 1024 * 1024, state.output()
+    _check_lookups(result["dmabuf"], state.output())

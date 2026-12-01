@@ -13,8 +13,9 @@ writing a known per-LBA pattern and reading it back.
 bounce path described below.
 
 **xnvme perf-buf** measures what preparing memory for a device costs:
-``register`` times registering a dma-buf or host memory with a device, and
-``heap`` times opening a device with a host heap of a given size.
+``register`` times registering a dma-buf or host memory with a device,
+``heap`` times opening a device with a host heap of a given size, and
+``lookup`` times looking up the device address of registered memory.
 
 Two subcommands of **xnvme perf-storage**, ``cuda-run`` and ``cuda-verify``,
 need a build with CUDA support (``XNVME_BE_UPCIE_CUDA_ENABLED``); without it
@@ -163,6 +164,20 @@ hugetlb pages, lock it and map it for the device as they open it.
 and the YAML records it::
 
    XNVME_UPCIE_VFIO_MODE=type1 xnvme perf-buf heap 0000:01:00.0 --be upcie --mib 64,1024 --count 10
+
+``xnvme perf-buf lookup`` times ``xnvme_buf_vtophys()``, which looks up the
+device address of an address in memory, as upcie, libvfn and SPDK do for each
+payload when they build a command. It looks up an address in each page of a
+buffer of 2 MiB from ``xnvme_buf_alloc()``, then in each page of registered
+memory: the dma-buf of ``--dmabuf-fd``, or host memory of each size of
+``--mib``, of the pages of ``--huge``. It prints, as YAML, the nanoseconds of
+the first lookup, and the minimum, median and maximum per lookup over
+``--count`` batches of 1024 lookups. ``xnvme_buf_vtophys()`` takes the lock of
+the control plane, which a command does not, so the times include taking and
+releasing that lock. Backends that translate no addresses, such as the Linux
+kernel's, return ``-ENOSYS``::
+
+   xnvme perf-buf lookup 0000:01:00.0 --be upcie --mib 2,1024 --huge 2M --count 100
 
 ``verify`` — Data integrity check
 ==================================
