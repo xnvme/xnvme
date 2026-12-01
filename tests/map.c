@@ -7,6 +7,9 @@
 #include <string.h>
 #include <libxnvme.h>
 #ifdef XNVME_HIP_ENABLED
+#include <glob.h>
+#include <inttypes.h>
+#include <stdio.h>
 #include <hip/hip_runtime_api.h>
 #endif
 
@@ -608,6 +611,103 @@ test_mptr_registration(struct xnvme_cli *cli)
 	return 0;
 }
 
+#ifdef XNVME_HIP_ENABLED
+/* The bytes amdgpu keeps in system memory, over the GPUs it drives */
+static int
+amdgpu_gtt_used(uint64_t *nbytes)
+{
+	glob_t paths = {0};
+	int err = 0;
+
+	*nbytes = 0;
+
+	if (glob("/sys/bus/pci/devices/*/mem_info_gtt_used", 0, NULL, &paths)) {
+		return -ENOENT;
+	}
+	for (size_t i = 0; i < paths.gl_pathc; ++i) {
+		uint64_t used = 0;
+		FILE *file;
+
+		file = fopen(paths.gl_pathv[i], "r");
+		if (!file || (fscanf(file, "%" SCNu64, &used) != 1)) {
+			err = -EIO;
+		}
+		if (file) {
+			fclose(file);
+		}
+		*nbytes += used;
+	}
+	globfree(&paths);
+
+	return err;
+}
+#endif
+
+/**
+ * Memory from hipMalloc() stays in the GPU when it is registered
+ *
+ * amdgpu moves a buffer to system memory when it is imported on behalf of a device that cannot
+ * reach the GPU over PCI, and the controller then reads into host memory. The driver counts
+ * what it keeps in system memory, so a buffer that moved shows as its size added to that count.
+ * Before Linux 6.15 amdgpu moves every buffer that an importer pins, and this case fails there.
+ */
+static int
+test_register_placement(struct xnvme_cli *cli)
+{
+#ifdef XNVME_HIP_ENABLED
+	struct xnvme_dev *dev = cli->args.dev;
+	const size_t nbytes = 64UL << 20;
+	uint64_t before = 0, after = 0;
+	void *buf = NULL;
+	int err;
+
+	if (hipMalloc(&buf, nbytes) != hipSuccess) {
+		err = -ENOMEM;
+		xnvme_cli_perr("hipMalloc()", err);
+		return err;
+	}
+
+	err = amdgpu_gtt_used(&before);
+	if (err) {
+		xnvme_cli_perr("amdgpu_gtt_used()", err);
+		goto exit;
+	}
+	err = xnvme_buf_register(dev, buf, nbytes);
+	if (err) {
+		xnvme_cli_perr("xnvme_buf_register()", err);
+		goto exit;
+	}
+	err = amdgpu_gtt_used(&after);
+	if (err) {
+		xnvme_cli_perr("amdgpu_gtt_used()", err);
+	} else if ((after > before) && (after - before >= nbytes / 2)) {
+		xnvme_cli_pinf("FAILED: amdgpu's system memory grew by %" PRIu64
+			       " while registering %zu bytes",
+			       after - before, nbytes);
+		err = -EIO;
+	}
+	if (xnvme_buf_unregister(dev, buf)) {
+		xnvme_cli_pinf("FAILED: unregistering");
+		err = err ? err : -EIO;
+	}
+
+exit:
+	hipFree(buf);
+
+	if (!err) {
+		xnvme_cli_pinf("LGTM: amdgpu's system memory did not grow by the %zu bytes",
+			       nbytes);
+	}
+
+	return err;
+#else
+	(void)cli;
+	xnvme_cli_pinf("SKIPPED: xNVMe is built without HIP");
+
+	return 0;
+#endif
+}
+
 //
 // Command-Line Interface (CLI) definition
 //
@@ -687,6 +787,18 @@ static struct xnvme_cli_sub g_subs[] = {
 			{XNVME_CLI_OPT_URI, XNVME_CLI_POSA},
 
 			XNVME_CLI_ASYNC_OPTS,
+		},
+	},
+	{
+		"register_placement",
+		"Register memory from hipMalloc() and check that it stays in the GPU",
+		"Register memory from hipMalloc() and check that it stays in the GPU",
+		test_register_placement,
+		{
+			{XNVME_CLI_OPT_POSA_TITLE, XNVME_CLI_SKIP},
+			{XNVME_CLI_OPT_URI, XNVME_CLI_POSA},
+
+			XNVME_CLI_SYNC_OPTS,
 		},
 	},
 };

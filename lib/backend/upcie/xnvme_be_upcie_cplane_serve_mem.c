@@ -12,6 +12,8 @@
 
 #ifdef XNVME_BE_UPCIE_ENABLED
 #include <fcntl.h>
+#include <limits.h>
+#include <stdio.h>
 #include <unistd.h>
 
 #include <xnvme_be_upcie.h>
@@ -448,11 +450,40 @@ _registration_arithmetic(struct xnvme_be_upcie_cplane_registration *reg, int dma
 	return 0;
 }
 
+/**
+ * The DMA mask of a PCI device, in bits; 0 when it cannot be read
+ *
+ * A PCI device starts with 32 bits. The nvme driver widens the mask and uio_pci_generic sets
+ * none, so a controller that nvme never bound keeps 32, and the kernel cannot map device
+ * memory above 4 GiB for it.
+ */
+static int
+_pci_dma_mask_bits(const char *bdf)
+{
+	char path[PATH_MAX];
+	int bits = 0;
+	FILE *file;
+
+	snprintf(path, sizeof(path), "/sys/bus/pci/devices/%s/dma_mask_bits", bdf);
+	file = fopen(path, "r");
+	if (!file) {
+		return 0;
+	}
+	if (fscanf(file, "%d", &bits) != 1) {
+		bits = 0;
+	}
+	fclose(file);
+
+	return bits;
+}
+
 static int
 _xnvme_be_upcie_cplane_serve_register_mem(int dmabuf_fd, uint64_t nbytes, uint32_t page_size,
 					  const char *bdf,
 					  struct xnvme_be_upcie_cplane_registration *out)
 {
+	const char *importer = NULL;
+	uint64_t export_nbytes = 0;
 	uint64_t *phys = NULL;
 	uint32_t nphys;
 	int import_fd, err;
@@ -489,13 +520,36 @@ _xnvme_be_upcie_cplane_serve_register_mem(int dmabuf_fd, uint64_t nbytes, uint32
 	if (import_fd < 0) {
 		return -errno;
 	}
-	err = dmabuf_import_attach(import_fd, &out->dmabuf);
+	/* An exporter may move the memory to system RAM when the importer is not a PCI device.
+	 * With vfio we map the physical addresses ourselves, which only the misc device gives */
+	if ((g_upcie_rte.mode == XNVME_BE_UPCIE_MODE_UIO_LUT) && (_pci_dma_mask_bits(bdf) > 32)) {
+		importer = bdf;
+	}
+	err = dmabuf_import_attach_as(import_fd, importer, &out->dmabuf);
+	if (err && importer) {
+		XNVME_DEBUG("INFO: no import for %s, err(%d); importing for the misc device",
+			    importer, err);
+		importer = NULL;
+		err = dmabuf_import_attach_as(import_fd, importer, &out->dmabuf);
+	}
 	if (err) {
-		XNVME_DEBUG("FAILED: dmabuf_import_attach(); err(%d)", err);
+		XNVME_DEBUG("FAILED: dmabuf_import_attach_as(%s); err(%d)",
+			    importer ? importer : "misc", err);
 		close(import_fd);
 		return err;
 	}
 	out->attached = 1;
+
+	/* dmabuf_get_granule_lut() does not compare the size of the dma-buf with nbytes */
+	for (size_t i = 0; i < out->dmabuf.npages; ++i) {
+		export_nbytes += out->dmabuf.pages[i].len;
+	}
+	if (export_nbytes != nbytes) {
+		XNVME_DEBUG("FAILED: the dma-buf holds %" PRIu64 ", not nbytes(%" PRIu64 ")",
+			    export_nbytes, nbytes);
+		err = -EINVAL;
+		goto failed;
+	}
 
 	nphys = (uint32_t)(nbytes / page_size);
 	phys = calloc(nphys, sizeof(*phys));
@@ -504,9 +558,10 @@ _xnvme_be_upcie_cplane_serve_register_mem(int dmabuf_fd, uint64_t nbytes, uint32
 		goto failed;
 	}
 
-	err = dmabuf_get_lut(&out->dmabuf, nphys, phys, page_size);
+	/* The segments of a mapping need not end on a page; this follows a page into the next */
+	err = dmabuf_get_granule_lut(&out->dmabuf, phys, nphys, page_size);
 	if (err) {
-		XNVME_DEBUG("FAILED: dmabuf_get_lut(); err(%d)", err);
+		XNVME_DEBUG("FAILED: dmabuf_get_granule_lut(); err(%d)", err);
 		goto failed;
 	}
 
