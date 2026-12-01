@@ -204,6 +204,14 @@ def get_backend_configurations():
             "mem": ["posix", "hugepage"],
             "label": ["bdev", "ramdisk"],
         },
+        {
+            "be": ["rdma"],
+            "async": ["rdma"],
+            "sync": ["rdma"],
+            "admin": ["rdma"],
+            "mem": ["rdma"],
+            "label": ["rdma"],
+        },
     ]
 
     combos["freebsd"] = [
