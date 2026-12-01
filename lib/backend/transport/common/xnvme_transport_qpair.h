@@ -5,6 +5,7 @@
 #ifndef __INTERNAL_XNVME_TRANSPORT_QPAIR_H
 #define __INTERNAL_XNVME_TRANSPORT_QPAIR_H
 
+#include <assert.h>
 #include <errno.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -134,6 +135,77 @@ xnvme_transport_req_has_error(struct xnvme_transport_req *req)
 	return req->status != 0;
 }
 
+/**
+ * Circular queue of completed command contexts, held for xnvme_queue_reap()
+ *
+ * It has one slot per request of the qpair. A context in the ring is not available for
+ * submission, so the contexts in the ring and the requests in flight together never exceed
+ * `entries`, and a push always has room.
+ */
+struct xnvme_transport_cpl_ring {
+	uint32_t entries; ///< Number of slots
+	uint32_t head;    ///< Slot of the oldest context
+	uint32_t count;   ///< Number of contexts held
+	struct xnvme_cmd_ctx *ctxs[];
+};
+
+static inline int
+xnvme_transport_cpl_ring_alloc(struct xnvme_transport_cpl_ring **ring, uint32_t entries)
+{
+	struct xnvme_transport_cpl_ring *r;
+
+	r = calloc(1, sizeof(*r) + entries * sizeof(*r->ctxs));
+	if (!r) {
+		return -ENOMEM;
+	}
+
+	r->entries = entries;
+
+	*ring = r;
+	return 0;
+}
+
+static inline void
+xnvme_transport_cpl_ring_free(struct xnvme_transport_cpl_ring *ring)
+{
+	free(ring);
+}
+
+static inline void
+xnvme_transport_cpl_ring_push(struct xnvme_transport_cpl_ring *ring, struct xnvme_cmd_ctx *ctx)
+{
+	uint32_t tail = ring->head + ring->count;
+
+	assert(ring->count < ring->entries);
+
+	if (tail >= ring->entries) {
+		tail -= ring->entries;
+	}
+
+	ring->ctxs[tail] = ctx;
+	ring->count++;
+}
+
+/**
+ * Moves up to @max contexts from @ring to @completions, oldest first. Returns how many it moved.
+ */
+static inline uint32_t
+xnvme_transport_cpl_ring_pop(struct xnvme_transport_cpl_ring *ring,
+			     struct xnvme_cmd_ctx **completions, uint32_t max)
+{
+	uint32_t n = ring->count < max ? ring->count : max;
+
+	for (uint32_t i = 0; i < n; i++) {
+		completions[i] = ring->ctxs[ring->head];
+		if (++ring->head == ring->entries) {
+			ring->head = 0;
+		}
+	}
+	ring->count -= n;
+
+	return n;
+}
+
 enum xnvme_transport_qpair_state {
 	XNVME_TRANSPORT_QPAIR_STATE_INVALID = 0,
 	XNVME_TRANSPORT_QPAIR_STATE_INIT,
@@ -161,6 +233,7 @@ struct xnvme_transport_qpair {
 	enum xnvme_transport_qpair_state state;
 	struct xnvme_transport_qpair_attr attr;
 	struct xnvme_transport_req_pool *req_pool;
+	struct xnvme_transport_cpl_ring *cpl_ring; ///< Set on a reap queue, else NULL
 	struct xnvme_transport_ctrlr *ctrlr;
 	struct xnvme_dev *dev; ///< Pointer to the underlying xNVMe device
 	pthread_mutex_t lock;
@@ -444,10 +517,17 @@ xnvme_transport_handle_user_cb(struct xnvme_transport_qpair *qpair,
 {
 	// handle callback
 	if (ctx->async.queue) {
-		// do a user level completion
-		ctx->async.queue->base.outstanding--;
 		xnvme_transport_req_free(qpair->req_pool, req);
 
+		// A reap queue holds the context for the next reap, which accounts for it in
+		// 'outstanding' when it hands the context back
+		if (qpair->cpl_ring) {
+			xnvme_transport_cpl_ring_push(qpair->cpl_ring, ctx);
+			return;
+		}
+
+		// do a user level completion
+		ctx->async.queue->base.outstanding--;
 		ctx->async.cb(ctx, ctx->async.cb_arg);
 	}
 }
