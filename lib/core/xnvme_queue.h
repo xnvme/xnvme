@@ -13,8 +13,8 @@
  * availability of queue.h on various platforms, when consuming the xNVMe headers.
  */
 struct xnvme_cmd_ctx_entry {
-	union xnvme_spec_sqe cmd;
-	struct xnvme_spec_cqe cpl;
+	union xnvme_cmd_sqe cmd;
+	struct xnvme_spec_base_completion_queue_entry cpl;
 
 	struct xnvme_dev *dev;
 
@@ -49,5 +49,12 @@ struct xnvme_queue {
 	struct xnvme_cmd_ctx_entry pool_storage[];
 };
 XNVME_STATIC_ASSERT(sizeof(struct xnvme_queue) == XNVME_BE_QUEUE_STATE_NBYTES, "Incorrect size")
+
+/**
+ * Allocate a queue and its command contexts, as xnvme_queue_init() does before the backend
+ * initializes it; free it with free() when the backend fails to
+ */
+int
+xnvme_queue_alloc(struct xnvme_dev *dev, uint16_t capacity, int opts, struct xnvme_queue **queue);
 
 #endif /* __INTERNAL_XNVME_QUEUE_H */

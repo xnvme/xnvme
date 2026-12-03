@@ -46,7 +46,7 @@ static int
 _dev_open_resolve_mem(struct xnvme_be *be, const struct xnvme_be_config *cfg,
 		      const struct xnvme_opts *opts)
 {
-	if (!opts || !opts->mem || !strcmp(opts->mem, cfg->mem->id)) {
+	if (!opts || !opts->mem[0] || !strcmp(opts->mem, cfg->mem->id)) {
 		return 0;
 	}
 
@@ -173,12 +173,12 @@ _dev_open_try_config(struct xnvme_dev *dev, const struct xnvme_be_config *cfg,
 	}
 
 	XNVME_DEBUG("INFO: obtained device handle");
-	dev->opts.be = dev->be.attr.name;
-	dev->opts.admin = dev->be.admin.id;
-	dev->opts.sync = dev->be.sync.id;
-	dev->opts.async = dev->be.async.id;
-	dev->opts.mem = dev->be.mem.id;
-	dev->opts.dev = g_xnvme_platform->name;
+	snprintf(dev->opts.be, sizeof(dev->opts.be), "%s", dev->be.attr.name);
+	snprintf(dev->opts.admin, sizeof(dev->opts.admin), "%s", dev->be.admin.id);
+	snprintf(dev->opts.sync, sizeof(dev->opts.sync), "%s", dev->be.sync.id);
+	snprintf(dev->opts.async, sizeof(dev->opts.async), "%s", dev->be.async.id);
+	snprintf(dev->opts.mem, sizeof(dev->opts.mem), "%s", dev->be.mem.id);
+	snprintf(dev->opts.dev, sizeof(dev->opts.dev), "%s", g_xnvme_platform->name);
 
 	return 0;
 }
@@ -213,17 +213,17 @@ xnvme_platform_dev_open(struct xnvme_dev *dev, struct xnvme_opts *opts)
 	for (int i = 0; g_xnvme_platform->backends[i]; ++i) {
 		const struct xnvme_be_config *cfg = g_xnvme_platform->backends[i];
 
-		if (opts && opts->be && strcmp(opts->be, cfg->attr.name) &&
+		if (opts && opts->be[0] && strcmp(opts->be, cfg->attr.name) &&
 		    strcmp(opts->be, g_xnvme_platform->name)) {
 			continue;
 		}
-		if (opts && opts->async && strcmp(opts->async, cfg->async->id)) {
+		if (opts && opts->async[0] && strcmp(opts->async, cfg->async->id)) {
 			continue;
 		}
-		if (opts && opts->sync && strcmp(opts->sync, cfg->sync->id)) {
+		if (opts && opts->sync[0] && strcmp(opts->sync, cfg->sync->id)) {
 			continue;
 		}
-		if (opts && opts->admin && strcmp(opts->admin, cfg->admin->id)) {
+		if (opts && opts->admin[0] && strcmp(opts->admin, cfg->admin->id)) {
 			continue;
 		}
 		if (uri_cap && !(cfg->attr.caps & uri_cap)) {
@@ -288,17 +288,20 @@ _enumerate_controller(const char *uri, const char *kernel_driver, struct enumera
 {
 	struct xnvme_opts ctrlr_opts = *ctx->opts;
 	struct xnvme_dev *ctrlr_dev;
-	union xnvme_spec_idfy *idfy_buf;
+	void *idfy_buf;
 	struct xnvme_cmd_ctx cmd_ctx;
+	struct xnvme_cmd_prep_adm_identify_args idfy = {
+		.cns = XNVME_SPEC_BASE_CNS_ACTIVE_NAMESPACE_ID_LIST,
+	};
 	uint32_t nslist[XNVME_MAX_NS_LIST_SIZE];
 	size_t buf_size;
 	int err;
 
 	ctrlr_opts.nsid = 0;
-	ctrlr_dev = xnvme_dev_open(uri, &ctrlr_opts);
-	if (!ctrlr_dev) {
-		XNVME_DEBUG("FAILED: xnvme_dev_open(%s) for controller", uri);
-		return -errno;
+	err = xnvme_dev_open_uri(uri, &ctrlr_opts, &ctrlr_dev);
+	if (err) {
+		XNVME_DEBUG("FAILED: xnvme_dev_open_uri(%s) for controller", uri);
+		return err;
 	}
 
 	if (kernel_driver) {
@@ -306,7 +309,7 @@ _enumerate_controller(const char *uri, const char *kernel_driver, struct enumera
 			 "%s", kernel_driver);
 	}
 
-	buf_size = sizeof(*idfy_buf);
+	buf_size = sizeof(nslist);
 	idfy_buf = xnvme_buf_alloc(ctrlr_dev, buf_size);
 	if (!idfy_buf) {
 		XNVME_DEBUG("FAILED: xnvme_buf_alloc()");
@@ -323,7 +326,10 @@ _enumerate_controller(const char *uri, const char *kernel_driver, struct enumera
 	}
 
 	xnvme_dev_get_cmd_ctx(ctrlr_dev, &cmd_ctx);
-	err = xnvme_adm_idfy(&cmd_ctx, XNVME_SPEC_IDFY_NSLIST, 0, 0, 0, 0, idfy_buf);
+	err = xnvme_cmd_prep_adm_identify(&cmd_ctx.cmd, &idfy);
+	if (!err) {
+		err = xnvme_cmd_pass_admin(&cmd_ctx, idfy_buf, buf_size, NULL, 0);
+	}
 	if (err || xnvme_cmd_ctx_cpl_status(&cmd_ctx)) {
 		XNVME_DEBUG("FAILED: Identify Active NS List, err: %d", err);
 		xnvme_buf_free(ctrlr_dev, idfy_buf);
@@ -343,9 +349,8 @@ _enumerate_controller(const char *uri, const char *kernel_driver, struct enumera
 
 		ns_opts.nsid = nslist[i];
 
-		ns_dev = xnvme_dev_open(uri, &ns_opts);
-		if (!ns_dev) {
-			XNVME_DEBUG("FAILED: xnvme_dev_open(%s, nsid=%u)", uri, nslist[i]);
+		if (xnvme_dev_open_uri(uri, &ns_opts, &ns_dev)) {
+			XNVME_DEBUG("FAILED: xnvme_dev_open_uri(%s, nsid=%u)", uri, nslist[i]);
 			continue;
 		}
 
@@ -386,32 +391,37 @@ _enumerate_discovery_controller(const char *uri, const char *kernel_driver,
 	// Implementation for enumerating discovery controllers goes here
 	struct xnvme_opts ctrlr_opts = *ctx->opts;
 	struct xnvme_dev *ctrlr_dev;
-	struct xnvme_cmd_ctx cmd_ctx;
-	struct xnvme_spec_discovery_log_page *log;
-	struct xnvme_spec_discovery_log_page_entry *entry;
-	struct xnvme_spec_discovery_log_page_entry *pages;
-	const char *orig_subnqn = ctx->opts->subnqn;
+	struct xnvme_cmd_ctx cmd_ctx = {0};
+	struct xnvme_cmd_prep_adm_get_log_page_args args = {
+		.lid = XNVME_SPEC_BASE_LOG_PAGE_DISCOVERY,
+	};
+	struct xnvme_spec_base_log_discovery *log;
+	struct xnvme_spec_base_discovery_log_page_entry *entry;
+	struct xnvme_spec_base_discovery_log_page_entry *pages;
+	char orig_subnqn[sizeof(ctx->opts->subnqn)];
 	size_t buf_size;
 	uint64_t numrec;
 	int err;
 
-	if (ctx->opts->subnqn && !strstr(ctx->opts->subnqn, "discovery")) {
+	if (ctx->opts->subnqn[0] && !strstr(ctx->opts->subnqn, "discovery")) {
 		// use the controller-direct method of enumeration when the subnqn is not a
 		// discovery subnqn
 		return _enumerate_controller(uri, kernel_driver, ctx);
 	}
 
-	if (ctx->opts->be && strcasecmp(ctx->opts->be, "spdk") == 0) {
+	if (strcasecmp(ctx->opts->be, "spdk") == 0) {
 		// redirect to the old mechanism for SPDK
 		return _enumerate_controller(uri, kernel_driver, ctx);
 	}
 
 	ctrlr_opts.nsid = 0;
-	ctrlr_opts.subnqn = ctx->opts->subnqn ? ctx->opts->subnqn : XNVME_DISCOVERY_NQN;
-	ctrlr_dev = xnvme_dev_open(uri, &ctrlr_opts);
-	if (!ctrlr_dev) {
-		XNVME_DEBUG("FAILED: xnvme_dev_open(%s) for controller", uri);
-		return -errno;
+	if (!ctrlr_opts.subnqn[0]) {
+		snprintf(ctrlr_opts.subnqn, sizeof(ctrlr_opts.subnqn), "%s", XNVME_DISCOVERY_NQN);
+	}
+	err = xnvme_dev_open_uri(uri, &ctrlr_opts, &ctrlr_dev);
+	if (err) {
+		XNVME_DEBUG("FAILED: xnvme_dev_open_uri(%s) for controller", uri);
+		return err;
 	}
 
 	if (strcasecmp(ctrlr_dev->be.attr.name, "spdk") == 0) {
@@ -441,8 +451,12 @@ _enumerate_discovery_controller(const char *uri, const char *kernel_driver,
 		return err;
 	}
 
-	cmd_ctx = xnvme_cmd_ctx_from_dev(ctrlr_dev);
-	err = xnvme_adm_log(&cmd_ctx, XNVME_SPEC_LOG_DISCOVERY, 0, 0, 0, 0, log, buf_size);
+	xnvme_dev_get_cmd_ctx(ctrlr_dev, &cmd_ctx);
+	args.numd = (uint32_t)(buf_size / sizeof(uint32_t)) - 1;
+	err = xnvme_cmd_prep_adm_get_log_page(&cmd_ctx.cmd, &args);
+	if (!err) {
+		err = xnvme_cmd_pass_admin(&cmd_ctx, log, buf_size, NULL, 0);
+	}
 	if (err || xnvme_cmd_ctx_cpl_status(&cmd_ctx)) {
 		XNVME_DEBUG("FAILED: Get Discovery Log, err: %d", err);
 		xnvme_buf_free(ctrlr_dev, log);
@@ -468,19 +482,26 @@ _enumerate_discovery_controller(const char *uri, const char *kernel_driver,
 	}
 
 	// Copy data out of IO buffer, since this can be CUDA memory
-	err = xnvme_buf_memcpy(pages, log->first, numrec * sizeof(*pages));
+	// The entries follow the header of the log page
+	err = xnvme_buf_memcpy(pages, (char *)log + sizeof(*log), numrec * sizeof(*pages));
 	if (err) {
 		XNVME_DEBUG("FAILED: xnvme_buf_memcpy(), err: %d", err);
 		goto free_pages;
 	}
 
+	snprintf(orig_subnqn, sizeof(orig_subnqn), "%s", ctx->opts->subnqn);
 	for (uint64_t i = 0; i < numrec; ++i) {
+		size_t len;
+
 		entry = &pages[i];
 
-		ctx->opts->subnqn = entry->subnqn;
+		// The target controls these bytes, so the copy stops at the size of the option
+		len = strnlen((const char *)entry->subnqn, sizeof(ctx->opts->subnqn) - 1);
+		memcpy(ctx->opts->subnqn, entry->subnqn, len);
+		ctx->opts->subnqn[len] = '\0';
 		_enumerate_controller(uri, kernel_driver, ctx);
 	}
-	ctx->opts->subnqn = orig_subnqn;
+	snprintf(ctx->opts->subnqn, sizeof(ctx->opts->subnqn), "%s", orig_subnqn);
 
 free_pages:
 	xnvme_buf_virt_free(pages);
@@ -550,9 +571,8 @@ enumerate_scan_cb(const struct xnvme_ident *ident, void *cb_args)
 			opts.nsid = ident->nsid ? ident->nsid : 1;
 		}
 
-		dev = xnvme_dev_open(ident->uri, &opts);
-		if (!dev) {
-			XNVME_DEBUG("FAILED: xnvme_dev_open(%s)", ident->uri);
+		if (xnvme_dev_open_uri(ident->uri, &opts, &dev)) {
+			XNVME_DEBUG("FAILED: xnvme_dev_open_uri(%s)", ident->uri);
 			return 0;
 		}
 

@@ -49,6 +49,35 @@ reserved regions.
 
 `uio_pci_generic` is unaffected, as its DMA addresses are physical.
 
+(sec-backends-upcie-host-queue-desc)=
+
+## Queue pairs driven by another device
+
+A GPU or another device can submit and reap the commands of an I/O queue pair
+that the CPU created, with no code of its vendor in xNVMe.
+`xnvme_queue_desc_create()` creates the pair in memory the caller registered
+with `xnvme_buf_register()` or `xnvme_buf_register_dmabuf()`, for example VRAM
+exported as a dma-buf, and fills a `struct xnvme_queue_desc` with the queue
+identifier, the depth, the phase tag of the first pass over the completion
+queue, and the offsets of the two doorbells. `xnvme_queue_desc_doorbells()`
+exports the page of BAR0 that holds the doorbells as a dma-buf, which the
+other device imports; the CPU cannot map it. xNVMe neither reads nor writes
+the queues, so the caller zeroes the completion queue before the call, and
+deletes the pair with `xnvme_queue_desc_delete()` once the other device has
+stopped. The doorbells come from vfio-pci, so the controller must be attached
+through a vfio-pci cdev on a kernel that exports a BAR as a dma-buf; a
+controller served by another process is not supported.
+
+`xnvme_queue_init_mirrored()` gives the other device a smaller part. The CPU
+submits and reaps as on any queue, but the controller writes completions to a
+completion queue in registered memory, such as VRAM beside the payloads, and
+the CPU reads them from a copy in host memory that the other device keeps.
+This is the arrangement `XNVME_QUEUE_P2P_CQ_MIRROR` sets up on
+{ref}`sec-backends-upcie-cuda`, where xNVMe's own kernel copies; here the
+caller's device does. The device copies each entry in order once its phase tag
+says it is posted, and writes the entry's last 4 bytes, which hold the phase
+tag, after its first 12.
+
 (sec-backends-upcie-host-limitations)=
 
 ## Limitations
@@ -84,6 +113,9 @@ reserved regions.
     device goes on using the page the child now has. A process that forks
     while memory is registered should map it `MAP_SHARED`, or mark it
     `MADV_DONTFORK`.
+  - A dma-buf is registered with `xnvme_buf_register_dmabuf()` and
+    unregistered with `xnvme_buf_unregister()`. Host memory and a dma-buf
+    registered at overlapping addresses fail with `EBUSY`.
 
   `xnvme_buf_get_alignment()` reports the alignment for the case at hand, and
   `ENOSYS` where registering is not possible.
