@@ -2,6 +2,7 @@
 //
 // SPDX-License-Identifier: BSD-3-Clause
 
+#include <stdint.h>
 #include <stdlib.h>
 #include <unistd.h>
 
@@ -83,8 +84,23 @@ xnvme_be_rdma_buf_register(const struct xnvme_dev *dev, void *user_buffer, size_
 	struct xnvme_transport_memory_handle *reg_handle = NULL;
 	struct xnvme_transport_ctrlr *ctrlr = TO_TRANSPORT_CTRLR(state->ctrlr);
 	xnvme_transport_rbt_handle *rbt = (xnvme_transport_rbt_handle *)state->util_rbtree;
+	xnvme_transport_rbt_iterator entry;
 	xnvme_transport_rbt_status status;
+	struct xnvme_transport_memory_handle to_find = {
+		.buf = (uintptr_t)user_buffer,
+		.nbytes = nbytes,
+	};
 	int err;
+
+	entry = xnvme_transport_rbt_find(rbt, &to_find);
+	if (entry) {
+		reg_handle = *xnvme_transport_rbt_value_ptr(rbt, entry);
+		if (reg_handle->ref_count == SIZE_MAX) {
+			return -EOVERFLOW;
+		}
+		++reg_handle->ref_count;
+		return 0;
+	}
 
 	reg_handle = calloc(1, sizeof(*reg_handle));
 	if (!reg_handle) {
@@ -94,6 +110,7 @@ xnvme_be_rdma_buf_register(const struct xnvme_dev *dev, void *user_buffer, size_
 
 	reg_handle->buf = (uintptr_t)user_buffer;
 	reg_handle->nbytes = nbytes;
+	reg_handle->ref_count = 1;
 
 	err = xnvme_transport_ctrlr_reg(ctrlr, user_buffer, nbytes, &reg_handle->handle,
 					&reg_handle->key);
@@ -207,6 +224,10 @@ xnvme_be_rdma_buf_unregister(const struct xnvme_dev *dev, void *buf)
 	}
 
 	mem_handle = *xnvme_transport_rbt_value_ptr(rbt, entry);
+	if (mem_handle->ref_count > 1) {
+		--mem_handle->ref_count;
+		return 0;
+	}
 	if (state->mem_cache == mem_handle) {
 		state->mem_cache = NULL;
 	}

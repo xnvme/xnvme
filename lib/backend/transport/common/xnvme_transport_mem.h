@@ -15,6 +15,7 @@ struct xnvme_transport_memory_handle {
 	uintptr_t buf;
 	void *handle;
 	uint32_t key;
+	size_t ref_count;
 };
 
 /**
