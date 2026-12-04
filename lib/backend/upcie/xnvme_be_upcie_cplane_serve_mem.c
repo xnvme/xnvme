@@ -453,6 +453,7 @@ _xnvme_be_upcie_cplane_serve_register_mem(int dmabuf_fd, uint64_t nbytes, uint32
 					  const char *bdf,
 					  struct xnvme_be_upcie_cplane_registration *out)
 {
+	const char *importer = NULL;
 	uint64_t *phys = NULL;
 	uint32_t nphys;
 	int import_fd, err;
@@ -489,9 +490,15 @@ _xnvme_be_upcie_cplane_serve_register_mem(int dmabuf_fd, uint64_t nbytes, uint32
 	if (import_fd < 0) {
 		return -errno;
 	}
-	err = dmabuf_import_attach(import_fd, &out->dmabuf);
+	/* An exporter asked on behalf of no PCI device may move the memory to system RAM.
+	 * With vfio we map the physical addresses ourselves, which only the misc device gives */
+	if (g_upcie_rte.mode == XNVME_BE_UPCIE_MODE_UIO_LUT) {
+		importer = bdf;
+	}
+	err = dmabuf_import_attach_as(import_fd, importer, &out->dmabuf);
 	if (err) {
-		XNVME_DEBUG("FAILED: dmabuf_import_attach(); err(%d)", err);
+		XNVME_DEBUG("FAILED: dmabuf_import_attach_as(%s); err(%d)",
+			    importer ? importer : "misc", err);
 		close(import_fd);
 		return err;
 	}
