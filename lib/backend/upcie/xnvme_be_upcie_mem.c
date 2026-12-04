@@ -363,12 +363,27 @@ xnvme_be_upcie_served_mem_unmap(struct dmamem *dmem, void *vaddr)
 	return found ? err : -EINVAL;
 }
 
+/* Forget the ranges registered in what the server had at 'vaddr': a registration's priv is where
+ * its range starts in that */
+static void
+_regs_forget(const struct dmamem *dmem, const void *vaddr)
+{
+	struct xnvme_buf_reg *next;
+
+	for (struct xnvme_buf_reg *reg = xnvme_buf_reg_any(dmem); reg; reg = next) {
+		next = reg->next;
+		if ((reg->owner == dmem) &&
+		    (((const char *)reg->vaddr - reg->priv) == (const char *)vaddr)) {
+			xnvme_buf_reg_remove(reg);
+		}
+	}
+}
+
 void
 xnvme_be_upcie_served_mem_unmap_all(struct dmamem *dmem, struct xnvme_be_upcie_ctrlr *ctrlr)
 {
 	for (int at = g_served_regs.count - 1; at >= 0; --at) {
 		void *vaddr = g_served_regs.entries[at].vaddr;
-		struct xnvme_buf_reg *reg;
 
 		if ((g_served_regs.entries[at].dmem != dmem) ||
 		    (ctrlr && (g_served_regs.entries[at].ctrlr != ctrlr))) {
@@ -376,9 +391,8 @@ xnvme_be_upcie_served_mem_unmap_all(struct dmamem *dmem, struct xnvme_be_upcie_c
 		}
 
 		_served_regs_unmap_at(dmem, at);
-		if ((_served_regs_find_dmem(dmem, vaddr) < 0) &&
-		    !xnvme_buf_reg_find(dmem, vaddr, 1, &reg)) {
-			xnvme_buf_reg_remove(reg);
+		if (_served_regs_find_dmem(dmem, vaddr) < 0) {
+			_regs_forget(dmem, vaddr);
 		}
 	}
 }

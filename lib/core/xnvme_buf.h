@@ -12,12 +12,13 @@
  * @param base Set to the start of the allocation
  * @param nbytes Set to the length of the allocation
  * @param fd Set to the dma-buf of the allocation, which the caller closes
+ * @param offset Set to where the allocation starts in the dma-buf
  *
  * @return On success, 0 is returned. `-EINVAL` when vaddr is neither CUDA nor HIP device memory,
  * and another negative `errno` on error.
  */
 int
-xnvme_buf_export_dmabuf(void *vaddr, void **base, size_t *nbytes, int *fd);
+xnvme_buf_export_dmabuf(void *vaddr, void **base, size_t *nbytes, int *fd, uint64_t *offset);
 
 /**
  * Whether the memory at vaddr is host memory: memory of neither the CUDA nor the HIP runtime

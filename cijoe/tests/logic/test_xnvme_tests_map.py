@@ -71,6 +71,20 @@ def test_register_read(cijoe, device, be_opts, cli_args):
 
 
 @xnvme_parametrize(labels=["pcie"], opts=["be"])
+def test_hip_register_packed(cijoe, device, be_opts, cli_args):
+    if be_opts["be"] != "upcie-hip":
+        pytest.skip(reason="Registers memory from hipMalloc()")
+
+    # Without a server the buffer goes to uPCIe's own registry, which takes a
+    # buffer below 2 MiB only where it starts its buffer object
+    if not get_homi_id():
+        pytest.skip(reason="uPCIe's registry refuses a buffer that shares its object")
+
+    err, _ = cijoe.run(f"xnvme test map register_packed {cli_args}")
+    assert not err
+
+
+@xnvme_parametrize(labels=["pcie"], opts=["be"])
 def test_mem_map_iova_pa(cijoe, device, be_opts, cli_args):
     """SPDK behind an IOMMU in iova_mode=pa refuses memory not in hugetlb pages"""
 

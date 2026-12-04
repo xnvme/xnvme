@@ -6,6 +6,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <libxnvme.h>
+#ifdef XNVME_BE_UPCIE_HIP_ENABLED
+#include <hip/hip_runtime_api.h>
+#endif
 
 static int
 test_mem_map_unmap(struct xnvme_cli *cli)
@@ -284,6 +287,120 @@ exit:
 }
 
 /**
+ * A read into a small buffer from hipMalloc() lands where one into memory from xnvme_buf_alloc()
+ * does
+ *
+ * ROCm packs allocations below 2 MiB into a shared buffer object one after the other, so the
+ * buffer behind the spacer does not start where its dma-buf does. The buffer is filled with a
+ * pattern before the read, so a read that landed elsewhere in the object leaves it as it was.
+ */
+static int
+test_register_packed(struct xnvme_cli *cli)
+{
+#ifdef XNVME_BE_UPCIE_HIP_ENABLED
+	struct xnvme_dev *dev = cli->args.dev;
+	const struct xnvme_geo *geo = xnvme_dev_get_geo(dev);
+	size_t align, reg_nbytes, nbytes = 4 * 4096;
+	uint8_t *host_ref = NULL, *host_buf = NULL;
+	void *spacer = NULL, *buf = NULL, *ref = NULL;
+	int registered = 0;
+	int err;
+
+	if (geo->mdts_nbytes && (geo->mdts_nbytes < nbytes)) {
+		nbytes = geo->mdts_nbytes;
+	}
+	nbytes -= nbytes % geo->lba_nbytes;
+	if (!nbytes) {
+		xnvme_cli_pinf("SKIPPED: mdts_nbytes(%u) is below lba_nbytes(%u)",
+			       geo->mdts_nbytes, geo->lba_nbytes);
+		return 0;
+	}
+
+	err = xnvme_buf_get_alignment(dev, &align);
+	if (err) {
+		xnvme_cli_perr("xnvme_buf_get_alignment()", err);
+		return err;
+	}
+	reg_nbytes = (nbytes + align - 1) & ~(align - 1);
+	xnvme_cli_pinf("alignment: %zu, nbytes: %zu, reg_nbytes: %zu", align, nbytes, reg_nbytes);
+
+	host_ref = malloc(nbytes);
+	host_buf = malloc(nbytes);
+	ref = xnvme_buf_alloc(dev, nbytes);
+	if (!host_ref || !host_buf || !ref) {
+		err = -ENOMEM;
+		xnvme_cli_perr("allocating the reference", err);
+		goto exit;
+	}
+
+	if ((hipMalloc(&spacer, align) != hipSuccess) ||
+	    (hipMalloc(&buf, reg_nbytes) != hipSuccess) ||
+	    (hipMemsetD8(buf, 0xA5, reg_nbytes) != hipSuccess)) {
+		err = -ENOMEM;
+		xnvme_cli_perr("hipMalloc()", err);
+		goto exit;
+	}
+	xnvme_cli_pinf("spacer: %p, buf: %p", spacer, buf);
+	// ROCm's objects for small allocations are 2 MiB and start on that boundary
+	if (!((uintptr_t)buf & ((2UL << 20) - 1))) {
+		err = -EINVAL;
+		xnvme_cli_perr("the buffer starts its buffer object, so nothing is packed", err);
+		goto exit;
+	}
+
+	err = xnvme_buf_register(dev, buf, reg_nbytes);
+	if (err) {
+		xnvme_cli_perr("xnvme_buf_register()", err);
+		goto exit;
+	}
+	registered = 1;
+
+	err = read_lbas(dev, (uint16_t)(nbytes / geo->lba_nbytes - 1), ref);
+	if (err) {
+		xnvme_cli_pinf("FAILED: reading into memory from xnvme_buf_alloc(), err: %d", err);
+		goto exit;
+	}
+	err = read_lbas(dev, (uint16_t)(nbytes / geo->lba_nbytes - 1), buf);
+	if (err) {
+		xnvme_cli_pinf("FAILED: reading into registered memory, err: %d", err);
+		goto exit;
+	}
+	if ((hipMemcpyDtoH(host_ref, ref, nbytes) != hipSuccess) ||
+	    (hipMemcpyDtoH(host_buf, buf, nbytes) != hipSuccess)) {
+		err = -EIO;
+		xnvme_cli_perr("hipMemcpyDtoH()", err);
+		goto exit;
+	}
+	if (memcmp(host_ref, host_buf, nbytes)) {
+		xnvme_cli_pinf("FAILED: the read into registered memory differs");
+		err = -EIO;
+	}
+
+exit:
+	if (registered && xnvme_buf_unregister(dev, buf)) {
+		xnvme_cli_pinf("FAILED: unregistering");
+		err = err ? err : -EIO;
+	}
+	hipFree(buf);
+	hipFree(spacer);
+	xnvme_buf_free(dev, ref);
+	free(host_buf);
+	free(host_ref);
+
+	if (!err) {
+		xnvme_cli_pinf("LGTM: %zu bytes read into registered memory", nbytes);
+	}
+
+	return err;
+#else
+	(void)cli;
+	xnvme_cli_pinf("SKIPPED: xNVMe is built without HIP");
+
+	return 0;
+#endif
+}
+
+/**
  * Write one LBA carrying the given metadata buffer
  *
  * @return 0 where the controller accepted it, negative errno where the write
@@ -413,6 +530,18 @@ static struct xnvme_cli_sub g_subs[] = {
 		"Read several pages into registered memory and compare",
 		"Read several pages into registered memory and compare",
 		test_register_read,
+		{
+			{XNVME_CLI_OPT_POSA_TITLE, XNVME_CLI_SKIP},
+			{XNVME_CLI_OPT_URI, XNVME_CLI_POSA},
+
+			XNVME_CLI_SYNC_OPTS,
+		},
+	},
+	{
+		"register_packed",
+		"Read into device memory packed behind another allocation and compare",
+		"Read into device memory packed behind another allocation and compare",
+		test_register_packed,
 		{
 			{XNVME_CLI_OPT_POSA_TITLE, XNVME_CLI_SKIP},
 			{XNVME_CLI_OPT_URI, XNVME_CLI_POSA},
