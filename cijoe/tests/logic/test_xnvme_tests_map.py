@@ -8,6 +8,7 @@ REGISTERS_HOST_MEMORY = (
     "io_uring_dmabuf",
     "libvfn",
     "posix",
+    "rdma",
     "spdk",
     "upcie",
     "windows",
