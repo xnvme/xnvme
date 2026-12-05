@@ -113,7 +113,7 @@ cplane_serve_queue_addrs(const struct xnvme_be_upcie_cplane_serve_conn *conn, in
 	for (int i = 0; i < conn->nregs; ++i) {
 		if ((conn->regs[i].reg.desc_offset == at->desc_offset) &&
 		    (conn->regs[i].dev == devidx)) {
-			desc = (const void *)((char *)g_upcie_rte.mem.dmem.base_va +
+			desc = (const void *)((char *)g_upcie_rte.mem.dmem->base_va +
 					      at->desc_offset);
 			break;
 		}

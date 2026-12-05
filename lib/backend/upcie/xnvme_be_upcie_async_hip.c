@@ -59,7 +59,7 @@ _queue_init_served(struct xnvme_queue *queue)
 	struct xnvme_queue_upcie *upcie_queue = (void *)queue;
 	struct xnvme_be_upcie_state *state = &xnvme_be_state(queue->base.dev)->upcie_state;
 	struct xnvme_be_upcie_hip_ctrlr *slot = _hip_ctrlr_slot_of(state->ctrlr);
-	struct dmamem *host = &g_upcie_rte.mem.dmem;
+	struct dmamem *host = g_upcie_rte.mem.dmem;
 	uint16_t depth = queue->base.capacity + 1;
 	void *pool;
 	int err;
@@ -113,7 +113,7 @@ xnvme_be_upcie_hip_queue_init(struct xnvme_queue *queue, int opts)
 {
 	struct xnvme_queue_upcie *upcie_queue = (void *)queue;
 	struct xnvme_be_upcie_state *state = &xnvme_be_state(queue->base.dev)->upcie_state;
-	struct dmamem *host = &g_upcie_rte.mem.dmem;
+	struct dmamem *host = g_upcie_rte.mem.dmem;
 	uint16_t depth = queue->base.capacity + 1;
 	size_t nbytes = (size_t)depth * sizeof(struct nvme_completion);
 	uint64_t cq_iova;
