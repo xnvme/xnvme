@@ -48,7 +48,7 @@ _xnvme_queue_desc_doorbells(struct xnvme_dev *dev, size_t *nbytes)
 	}
 	state = &xnvme_be_state(dev)->upcie_state;
 
-	fd = vfio_device_bar_export_dmabuf(state->ctrlr->attach.vfio.dev.fd,
+	fd = vfio_device_bar_export_dmabuf(state->ctrlr->ctrl->dev.device_fd,
 					   VFIO_PCI_BAR0_REGION_INDEX,
 					   XNVME_BE_UPCIE_DOORBELL_OFFSET, QDESC_DB_NBYTES);
 	if (fd < 0) {
@@ -91,7 +91,7 @@ _xnvme_queue_desc_create(struct xnvme_dev *dev, void *sq, void *cq, uint32_t dep
 		return -EINVAL;
 	}
 	state = &xnvme_be_state(dev)->upcie_state;
-	cap = nvme_mmio_cap_read(state->ctrlr->ctrl->func.bars[0].region);
+	cap = nvme_mmio_cap_read(state->ctrlr->ctrl->dev.func.bars[0].region);
 	if ((depth < 2) || (depth - 1 > nvme_reg_cap_get_mqes(cap))) {
 		XNVME_DEBUG("FAILED: depth(%u) outside [2, %u]", depth,
 			    (unsigned)nvme_reg_cap_get_mqes(cap) + 1);
