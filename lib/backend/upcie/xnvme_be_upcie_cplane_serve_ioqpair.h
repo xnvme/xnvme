@@ -11,8 +11,6 @@
 #ifdef XNVME_BE_UPCIE_ENABLED
 #include <xnvme_be_upcie.h>
 
-struct xnvme_be_upcie_cplane_serve_conn;
-
 struct xnvme_be_upcie_cplane_serve_ioqpair {
 	struct nvme_qpair qpair;
 	struct xnvme_be_upcie_qpair_offsets offsets; ///< Where the heap holds it
@@ -33,17 +31,31 @@ xnvme_be_upcie_cplane_serve_ioqpair_alloc(struct xnvme_dev *dev, uint16_t depth,
 					  struct xnvme_be_upcie_cplane_serve_ioqpair *held,
 					  struct nvme_ioqpair *out);
 
+/**
+ * Create an I/O queue pair of `depth` entries on `dev` in memory a client registered
+ *
+ * @param sq_addr The submission queue's device address
+ * @param cq_addr The completion queue's device address
+ * @param held Filled with what it takes to give the pair back
+ * @param qid Set to the identifier the controller was given
+ *
+ * @return 0 on success, negative errno on error
+ */
 int
-xnvme_be_upcie_cplane_serve_ioqpair_alloc_at(struct xnvme_dev *dev,
-					     struct xnvme_be_upcie_cplane_serve_conn *conn,
-					     int devidx, const struct nvme_cplane_msg *msg,
+xnvme_be_upcie_cplane_serve_ioqpair_alloc_at(struct xnvme_dev *dev, uint64_t sq_addr,
+					     uint64_t cq_addr, uint16_t depth,
 					     struct xnvme_be_upcie_cplane_serve_ioqpair *held,
 					     uint32_t *qid);
 
+/**
+ * Create an I/O queue pair of `depth` entries on `dev`, its completion queue at `cq_addr` and
+ * its submission queue in the heap
+ *
+ * @return 0 on success, negative errno on error
+ */
 int
-xnvme_be_upcie_cplane_serve_ioqpair_alloc_cq_at(struct xnvme_dev *dev,
-						struct xnvme_be_upcie_cplane_serve_conn *conn,
-						int devidx, const struct nvme_cplane_msg *msg,
+xnvme_be_upcie_cplane_serve_ioqpair_alloc_cq_at(struct xnvme_dev *dev, uint64_t cq_addr,
+						uint16_t depth,
 						struct xnvme_be_upcie_cplane_serve_ioqpair *held,
 						struct nvme_ioqpair *out);
 

@@ -17,7 +17,6 @@
 #include <string.h>
 
 #include <xnvme_be_upcie.h>
-#include <xnvme_be_upcie_cplane_serve_conn.h>
 #include <xnvme_be_upcie_cplane_serve_ioqpair.h>
 #include <xnvme_be_state.h>
 #include <xnvme_lock.h>
@@ -98,62 +97,16 @@ _xnvme_be_upcie_cplane_serve_ioqpair_free(struct xnvme_dev *dev,
 	return err;
 }
 
-static const struct hostmem_shared_desc *
-_registration_desc(const struct xnvme_be_upcie_cplane_serve_conn *conn, int devidx,
-		   uint64_t desc_offset)
-{
-	for (int i = 0; i < conn->nregs; ++i) {
-		if ((conn->regs[i].reg.desc_offset == desc_offset) &&
-		    (conn->regs[i].dev == devidx)) {
-			return (const void *)((char *)g_upcie_rte.mem.dmem.base_va + desc_offset);
-		}
-	}
-
-	XNVME_DEBUG("FAILED: connection has no registration at offset(%" PRIu64
-		    ") for controller %d",
-		    desc_offset, devidx);
-
-	return NULL;
-}
-
 static int
-_xnvme_be_upcie_cplane_serve_ioqpair_alloc_at(struct xnvme_dev *dev,
-					      struct xnvme_be_upcie_cplane_serve_conn *conn,
-					      int devidx, const struct nvme_cplane_msg *msg,
+_xnvme_be_upcie_cplane_serve_ioqpair_alloc_at(struct xnvme_dev *dev, uint64_t sq_addr,
+					      uint64_t cq_addr, uint16_t depth,
 					      struct xnvme_be_upcie_cplane_serve_ioqpair *held,
 					      uint32_t *qid)
 {
-	const struct hostmem_shared_desc *desc;
-	uint64_t sq_addr = 0, cq_addr = 0;
-	uint16_t depth;
 	int err;
 
-	if (!dev || !conn || !msg || !held || !qid) {
+	if (!dev || !held || !qid || !depth) {
 		return -EINVAL;
-	}
-
-	depth = msg->u.alloc_ioqpair_at.depth;
-	if (!depth) {
-		return -EINVAL;
-	}
-
-	desc = _registration_desc(conn, devidx, msg->u.alloc_ioqpair_at.desc_offset);
-	if (!desc) {
-		return -ENOENT;
-	}
-
-	err = hostmem_shared_desc_addr(desc, msg->u.alloc_ioqpair_at.sq_offset,
-				       (uint64_t)depth * sizeof(struct nvme_command), &sq_addr);
-	if (err) {
-		XNVME_DEBUG("FAILED: resolving the submission queue; err(%d)", err);
-		return err;
-	}
-
-	err = hostmem_shared_desc_addr(desc, msg->u.alloc_ioqpair_at.cq_offset,
-				       (uint64_t)depth * sizeof(struct nvme_completion), &cq_addr);
-	if (err) {
-		XNVME_DEBUG("FAILED: resolving the completion queue; err(%d)", err);
-		return err;
 	}
 
 	err = xnvme_be_upcie_ctrlr_qpair_create_at(dev, sq_addr, cq_addr, depth, qid);
@@ -170,54 +123,33 @@ _xnvme_be_upcie_cplane_serve_ioqpair_alloc_at(struct xnvme_dev *dev,
 }
 
 int
-xnvme_be_upcie_cplane_serve_ioqpair_alloc_at(struct xnvme_dev *dev,
-					     struct xnvme_be_upcie_cplane_serve_conn *conn,
-					     int devidx, const struct nvme_cplane_msg *msg,
+xnvme_be_upcie_cplane_serve_ioqpair_alloc_at(struct xnvme_dev *dev, uint64_t sq_addr,
+					     uint64_t cq_addr, uint16_t depth,
 					     struct xnvme_be_upcie_cplane_serve_ioqpair *held,
 					     uint32_t *qid)
 {
 	int err;
 
 	xnvme_lock();
-	err = _xnvme_be_upcie_cplane_serve_ioqpair_alloc_at(dev, conn, devidx, msg, held, qid);
+	err = _xnvme_be_upcie_cplane_serve_ioqpair_alloc_at(dev, sq_addr, cq_addr, depth, held,
+							    qid);
 	xnvme_unlock();
 
 	return err;
 }
 
 static int
-_xnvme_be_upcie_cplane_serve_ioqpair_alloc_cq_at(struct xnvme_dev *dev,
-						 struct xnvme_be_upcie_cplane_serve_conn *conn,
-						 int devidx, const struct nvme_cplane_msg *msg,
+_xnvme_be_upcie_cplane_serve_ioqpair_alloc_cq_at(struct xnvme_dev *dev, uint64_t cq_addr,
+						 uint16_t depth,
 						 struct xnvme_be_upcie_cplane_serve_ioqpair *held,
 						 struct nvme_ioqpair *out)
 {
-	const struct hostmem_shared_desc *desc;
 	struct xnvme_be_upcie_state *state;
 	struct nvme_controller *ctrl;
-	uint64_t cq_addr = 0;
-	uint16_t depth;
 	int err;
 
-	if (!dev || !conn || !msg || !held || !out) {
+	if (!dev || !held || !out || !depth) {
 		return -EINVAL;
-	}
-
-	depth = msg->u.alloc_ioqpair_at.depth;
-	if (!depth) {
-		return -EINVAL;
-	}
-
-	desc = _registration_desc(conn, devidx, msg->u.alloc_ioqpair_at.desc_offset);
-	if (!desc) {
-		return -ENOENT;
-	}
-
-	err = hostmem_shared_desc_addr(desc, msg->u.alloc_ioqpair_at.cq_offset,
-				       (uint64_t)depth * sizeof(struct nvme_completion), &cq_addr);
-	if (err) {
-		XNVME_DEBUG("FAILED: resolving the completion queue; err(%d)", err);
-		return err;
 	}
 
 	state = &xnvme_be_state(dev)->upcie_state;
@@ -244,16 +176,15 @@ _xnvme_be_upcie_cplane_serve_ioqpair_alloc_cq_at(struct xnvme_dev *dev,
 }
 
 int
-xnvme_be_upcie_cplane_serve_ioqpair_alloc_cq_at(struct xnvme_dev *dev,
-						struct xnvme_be_upcie_cplane_serve_conn *conn,
-						int devidx, const struct nvme_cplane_msg *msg,
+xnvme_be_upcie_cplane_serve_ioqpair_alloc_cq_at(struct xnvme_dev *dev, uint64_t cq_addr,
+						uint16_t depth,
 						struct xnvme_be_upcie_cplane_serve_ioqpair *held,
 						struct nvme_ioqpair *out)
 {
 	int err;
 
 	xnvme_lock();
-	err = _xnvme_be_upcie_cplane_serve_ioqpair_alloc_cq_at(dev, conn, devidx, msg, held, out);
+	err = _xnvme_be_upcie_cplane_serve_ioqpair_alloc_cq_at(dev, cq_addr, depth, held, out);
 	xnvme_unlock();
 
 	return err;
