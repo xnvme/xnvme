@@ -268,7 +268,10 @@ allocation it returns names a completion queue in its heap that the controller
 never writes; the client mirrors into it. `upcie-cuda` names an offset into the heap it
 registered at open; `upcie-hip` keeps its completion queue in uncached memory
 of its own outside that heap, so it registers that region by itself, whole,
-and names offset zero in it.
+and names offset zero in it. The server resolves a queue's addresses through
+its own copy of the registration's description, not the one in the heap, and
+refuses to unregister memory a queue lies in with `-EBUSY` until the queue is
+freed.
 
 I/O the GPU issues itself needs no server at all: a controller this process
 opened builds the same queue in the same device memory, and only the

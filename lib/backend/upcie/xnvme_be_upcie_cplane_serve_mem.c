@@ -182,6 +182,34 @@ xnvme_be_upcie_cplane_serve_buf_free(uint64_t offset)
 	return err;
 }
 
+/* The description `reg` resolves through on the server: a table of `nphys` granules where `phys`
+ * is given, else `nbytes` from `iova` */
+static int
+_registration_own(struct xnvme_be_upcie_cplane_registration *reg, uint64_t nbytes, uint64_t iova,
+		  uint32_t page_size, uint32_t nphys, const uint64_t *phys)
+{
+	struct hostmem_shared_desc *desc;
+
+	desc = calloc(1, hostmem_shared_desc_nbytes(phys ? nphys : 0));
+	if (!desc) {
+		return -ENOMEM;
+	}
+
+	if (phys) {
+		desc->version = HOSTMEM_SHARED_DESC_VERSION;
+		desc->kind = HOSTMEM_SHARED_LUT;
+		desc->nbytes = nbytes;
+		desc->nphys = nphys;
+		desc->gran_shift = (uint32_t)XNVME_ILOG2(page_size);
+		memcpy(desc->phys, phys, sizeof(*phys) * nphys);
+	} else {
+		hostmem_shared_desc_fill_arithmetic(desc, nbytes, iova);
+	}
+	reg->desc = desc;
+
+	return 0;
+}
+
 static int
 _registration_lut(struct xnvme_be_upcie_cplane_registration *reg, uint64_t nbytes,
 		  uint32_t page_size, uint32_t nphys, const uint64_t *phys)
@@ -191,6 +219,11 @@ _registration_lut(struct xnvme_be_upcie_cplane_registration *reg, uint64_t nbyte
 	uint64_t offset = 0;
 	int err;
 
+	err = _registration_own(reg, nbytes, 0, page_size, nphys, phys);
+	if (err) {
+		return err;
+	}
+
 	err = xnvme_be_upcie_cplane_serve_buf_alloc(desc_nbytes, 0, &offset, NULL);
 	if (err) {
 		XNVME_DEBUG("FAILED: no room for a description of %u granules", nphys);
@@ -198,13 +231,7 @@ _registration_lut(struct xnvme_be_upcie_cplane_registration *reg, uint64_t nbyte
 	}
 
 	desc = (void *)((char *)g_upcie_rte.mem.dmem->base_va + offset);
-	memset(desc, 0, desc_nbytes);
-	desc->version = HOSTMEM_SHARED_DESC_VERSION;
-	desc->kind = HOSTMEM_SHARED_LUT;
-	desc->nbytes = nbytes;
-	desc->nphys = nphys;
-	desc->gran_shift = (uint32_t)XNVME_ILOG2(page_size);
-	memcpy(desc->phys, phys, sizeof(*phys) * nphys);
+	memcpy(desc, reg->desc, desc_nbytes);
 
 	reg->desc_offset = offset;
 
@@ -470,7 +497,7 @@ _registration_arithmetic(struct xnvme_be_upcie_cplane_registration *reg, int dma
 	reg->desc_offset = region->desc_offset;
 	reg->region = (int)(region - g_regions);
 
-	return 0;
+	return _registration_own(reg, region->nbytes, region->iova_base, 0, 0, NULL);
 }
 
 /*
@@ -504,6 +531,10 @@ _registration_map_file(struct xnvme_be_upcie_cplane_registration *reg, int dmabu
 
 		if (cand->refs && (cand->st_dev == st.st_dev) && (cand->st_ino == st.st_ino) &&
 		    (cand->nbytes == nbytes)) {
+			err = _registration_own(reg, cand->nbytes, cand->iova, 0, 0, NULL);
+			if (err) {
+				return err;
+			}
 			cand->refs++;
 			reg->desc_offset = cand->desc_offset;
 			reg->file_map = i;
@@ -528,6 +559,12 @@ _registration_map_file(struct xnvme_be_upcie_cplane_registration *reg, int dmabu
 	err = xnvme_be_upcie_cplane_serve_buf_alloc(sizeof(*desc), 0, &offset, NULL);
 	if (err) {
 		XNVME_DEBUG("FAILED: no room for a description; err(%d)", err);
+		iommufd_ioas_unmap(&g_upcie_rte.aspace.iommufd, iova, nbytes);
+		return err;
+	}
+	err = _registration_own(reg, nbytes, iova, 0, 0, NULL);
+	if (err) {
+		xnvme_be_upcie_cplane_serve_buf_free(offset);
 		iommufd_ioas_unmap(&g_upcie_rte.aspace.iommufd, iova, nbytes);
 		return err;
 	}
@@ -693,6 +730,7 @@ _xnvme_be_upcie_cplane_serve_unregister_mem(struct xnvme_be_upcie_cplane_registr
 	if (reg->attached) {
 		dmabuf_import_detach(&reg->dmabuf);
 	}
+	free(reg->desc);
 
 	memset(reg, 0, sizeof(*reg));
 	reg->map_fd = -1;
