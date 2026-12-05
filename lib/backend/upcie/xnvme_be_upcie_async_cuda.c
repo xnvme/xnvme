@@ -80,7 +80,7 @@ xnvme_be_upcie_cuda_queue_init(struct xnvme_queue *queue, int opts)
 				g_upcie_cuda_rte.cuda_heap.vaddr,
 			depth, &upcie_queue->qpair, NULL);
 	} else {
-		err = nvme_controller_create_io_qpair_dmamem_cq_iova(
+		err = nvme_controller_create_io_qpair_cq_iova(
 			state->ctrlr->ctrl, &upcie_queue->qpair, depth, &g_upcie_rte.mem.heap,
 			&upcie_queue->offsets.sq, &upcie_queue->offsets.cq,
 			&upcie_queue->offsets.prp, cq_iova);
@@ -105,10 +105,9 @@ delete_qpair:
 	if (g_upcie_rte.connection.alive) {
 		xnvme_be_upcie_cplane_free_qpair(state->ctrlr, &upcie_queue->qpair);
 	} else {
-		nvme_controller_delete_io_qpair_dmamem(
-			state->ctrlr->ctrl, &upcie_queue->qpair, &g_upcie_rte.mem.heap,
-			upcie_queue->offsets.sq, upcie_queue->offsets.cq,
-			upcie_queue->offsets.prp);
+		nvme_controller_delete_io_qpair(state->ctrlr->ctrl, &upcie_queue->qpair,
+						&g_upcie_rte.mem.heap, upcie_queue->offsets.sq,
+						upcie_queue->offsets.cq, upcie_queue->offsets.prp);
 	}
 free_cq:
 	cudamem_heap_block_free(&g_upcie_cuda_rte.cuda_heap, upcie_queue->cq_gpu);
@@ -137,7 +136,7 @@ xnvme_be_upcie_cuda_queue_term(struct xnvme_queue *queue)
 	if (g_upcie_rte.connection.alive) {
 		err = xnvme_be_upcie_cplane_free_qpair(state->ctrlr, &upcie_queue->qpair);
 	} else {
-		err = nvme_controller_delete_io_qpair_dmamem(
+		err = nvme_controller_delete_io_qpair(
 			state->ctrlr->ctrl, &upcie_queue->qpair, &g_upcie_rte.mem.heap,
 			upcie_queue->offsets.sq, upcie_queue->offsets.cq,
 			upcie_queue->offsets.prp);
