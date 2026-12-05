@@ -6,7 +6,7 @@
 #include <xnvme_be.h>
 #include <xnvme_be_upcie.h>
 
-struct xnvme_be_upcie_rte g_upcie_rte = {0};
+struct xnvme_be_upcie_rte g_upcie_rte = {.mem = {.lock = PTHREAD_MUTEX_INITIALIZER}};
 
 const struct xnvme_be_config g_xnvme_be_upcie = {
 	.async = &g_xnvme_be_upcie_async,
