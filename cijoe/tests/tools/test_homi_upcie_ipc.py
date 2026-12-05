@@ -25,13 +25,15 @@ ipc_path, cplane_path, case = sys.argv[1], sys.argv[2], sys.argv[3]
 
 HDR = struct.Struct("<HHIIIII Q")  # msg_id, op, nbytes, flags, error, dev_index, nfds
 OP_VERSION, OP_REGION_INFO, OP_DMA_MAP, OP_DMA_UNMAP = 1, 3, 5, 6
-OP_ATTACH, OP_HEAP_ALLOC, OP_HEAP_FREE, OP_STATUS = 7, 8, 9, 11
+OP_ATTACH, OP_HEAP_ALLOC, OP_HEAP_FREE, OP_STATUS, OP_DOMAIN = 7, 8, 9, 11, 12
+NVME_CTRLR, NVME_ADMIN_CMD, NVME_QPAIR_ALLOC, NVME_QPAIR_FREE = 1, 2, 3, 5
 DMA_MAP_RW_DMABUF_ANY_IOVA = 0x1 | 0x2 | 0x4 | 0x8
 DMA_MAP_NO_DESC = 0xFFFFFFFFFFFFFFFF
 MAP_KIND_DMABUF = 4
 TYPE_REPLY, FLAG_ERROR = 0x1, 0x20
 ASPACE_NONE, ASPACE_IOMMUFD, ASPACE_TYPE1 = 1, 2, 3
-ENODEV, EINVAL, ENOENT = 19, 22, 2
+ENODEV, EINVAL, ENOENT, EPERM = 19, 22, 2, 1
+HOSTMEM_SHARED_LUT, HOSTMEM_SHARED_ARITHMETIC = 1, 2
 
 msg_id = 0
 
@@ -64,7 +66,36 @@ def connect():
     assert not err, f"VERSION: error({err})"
     major, minor = struct.unpack_from("<HH", rep)
     assert (major, minor) == (0, 1), f"VERSION: {major}.{minor}"
+    domain = rep[24:88].split(b"\0")[0].decode()
+    assert domain == "nvme 1", f"VERSION: domain({domain!r})"
     return s
+
+
+def nvme(s, op, body=b"", dev=0):
+    err, rep, _ = ask(s, OP_DOMAIN, struct.pack("<II", op, 0) + body, dev)
+    return err, rep[8:]
+
+
+def qpair_alloc(s, depth, dev=0):
+    err, rep = nvme(s, NVME_QPAIR_ALLOC, bytes(32) + struct.pack("<H6x", depth), dev)
+    if err:
+        return err, None
+    sq, cq, prp, qid, qdepth, _ = struct.unpack_from("<QQQIHH", rep)
+    return 0, {"sq": sq, "cq": cq, "prp": prp, "qid": qid, "depth": qdepth}
+
+
+def qpair_free(s, qid, dev=0):
+    return nvme(s, NVME_QPAIR_FREE, struct.pack("<II", qid, 0), dev)[0]
+
+
+def heap_iova(heap, desc_offset, offset):
+    # The heap's description, struct hostmem_shared_desc, as the server left it
+    _, kind, _, base, nphys, shift = struct.unpack_from("<IIQQII", heap, desc_offset)
+    if kind == HOSTMEM_SHARED_ARITHMETIC:
+        return base + offset
+    assert kind == HOSTMEM_SHARED_LUT and offset >> shift < nphys, f"desc kind({kind})"
+    phys = struct.unpack_from("<Q", heap, desc_offset + 32 + 8 * (offset >> shift))[0]
+    return phys + (offset & ((1 << shift) - 1))
 
 
 def attach(s, dev=0):
@@ -96,9 +127,15 @@ def heap_free(s, offset):
 def status(s):
     err, rep, _ = ask(s, OP_STATUS)
     assert not err, f"STATUS: error({err})"
-    nbytes, _, hdr_n, dev_n, as_n, map_n, cl_n, ndevs, nas, nmaps, ncl = struct.unpack_from(
+    nbytes, dom_n, hdr_n, dev_n, as_n, map_n, cl_n, ndevs, nas, nmaps, ncl = struct.unpack_from(
         "<IIHHHHHHHHH", rep
     )
+    # The NVMe domain's blob: struct nvme_ipc_status, then an entry per controller
+    nctrlrs, ctrlr_n = struct.unpack_from("<II", rep, nbytes)
+    assert dom_n == 8 + nctrlrs * ctrlr_n, f"STATUS: domain blob of {dom_n} bytes"
+    nqpairs = [
+        struct.unpack_from("<HHI", rep, nbytes + 8 + i * ctrlr_n)[2] for i in range(nctrlrs)
+    ]
     at = hdr_n
     devs = []
     for _ in range(ndevs):
@@ -114,7 +151,13 @@ def status(s):
     for _ in range(nmaps):
         dmabufs += rep[at + 36] == MAP_KIND_DMABUF
         at += map_n
-    return {"devs": devs, "heap_used": heap_used, "nclients": ncl, "dmabufs": dmabufs}
+    return {
+        "devs": devs,
+        "heap_used": heap_used,
+        "nclients": ncl,
+        "dmabufs": dmabufs,
+        "nqpairs": nqpairs,
+    }
 
 
 def cplane_heap():
@@ -209,6 +252,111 @@ elif case == "dmabuf":
     assert status(s)["dmabufs"] == before, "STATUS still lists the dma-buf"
     print("dmabuf mapped")
 
+elif case == "ctrlr":
+    s = connect()
+    err, _ = nvme(s, NVME_CTRLR)
+    assert err == EPERM, f"CTRLR before ATTACH: error({err})"
+    err, _, _ = attach(s)
+    assert not err, f"ATTACH: error({err})"
+    err, rep = nvme(s, NVME_CTRLR)
+    assert not err, f"CTRLR: error({err})"
+    cap, cc, timeout_ms, admin_timeout_ms, nsqa, ncqa = struct.unpack_from("<QIIIHH", rep)
+    assert cap and (cc & 0x1), f"CTRLR: cap({cap:#x}) cc({cc:#x}), not enabled"
+    assert timeout_ms and admin_timeout_ms, f"CTRLR: timeouts {timeout_ms} {admin_timeout_ms}"
+    assert nsqa and ncqa, f"CTRLR: nsqa({nsqa}) ncqa({ncqa})"
+    err, _ = nvme(s, 99)
+    assert err == 38, f"an unknown NVMe op: error({err})"  # ENOSYS
+    print(f"ctrlr nsqa {nsqa} ncqa {ncqa}")
+
+elif case == "admin":
+    s = connect()
+    err, att, fds = attach(s)
+    assert not err, f"ATTACH: error({err})"
+    heap = mmap.mmap(fds[0], os.fstat(fds[0]).st_size)
+    err, offset = heap_alloc(s, 4096, 4096)
+    assert not err, f"HEAP_ALLOC: error({err})"
+    heap[offset : offset + 4096] = bytes(4096)
+    iova = heap_iova(heap, att["desc_offset"], offset)
+
+    # Identify Controller into the client's buffer: opc 0x06, CNS 1
+    cmd = struct.pack("<BBHIQQQQIIIIII", 0x06, 0, 0, 0, 0, 0, iova, 0, 1, 0, 0, 0, 0, 0)
+    err, rep = nvme(s, NVME_ADMIN_CMD, cmd + bytes(16))
+    assert not err, f"ADMIN_CMD Identify: error({err})"
+    status_field = struct.unpack_from("<H", rep, 64 + 14)[0]
+    assert not (status_field >> 1), f"Identify: status({status_field:#x})"
+    vid = struct.unpack_from("<H", heap, offset)[0]
+    sn = bytes(heap[offset + 4 : offset + 24]).decode(errors="replace").strip()
+    assert vid and sn, f"Identify left vid({vid:#x}) sn({sn!r})"
+
+    # Get Features Number of Queues, which takes no buffer, completes with the count
+    cmd = struct.pack("<BBHIQQQQIIIIII", 0x0A, 0, 0, 0, 0, 0, 0, 0, 0x7, 0, 0, 0, 0, 0)
+    err, rep = nvme(s, NVME_ADMIN_CMD, cmd + bytes(16))
+    assert not err, f"ADMIN_CMD Get Features: error({err})"
+
+    # The I/O queues are the server's to create and delete
+    for opc in (0x00, 0x01, 0x04, 0x05, 0x7C):
+        cmd = struct.pack("<B63x", opc)
+        err, _ = nvme(s, NVME_ADMIN_CMD, cmd + bytes(16))
+        assert err == EPERM, f"ADMIN_CMD opc({opc:#x}): error({err})"
+    assert not heap_free(s, offset), "HEAP_FREE"
+    print(f"admin vid {vid:#06x} sn {sn}")
+
+elif case == "qpair":
+    s = connect()
+    err, att, fds = attach(s)
+    assert not err, f"ATTACH: error({err})"
+    heap_nbytes = att["heap_nbytes"]
+    before = status(s)["nqpairs"][0]
+
+    taken = []
+    for _ in range(2):
+        err, qp = qpair_alloc(s, 64)
+        assert not err, f"QPAIR_ALLOC: error({err})"
+        assert qp["qid"] and qp["depth"] == 64, f"QPAIR_ALLOC: {qp}"
+        for key in ("sq", "cq", "prp"):
+            assert qp[key] < heap_nbytes, f"QPAIR_ALLOC: {key} past the heap: {qp}"
+        taken.append(qp)
+    assert taken[0]["qid"] != taken[1]["qid"], f"one qid twice: {taken}"
+    assert status(s)["nqpairs"][0] == before + 2, "STATUS does not count the queue pairs"
+
+    assert qpair_alloc(s, 1)[0] == EINVAL, "QPAIR_ALLOC of depth 1"
+    o = connect()
+    err, _, _ = attach(o)
+    assert not err, f"ATTACH of a second client: error({err})"
+    assert qpair_free(o, taken[0]["qid"]) == ENOENT, "QPAIR_FREE of another client's qid"
+
+    for qp in taken:
+        assert not qpair_free(s, qp["qid"]), f"QPAIR_FREE({qp['qid']})"
+    assert qpair_free(s, taken[0]["qid"]) == ENOENT, "a second QPAIR_FREE"
+    assert status(s)["nqpairs"][0] == before, "STATUS still counts the queue pairs"
+    print(f"qpairs {taken[0]['qid']} {taken[1]['qid']}")
+
+elif case == "release":
+    s = connect()
+    err, _, _ = attach(s)
+    assert not err, f"ATTACH: error({err})"
+    o = connect()
+    err, _, _ = attach(o)
+    assert not err, f"ATTACH of a second client: error({err})"
+    before = status(o)
+    err, qp = qpair_alloc(s, 32)
+    assert not err, f"QPAIR_ALLOC: error({err})"
+    assert status(o)["nqpairs"][0] == before["nqpairs"][0] + 1
+    s.close()
+    for _ in range(100):
+        now = status(o)
+        if now["nqpairs"] == before["nqpairs"] and now["heap_used"] == before["heap_used"]:
+            break
+        time.sleep(0.1)
+    else:
+        raise SystemExit(f"queue pair {qp['qid']} outlived its client: {now}")
+
+    # The qid is free again, so the controller deleted the queues
+    err, again = qpair_alloc(o, 32)
+    assert not err, f"QPAIR_ALLOC after the release: error({err})"
+    assert not qpair_free(o, again["qid"])
+    print(f"released qid {qp['qid']}")
+
 elif case == "disconnect":
     s = connect()
     err, _, _ = attach(s)
@@ -298,3 +446,57 @@ def test_upcie_ipc_a_closed_client_gives_back_its_heap(
     homi_id = _served(cijoe, be_opts)
 
     assert "released" in _run_client(cijoe, homi_id, "disconnect")
+
+
+@xnvme_parametrize(labels=["pcie"], opts=["be"])
+def test_upcie_ipc_nvme_ctrlr(cijoe, device, be_opts, cli_args):
+    """
+    VERSION names the NVMe domain; CTRLR refuses a client that has not attached
+    the controller, and otherwise answers with the base of an enabled
+    controller; an NVMe op the domain does not have is refused with ENOSYS
+    """
+
+    homi_id = _served(cijoe, be_opts)
+
+    assert "ctrlr" in _run_client(cijoe, homi_id, "ctrlr")
+
+
+@xnvme_parametrize(labels=["pcie"], opts=["be"])
+def test_upcie_ipc_nvme_admin_cmd(cijoe, device, be_opts, cli_args):
+    """
+    ADMIN_CMD runs Identify into a buffer the client allocated from the heap
+    and addressed through the heap's description, and Get Features without a
+    buffer; the commands that create or delete I/O queues, and Doorbell Buffer
+    Config, are refused with EPERM
+    """
+
+    homi_id = _served(cijoe, be_opts)
+
+    assert "admin vid" in _run_client(cijoe, homi_id, "admin")
+
+
+@xnvme_parametrize(labels=["pcie"], opts=["be"])
+def test_upcie_ipc_nvme_qpair_alloc_and_free(cijoe, device, be_opts, cli_args):
+    """
+    QPAIR_ALLOC creates queue pairs with distinct qids and queues in the heap,
+    counted in STATUS, and refuses a depth below 2; QPAIR_FREE refuses another
+    client's qid and a second free
+    """
+
+    homi_id = _served(cijoe, be_opts)
+
+    assert "qpairs" in _run_client(cijoe, homi_id, "qpair")
+
+
+@xnvme_parametrize(labels=["pcie"], opts=["be"])
+def test_upcie_ipc_nvme_a_closed_client_gives_back_its_qpairs(
+    cijoe, device, be_opts, cli_args
+):
+    """
+    The queue pairs of a client whose connection closes are deleted on the
+    controller, and their heap memory and qids are free for the next client
+    """
+
+    homi_id = _served(cijoe, be_opts)
+
+    assert "released qid" in _run_client(cijoe, homi_id, "release")
