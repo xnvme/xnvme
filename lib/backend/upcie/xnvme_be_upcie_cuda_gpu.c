@@ -45,9 +45,9 @@ _cuda_host_sq_alloc(size_t nbytes, struct _cuda_host_sq *rec, void **sq_dev, uin
 
 	rec->nbytes = (nbytes + page - 1) & ~(page - 1);
 
-	err = dmamem_heap_alloc_aligned(&g_upcie_rte.mem.heap, rec->nbytes, page, &rec->offset);
+	err = xnvme_be_upcie_heap_alloc(rec->nbytes, page, &rec->offset);
 	if (err) {
-		XNVME_DEBUG("FAILED: dmamem_heap_alloc_aligned(host sq); err(%d)", err);
+		XNVME_DEBUG("FAILED: xnvme_be_upcie_heap_alloc(host sq); err(%d)", err);
 		return err;
 	}
 	rec->va = dmamem_heap_at_va(&g_upcie_rte.mem.heap, rec->offset);
@@ -72,7 +72,7 @@ _cuda_host_sq_alloc(size_t nbytes, struct _cuda_host_sq *rec, void **sq_dev, uin
 	return 0;
 
 free_block:
-	dmamem_heap_free(&g_upcie_rte.mem.heap, rec->offset);
+	xnvme_be_upcie_heap_free(rec->offset);
 	rec->va = NULL;
 
 	return err;
@@ -113,7 +113,7 @@ _cuda_host_sq_free(struct _cuda_host_sq *rec)
 	}
 	cuMemHostUnregister(rec->va);
 	if (!rec->served) {
-		dmamem_heap_free(&g_upcie_rte.mem.heap, rec->offset);
+		xnvme_be_upcie_heap_free(rec->offset);
 	}
 	free(rec->rpool);
 	memset(rec, 0, sizeof(*rec));

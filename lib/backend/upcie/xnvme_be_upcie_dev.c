@@ -426,7 +426,9 @@ _rte_init(enum xnvme_be_upcie_mode mode, struct xnvme_opts *opts, const char *bd
 static void
 _ctrlr_close(struct xnvme_be_upcie_ctrlr *ctrlr)
 {
+	pthread_mutex_lock(&g_upcie_rte.mem.lock);
 	nvme_controller_close(ctrlr->ctrl, &g_upcie_rte.mem.heap);
+	pthread_mutex_unlock(&g_upcie_rte.mem.lock);
 	upcie_aspace_device_close(&g_upcie_rte.aspace, &ctrlr->ctrl->dev);
 }
 
@@ -529,7 +531,11 @@ xnvme_be_upcie_ctrlr_init(struct xnvme_dev *dev)
 
 	err = _rte_heap_init();
 	if (!err) {
+		/* Opened before the controller is served, so the admin commands of the open
+		 * hold up only this process's own allocations */
+		pthread_mutex_lock(&g_upcie_rte.mem.lock);
 		err = nvme_controller_open(ctrlr->ctrl, &g_upcie_rte.mem.heap);
+		pthread_mutex_unlock(&g_upcie_rte.mem.lock);
 		if (err) {
 			XNVME_DEBUG("FAILED: nvme_controller_open(%s); err(%d)", dev->ident.uri,
 				    err);
@@ -541,11 +547,10 @@ xnvme_be_upcie_ctrlr_init(struct xnvme_dev *dev)
 		goto failed;
 	}
 
-	err = nvme_controller_create_io_qpair(ctrlr->ctrl, &ctrlr->sync, 16, &g_upcie_rte.mem.heap,
-					      &ctrlr->sync_offsets.sq, &ctrlr->sync_offsets.cq,
-					      &ctrlr->sync_offsets.prp);
+	err = xnvme_be_upcie_qpair_create(ctrlr->ctrl, &ctrlr->sync, 16, &ctrlr->sync_offsets.sq,
+					  &ctrlr->sync_offsets.cq, &ctrlr->sync_offsets.prp, 0, 0);
 	if (err) {
-		XNVME_DEBUG("FAILED: nvme_controller_create_io_qpair(%d)", err);
+		XNVME_DEBUG("FAILED: xnvme_be_upcie_qpair_create(%d)", err);
 		errno = -err;
 		_ctrlr_close(ctrlr);
 		goto failed;
@@ -601,9 +606,8 @@ xnvme_be_upcie_ctrlr_term(void *handle)
 		return 0;
 	}
 
-	nvme_controller_delete_io_qpair(ctrlr->ctrl, &ctrlr->sync, &g_upcie_rte.mem.heap,
-					ctrlr->sync_offsets.sq, ctrlr->sync_offsets.cq,
-					ctrlr->sync_offsets.prp);
+	xnvme_be_upcie_qpair_delete(ctrlr->ctrl, &ctrlr->sync, ctrlr->sync_offsets.sq,
+				    ctrlr->sync_offsets.cq, ctrlr->sync_offsets.prp);
 	_ctrlr_close(ctrlr);
 	free(ctrlr->ctrl);
 	free(ctrlr);
@@ -638,6 +642,58 @@ xnvme_be_upcie_dev_open(struct xnvme_dev *dev)
 }
 
 int
+xnvme_be_upcie_qpair_create(struct nvme_controller *ctrl, struct nvme_qpair *qp, uint16_t depth,
+			    size_t *sq_offset, size_t *cq_offset, size_t *prp_offset,
+			    uint64_t sq_iova, uint64_t cq_iova)
+{
+	uint64_t sq_heap_iova = 0, cq_heap_iova = 0;
+	int err;
+
+	pthread_mutex_lock(&g_upcie_rte.mem.lock);
+	err = nvme_controller_io_qpair_alloc(ctrl, qp, depth, &g_upcie_rte.mem.heap, sq_offset,
+					     cq_offset, prp_offset, &sq_heap_iova, &cq_heap_iova);
+	pthread_mutex_unlock(&g_upcie_rte.mem.lock);
+	if (err) {
+		XNVME_DEBUG("FAILED: nvme_controller_io_qpair_alloc(); err(%d)", err);
+		return err;
+	}
+
+	err = nvme_controller_io_qpair_create_cmds(ctrl, qp, sq_iova ? sq_iova : sq_heap_iova,
+						   cq_iova ? cq_iova : cq_heap_iova);
+	if (err) {
+		XNVME_DEBUG("FAILED: nvme_controller_io_qpair_create_cmds(); err(%d)", err);
+		pthread_mutex_lock(&g_upcie_rte.mem.lock);
+		nvme_controller_io_qpair_free(ctrl, qp, &g_upcie_rte.mem.heap, *sq_offset,
+					      *cq_offset, *prp_offset);
+		pthread_mutex_unlock(&g_upcie_rte.mem.lock);
+		return err;
+	}
+
+	return 0;
+}
+
+int
+xnvme_be_upcie_qpair_delete(struct nvme_controller *ctrl, struct nvme_qpair *qp, size_t sq_offset,
+			    size_t cq_offset, size_t prp_offset)
+{
+	int err;
+
+	err = nvme_controller_io_qpair_delete_cmds(ctrl, qp);
+	if (err) {
+		XNVME_DEBUG("FAILED: delete(qid=%u); err(%d), keeping its memory and its id",
+			    qp->qid, err);
+		return err;
+	}
+
+	pthread_mutex_lock(&g_upcie_rte.mem.lock);
+	nvme_controller_io_qpair_free(ctrl, qp, &g_upcie_rte.mem.heap, sq_offset, cq_offset,
+				      prp_offset);
+	pthread_mutex_unlock(&g_upcie_rte.mem.lock);
+
+	return 0;
+}
+
+int
 xnvme_be_upcie_ctrlr_qpair_create_at(struct xnvme_dev *dev, uint64_t sq_addr, uint64_t cq_addr,
 				     uint16_t depth, uint32_t *qid)
 {
@@ -655,7 +711,9 @@ xnvme_be_upcie_ctrlr_qpair_create_at(struct xnvme_dev *dev, uint64_t sq_addr, ui
 	state = &xnvme_be_state(dev)->upcie_state;
 	ctrl = state->ctrlr->ctrl;
 
+	pthread_mutex_lock(&g_upcie_rte.mem.lock);
 	err = nvme_controller_qid_alloc(ctrl);
+	pthread_mutex_unlock(&g_upcie_rte.mem.lock);
 	if (err < 0) {
 		XNVME_DEBUG("FAILED: nvme_controller_qid_alloc(); err(%d)", err);
 		return -EBUSY;
@@ -672,7 +730,9 @@ xnvme_be_upcie_ctrlr_qpair_create_at(struct xnvme_dev *dev, uint64_t sq_addr, ui
 		/* A refused create completes with a status rather than failing */
 		XNVME_DEBUG("FAILED: Create I/O CQ; err(%d) status(0x%x)", err,
 			    cpl.status & 0xFFFE);
+		pthread_mutex_lock(&g_upcie_rte.mem.lock);
 		nvme_qid_free(ctrl->qids, allocated);
+		pthread_mutex_unlock(&g_upcie_rte.mem.lock);
 		return err ? err : -EIO;
 	}
 
@@ -733,7 +793,9 @@ xnvme_be_upcie_ctrlr_qpair_delete_id(struct xnvme_dev *dev, uint32_t qid)
 	}
 
 	/* The identifier goes back regardless; the client is gone either way */
+	pthread_mutex_lock(&g_upcie_rte.mem.lock);
 	nvme_qid_free(ctrl->qids, (uint16_t)qid);
+	pthread_mutex_unlock(&g_upcie_rte.mem.lock);
 
 	return first ? first : err;
 }
