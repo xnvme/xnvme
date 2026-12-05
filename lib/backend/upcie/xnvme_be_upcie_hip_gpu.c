@@ -107,9 +107,9 @@ _bar0_of(struct xnvme_be_upcie_ctrlr *ctrlr, size_t *nbytes)
 		*nbytes = ctrlr->bar0_nbytes;
 		return ctrlr->bar0;
 	}
-	*nbytes = ctrlr->ctrl->func.bars[0].size;
+	*nbytes = ctrlr->ctrl->dev.func.bars[0].size;
 
-	return ctrlr->ctrl->func.bars[0].region;
+	return ctrlr->ctrl->dev.func.bars[0].region;
 }
 
 /* Where the GPU's IOMMU domain translates, the bus address the GPU writes the doorbells at is

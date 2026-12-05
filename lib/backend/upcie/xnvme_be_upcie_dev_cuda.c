@@ -308,9 +308,10 @@ static int
 _cuda_ctrlr_init(struct xnvme_be_upcie_cuda_ctrlr *slot, struct xnvme_be_upcie_ctrlr *ctrlr,
 		 const char *bdf)
 {
-	void *bar0 = g_upcie_rte.connection.alive ? ctrlr->bar0 : ctrlr->ctrl->func.bars[0].region;
-	size_t bar0_nbytes =
-		g_upcie_rte.connection.alive ? ctrlr->bar0_nbytes : ctrlr->ctrl->func.bars[0].size;
+	void *bar0 =
+		g_upcie_rte.connection.alive ? ctrlr->bar0 : ctrlr->ctrl->dev.func.bars[0].region;
+	size_t bar0_nbytes = g_upcie_rte.connection.alive ? ctrlr->bar0_nbytes
+							  : ctrlr->ctrl->dev.func.bars[0].size;
 	CUcontext prev;
 	int err;
 
@@ -502,8 +503,8 @@ _cuda_rte_init(size_t heap_size, uint32_t gpu_id, struct xnvme_be_upcie_ctrlr *c
 	}
 
 	if (!g_upcie_rte.connection.alive &&
-	    _cuda_doorbells_init(slot, ctrlr->ctrl->func.bars[0].region,
-				 ctrlr->ctrl->func.bars[0].size, bdf)) {
+	    _cuda_doorbells_init(slot, ctrlr->ctrl->dev.func.bars[0].region,
+				 ctrlr->ctrl->dev.func.bars[0].size, bdf)) {
 		XNVME_DEBUG("FAILED: no doorbell mapping the GPU can reach");
 	}
 

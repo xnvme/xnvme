@@ -39,17 +39,17 @@ _xnvme_be_upcie_cplane_share_get(struct xnvme_dev *dev, struct xnvme_be_upcie_cp
 
 	/* Clients rebuild the controller from this name, so it must fit theirs,
 	 * and it passes through the control-plane replies on the way */
-	XNVME_STATIC_ASSERT(sizeof(ctrl->func.bdf) <=
+	XNVME_STATIC_ASSERT(sizeof(ctrl->dev.func.bdf) <=
 				    sizeof(((struct nvme_cplane_msg *)0)->u.init_connection.bdf),
 			    "the shared name must fit the INIT_CONNECTION reply");
-	XNVME_STATIC_ASSERT(sizeof(ctrl->func.bdf) <=
+	XNVME_STATIC_ASSERT(sizeof(ctrl->dev.func.bdf) <=
 				    sizeof(((struct nvme_cplane_msg *)0)->u.status.bdf),
 			    "the shared name must fit the STATUS reply");
-	XNVME_STATIC_ASSERT(sizeof(ctrl->func.bdf) <=
+	XNVME_STATIC_ASSERT(sizeof(ctrl->dev.func.bdf) <=
 				    sizeof(((struct xnvme_be_upcie_ctrlr *)0)->bdf),
 			    "the shared name must fit the client's controller");
 	uri_len = strlen(dev->ident.uri);
-	if (uri_len >= sizeof(ctrl->func.bdf)) {
+	if (uri_len >= sizeof(ctrl->dev.func.bdf)) {
 		XNVME_DEBUG("FAILED: uri(%s) does not fit a bdf", dev->ident.uri);
 		return -ENAMETOOLONG;
 	}
@@ -87,8 +87,26 @@ _xnvme_be_upcie_cplane_share_get(struct xnvme_dev *dev, struct xnvme_be_upcie_cp
 	/* The dmamem's own descriptor, or the hugepage's where the dmamem wraps one */
 	out->heap_fd =
 		(g_upcie_rte.mem.dmem.fd >= 0) ? g_upcie_rte.mem.dmem.fd : g_upcie_rte.mem.hp.fd;
-	out->bar0_fd = ctrl->func.bars[0].fd;
-	out->bar0_nbytes = ctrl->func.bars[0].size;
+	out->bar0_fd = ctrl->dev.func.bars[0].fd;
+	if (out->bar0_fd < 0) {
+		struct vfio_region_info region = {.argsz = sizeof(region)};
+
+		/* Mapped through vfio, whose device descriptor a client maps BAR0 from at offset 0
+		 */
+		region.index = VFIO_PCI_BAR0_REGION_INDEX;
+		if (vfio_device_get_region_info(ctrl->dev.device_fd, &region) < 0) {
+			err = -errno;
+			XNVME_DEBUG("FAILED: vfio_device_get_region_info(BAR0); err(%d)", err);
+			goto failed;
+		}
+		if (region.offset) {
+			XNVME_DEBUG("FAILED: BAR0 at offset(0x%llx) of the device", region.offset);
+			err = -ENOTSUP;
+			goto failed;
+		}
+		out->bar0_fd = ctrl->dev.device_fd;
+	}
+	out->bar0_nbytes = ctrl->dev.func.bars[0].size;
 	out->heap_nbytes = g_upcie_rte.mem.dmem.size;
 	out->base = ctrl->base;
 	out->desc_offset = desc_offset;

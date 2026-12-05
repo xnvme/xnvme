@@ -26,7 +26,7 @@ _ctrl(struct xnvme_dev *dev)
 static void *
 _bar0(struct xnvme_dev *dev)
 {
-	return _ctrl(dev)->func.bars[0].region;
+	return _ctrl(dev)->dev.func.bars[0].region;
 }
 
 static uint32_t
@@ -50,10 +50,8 @@ _export_doorbells(struct xnvme_dev *dev)
 	}
 	switch (g_upcie_rte.mode) {
 	case XNVME_BE_UPCIE_MODE_VFIO_CDEV:
-		device_fd = state->ctrlr->attach.vfio.dev.fd;
-		break;
 	case XNVME_BE_UPCIE_MODE_VFIO_TYPE1:
-		device_fd = state->ctrlr->attach.type1.device_fd;
+		device_fd = state->ctrlr->ctrl->dev.device_fd;
 		break;
 	default:
 		return -1;
