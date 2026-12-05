@@ -18,7 +18,7 @@ xnvme_be_upcie_cuda_queue_init(struct xnvme_queue *queue, int opts)
 {
 	struct xnvme_queue_upcie *upcie_queue = (void *)queue;
 	struct xnvme_be_upcie_state *state = &xnvme_be_state(queue->base.dev)->upcie_state;
-	struct dmamem *host = &g_upcie_rte.mem.dmem;
+	struct dmamem *host = g_upcie_rte.mem.dmem;
 	uint16_t depth = queue->base.capacity + 1;
 	size_t nbytes;
 	uint64_t cq_iova;

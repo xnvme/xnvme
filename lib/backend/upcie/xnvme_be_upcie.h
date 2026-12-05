@@ -60,19 +60,10 @@ enum xnvme_be_upcie_mode {
 };
 
 /**
- * The VFIO_TYPE1 group of one controller; the device itself is in nvme_controller.dev
- */
-struct xnvme_be_upcie_ctrlr_attach {
-	struct vfio_group type1_group; ///< VFIO_TYPE1: owned per controller
-	int type1_group_attached;      ///< Whether type1_group is set_container'd
-};
-
-/**
  * Shared controller state, one per physical controller, managed by cref.
  */
 struct xnvme_be_upcie_ctrlr {
 	struct nvme_controller *ctrl;
-	struct xnvme_be_upcie_ctrlr_attach attach;
 	struct nvme_qpair sync; ///< Shared submission/completion queue for synchronous IOs
 	struct xnvme_be_upcie_qpair_offsets sync_offsets; ///< Heap offsets of the sync qpair
 	struct nvme_request admin_prp; ///< PRP scratch for admin payloads, this controller's own
@@ -95,20 +86,6 @@ xnvme_be_upcie_ctrlr_qpair_create_at(struct xnvme_dev *dev, uint64_t sq_addr, ui
 int
 xnvme_be_upcie_ctrlr_qpair_delete_id(struct xnvme_dev *dev, uint32_t qid);
 
-/** VFIO_CDEV mode: one iommufd handle with one IOAS, shared by all controllers */
-struct xnvme_be_upcie_rte_cdev {
-	struct iommufd iommufd;
-	int iommufd_alive; ///< Whether the iommufd handle is open
-	int ioas_alive;    ///< Whether an IOAS is allocated on it
-};
-
-/** VFIO_TYPE1 mode: one legacy container, the first controller sets the iommu */
-struct xnvme_be_upcie_rte_type1 {
-	struct vfio_container container;
-	int container_alive; ///< Whether the container is open
-	int iommu_set;       ///< Whether VFIO_SET_IOMMU has been applied to it
-};
-
 /**
  * The DMA memory every controller allocates from, whatever the mode
  *
@@ -116,12 +93,9 @@ struct xnvme_be_upcie_rte_type1 {
  * what was set up and in the reverse order.
  */
 struct xnvme_be_upcie_rte_mem {
-	struct hostmem_config config;
-	struct hostmem_hugepage hp;
-	struct dmamem dmem;
+	struct dmamem *dmem; ///< The address space's memory, or connection.dmem in a client
 	struct dmamem_heap heap;
-	int hp_alive;   ///< Whether hp holds an allocation
-	int dmem_alive; ///< Whether dmem wraps hp
+	int dmem_alive; ///< Whether dmem is set
 	int heap_alive; ///< Whether heap is initialized
 };
 
@@ -138,19 +112,20 @@ struct xnvme_be_upcie_rte_connection {
 	uint64_t heap_nbytes;                  ///< How much of it
 	int sock;                              ///< To the server; 0 when not connected
 	struct nvme_cplane_iommu_handle iommu; ///< The server's, where the heap sits at its IOVA
+	struct dmamem dmem;                    ///< The server's heap, as this process maps it
 };
 
 /**
  * State used across multiple instances of controllers/namespaces
  *
  * One dmamem_heap regardless of mode, so every controller allocates queues,
- * PRP scratch and data buffers from the same offset space. It sits on a
- * hostmem_hugepage whose borrowed phys_lut resolves addresses at submit time.
+ * PRP scratch and data buffers from the same offset space. It sits on the
+ * memory of the address space every controller of the process is open in.
  */
 struct xnvme_be_upcie_rte {
 	enum xnvme_be_upcie_mode mode;
-	struct xnvme_be_upcie_rte_cdev cdev;
-	struct xnvme_be_upcie_rte_type1 type1;
+	struct upcie_aspace aspace; ///< The controllers and the heap's memory; unused in a client
+	int aspace_alive;           ///< Whether aspace is open
 	struct xnvme_be_upcie_rte_mem mem;
 	struct xnvme_be_upcie_rte_connection connection; ///< Set when another process owns this
 	int is_initialized;
@@ -172,9 +147,6 @@ int
 xnvme_be_upcie_mode_from_driver(const char *bdf, const char *driver_name,
 				enum xnvme_be_upcie_mode *mode, char *cdev_path,
 				size_t cdev_path_len);
-
-int
-xnvme_be_upcie_type1_attach(struct xnvme_be_upcie_ctrlr *ctrlr, const char *bdf);
 
 // Runtime and device lifecycle (xnvme_be_upcie_dev.c)
 /**

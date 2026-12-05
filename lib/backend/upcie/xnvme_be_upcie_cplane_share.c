@@ -35,7 +35,7 @@ _xnvme_be_upcie_cplane_share_get(struct xnvme_dev *dev, struct xnvme_be_upcie_cp
 
 	state = &xnvme_be_state(dev)->upcie_state;
 	ctrl = state->ctrlr->ctrl;
-	heap_base = g_upcie_rte.mem.dmem.base_va;
+	heap_base = g_upcie_rte.mem.dmem->base_va;
 
 	/* Clients rebuild the controller from this name, so it must fit theirs,
 	 * and it passes through the control-plane replies on the way */
@@ -61,7 +61,7 @@ _xnvme_be_upcie_cplane_share_get(struct xnvme_dev *dev, struct xnvme_be_upcie_cp
 
 	/* A base per granule for physical addresses; the header alone behind an IOMMU */
 	desc_nbytes = (g_upcie_rte.mode == XNVME_BE_UPCIE_MODE_UIO_LUT)
-			      ? hostmem_shared_desc_nbytes(g_upcie_rte.mem.hp.nphys)
+			      ? hostmem_shared_desc_nbytes(g_upcie_rte.aspace.mem.hp.nphys)
 			      : sizeof(struct hostmem_shared_desc);
 
 	err = dmamem_heap_alloc(&g_upcie_rte.mem.heap, desc_nbytes, &desc_offset);
@@ -73,10 +73,10 @@ _xnvme_be_upcie_cplane_share_get(struct xnvme_dev *dev, struct xnvme_be_upcie_cp
 	desc = (struct hostmem_shared_desc *)(heap_base + desc_offset);
 
 	if (g_upcie_rte.mode == XNVME_BE_UPCIE_MODE_UIO_LUT) {
-		err = hostmem_shared_desc_fill(desc, &g_upcie_rte.mem.hp);
+		err = hostmem_shared_desc_fill(desc, &g_upcie_rte.aspace.mem.hp);
 	} else {
-		err = hostmem_shared_desc_fill_arithmetic(desc, g_upcie_rte.mem.dmem.size,
-							  g_upcie_rte.mem.dmem.base_iova);
+		err = hostmem_shared_desc_fill_arithmetic(desc, g_upcie_rte.mem.dmem->size,
+							  g_upcie_rte.mem.dmem->base_iova);
 	}
 	if (err) {
 		XNVME_DEBUG("FAILED: describing the heap; err(%d)", err);
@@ -85,8 +85,8 @@ _xnvme_be_upcie_cplane_share_get(struct xnvme_dev *dev, struct xnvme_be_upcie_cp
 
 	memset(out, 0, sizeof(*out));
 	/* The dmamem's own descriptor, or the hugepage's where the dmamem wraps one */
-	out->heap_fd =
-		(g_upcie_rte.mem.dmem.fd >= 0) ? g_upcie_rte.mem.dmem.fd : g_upcie_rte.mem.hp.fd;
+	out->heap_fd = (g_upcie_rte.mem.dmem->fd >= 0) ? g_upcie_rte.mem.dmem->fd
+						       : g_upcie_rte.aspace.mem.hp.fd;
 	out->bar0_fd = ctrl->dev.func.bars[0].fd;
 	if (out->bar0_fd < 0) {
 		struct vfio_region_info region = {.argsz = sizeof(region)};
@@ -107,7 +107,7 @@ _xnvme_be_upcie_cplane_share_get(struct xnvme_dev *dev, struct xnvme_be_upcie_cp
 		out->bar0_fd = ctrl->dev.device_fd;
 	}
 	out->bar0_nbytes = ctrl->dev.func.bars[0].size;
-	out->heap_nbytes = g_upcie_rte.mem.dmem.size;
+	out->heap_nbytes = g_upcie_rte.mem.dmem->size;
 	out->base = ctrl->base;
 	out->desc_offset = desc_offset;
 	memcpy(out->uri, dev->ident.uri, uri_len + 1);
