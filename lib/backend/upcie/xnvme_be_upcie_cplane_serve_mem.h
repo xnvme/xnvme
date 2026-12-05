@@ -16,10 +16,16 @@
 /**
  * Allocate `nbytes` from the heap on a client's behalf, reporting its heap offset
  *
+ * Below 2 MiB it comes from a granule of client payloads, apart from queue memory.
+ *
+ * @param align A power of two the offset is a multiple of; 0 for 64 bytes
+ * @param alloc_nbytes Set to what the allocation took, where not NULL
+ *
  * @return 0 on success, negative errno on error
  */
 int
-xnvme_be_upcie_cplane_serve_buf_alloc(size_t nbytes, uint64_t *offset);
+xnvme_be_upcie_cplane_serve_buf_alloc(size_t nbytes, size_t align, uint64_t *offset,
+				      uint64_t *alloc_nbytes);
 
 /**
  * Free a heap allocation made by xnvme_be_upcie_cplane_serve_buf_alloc()
