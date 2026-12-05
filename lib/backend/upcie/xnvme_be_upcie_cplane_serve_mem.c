@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 #include <errno.h>
+#include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -17,7 +18,6 @@
 
 #include <xnvme_be_upcie.h>
 #include <xnvme_be_upcie_cplane_serve_mem.h>
-#include <xnvme_lock.h>
 
 /* Client payloads are carved from granules of their own, apart from queue memory; the granules
  * are guarded by g_upcie_rte.mem.lock, as the heap is */
@@ -210,6 +210,13 @@ _registration_lut(struct xnvme_be_upcie_cplane_registration *reg, uint64_t nbyte
 
 	return 0;
 }
+
+/*
+ * Guards the registrations: g_iova_range, g_imp_refs, g_regions and g_file_maps. Taken without
+ * xnvme_lock(), so a registration does not wait for an admin command; heap memory for a
+ * description is taken under it, with g_upcie_rte.mem.lock.
+ */
+static pthread_mutex_t g_register_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static struct xnvme_be_upcie_iova_range g_iova_range;
 static int g_imp_refs;
@@ -540,6 +547,9 @@ _registration_map_file(struct xnvme_be_upcie_cplane_registration *reg, int dmabu
 	return 0;
 }
 
+static void
+_xnvme_be_upcie_cplane_serve_unregister_mem(struct xnvme_be_upcie_cplane_registration *reg);
+
 static int
 _xnvme_be_upcie_cplane_serve_register_mem(int dmabuf_fd, uint64_t nbytes, uint32_t page_size,
 					  const char *bdf,
@@ -630,7 +640,7 @@ _xnvme_be_upcie_cplane_serve_register_mem(int dmabuf_fd, uint64_t nbytes, uint32
 
 failed:
 	free(phys);
-	xnvme_be_upcie_cplane_serve_unregister_mem(out);
+	_xnvme_be_upcie_cplane_serve_unregister_mem(out);
 
 	return err;
 }
@@ -642,9 +652,9 @@ xnvme_be_upcie_cplane_serve_register_mem(int dmabuf_fd, uint64_t nbytes, uint32_
 {
 	int err;
 
-	xnvme_lock();
+	pthread_mutex_lock(&g_register_lock);
 	err = _xnvme_be_upcie_cplane_serve_register_mem(dmabuf_fd, nbytes, page_size, bdf, out);
-	xnvme_unlock();
+	pthread_mutex_unlock(&g_register_lock);
 
 	return err;
 }
@@ -693,8 +703,8 @@ _xnvme_be_upcie_cplane_serve_unregister_mem(struct xnvme_be_upcie_cplane_registr
 void
 xnvme_be_upcie_cplane_serve_unregister_mem(struct xnvme_be_upcie_cplane_registration *reg)
 {
-	xnvme_lock();
+	pthread_mutex_lock(&g_register_lock);
 	_xnvme_be_upcie_cplane_serve_unregister_mem(reg);
-	xnvme_unlock();
+	pthread_mutex_unlock(&g_register_lock);
 }
 #endif
