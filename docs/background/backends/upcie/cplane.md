@@ -46,6 +46,13 @@ client process. Every request names the controller it is about, so a client
 using several needs no more than the one connection, and nothing about what a
 server holds has to be encoded in a file name.
 
+The server also listens at `/tmp/xnvme-homi-<homi_id>-upcie.sock` for clients
+of uPCIe's device server protocol. That socket serves the same controllers, in
+the same order, from the same heap. It answers version negotiation,
+attachment, region information, heap allocations, DMA mappings and status. It
+does not yet create queues, so an xNVMe client still connects to the first
+socket.
+
 Every message carries the version its sender speaks, and a peer speaking
 another one is refused and then let go. Refusing is not enough on its own:
 versions differ because the message does, so a refused peer is waiting for a
