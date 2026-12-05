@@ -426,7 +426,7 @@ _rte_init(enum xnvme_be_upcie_mode mode, struct xnvme_opts *opts, const char *bd
 static void
 _ctrlr_close(struct xnvme_be_upcie_ctrlr *ctrlr)
 {
-	nvme_controller_close_dmamem(ctrlr->ctrl, &g_upcie_rte.mem.heap);
+	nvme_controller_close(ctrlr->ctrl, &g_upcie_rte.mem.heap);
 	upcie_aspace_device_close(&g_upcie_rte.aspace, &ctrlr->ctrl->dev);
 }
 
@@ -529,10 +529,10 @@ xnvme_be_upcie_ctrlr_init(struct xnvme_dev *dev)
 
 	err = _rte_heap_init();
 	if (!err) {
-		err = nvme_controller_open_dmamem(ctrlr->ctrl, &g_upcie_rte.mem.heap);
+		err = nvme_controller_open(ctrlr->ctrl, &g_upcie_rte.mem.heap);
 		if (err) {
-			XNVME_DEBUG("FAILED: nvme_controller_open_dmamem(%s); err(%d)",
-				    dev->ident.uri, err);
+			XNVME_DEBUG("FAILED: nvme_controller_open(%s); err(%d)", dev->ident.uri,
+				    err);
 		}
 	}
 	if (err) {
@@ -541,11 +541,11 @@ xnvme_be_upcie_ctrlr_init(struct xnvme_dev *dev)
 		goto failed;
 	}
 
-	err = nvme_controller_create_io_qpair_dmamem(
-		ctrlr->ctrl, &ctrlr->sync, 16, &g_upcie_rte.mem.heap, &ctrlr->sync_offsets.sq,
-		&ctrlr->sync_offsets.cq, &ctrlr->sync_offsets.prp);
+	err = nvme_controller_create_io_qpair(ctrlr->ctrl, &ctrlr->sync, 16, &g_upcie_rte.mem.heap,
+					      &ctrlr->sync_offsets.sq, &ctrlr->sync_offsets.cq,
+					      &ctrlr->sync_offsets.prp);
 	if (err) {
-		XNVME_DEBUG("FAILED: nvme_controller_create_io_qpair_dmamem(%d)", err);
+		XNVME_DEBUG("FAILED: nvme_controller_create_io_qpair(%d)", err);
 		errno = -err;
 		_ctrlr_close(ctrlr);
 		goto failed;
@@ -601,9 +601,9 @@ xnvme_be_upcie_ctrlr_term(void *handle)
 		return 0;
 	}
 
-	nvme_controller_delete_io_qpair_dmamem(ctrlr->ctrl, &ctrlr->sync, &g_upcie_rte.mem.heap,
-					       ctrlr->sync_offsets.sq, ctrlr->sync_offsets.cq,
-					       ctrlr->sync_offsets.prp);
+	nvme_controller_delete_io_qpair(ctrlr->ctrl, &ctrlr->sync, &g_upcie_rte.mem.heap,
+					ctrlr->sync_offsets.sq, ctrlr->sync_offsets.cq,
+					ctrlr->sync_offsets.prp);
 	_ctrlr_close(ctrlr);
 	free(ctrlr->ctrl);
 	free(ctrlr);

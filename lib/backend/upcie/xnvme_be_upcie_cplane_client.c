@@ -31,7 +31,7 @@
 /* Keeps a queue's request pool off the cache lines of its neighbours */
 #define XNVME_BE_UPCIE_CACHE_LINE 64
 
-/* The stride nvme_request_pool_init_prps_dmamem() carves the server's PRP scratch with */
+/* The stride nvme_request_pool_init_prps() carves the server's PRP scratch with */
 #define XNVME_BE_UPCIE_PRP_NBYTES 4096
 
 /* Idle pokes between looks at the server's socket; keeps recv() off the fast path */
@@ -236,7 +236,7 @@ xnvme_be_upcie_cplane_sync_cmd_admin(struct xnvme_cmd_ctx *ctx, void *dbuf, size
 			return err;
 		}
 
-		err = nvme_request_prep_command_prps_contig_dmamem(
+		err = nvme_request_prep_command_prps_contig(
 			prp, xnvme_be_upcie_dmem_of(state->dmem, dbuf), dbuf, dbuf_nbytes, cmd);
 		if (err) {
 			XNVME_DEBUG("FAILED: prps_contig_dmamem(); err(%d)", err);

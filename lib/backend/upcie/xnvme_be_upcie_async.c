@@ -30,7 +30,7 @@ xnvme_be_upcie_queue_init(struct xnvme_queue *queue, int opts)
 		err = xnvme_be_upcie_cplane_alloc_qpair(state->ctrlr, &upcie_queue->qpair,
 							queue->base.capacity + 1);
 	} else {
-		err = nvme_controller_create_io_qpair_dmamem(
+		err = nvme_controller_create_io_qpair(
 			state->ctrlr->ctrl, &upcie_queue->qpair, queue->base.capacity + 1,
 			&g_upcie_rte.mem.heap, &upcie_queue->offsets.sq, &upcie_queue->offsets.cq,
 			&upcie_queue->offsets.prp);
@@ -53,10 +53,9 @@ xnvme_be_upcie_queue_term(struct xnvme_queue *queue)
 	if (g_upcie_rte.connection.alive) {
 		xnvme_be_upcie_cplane_free_qpair(state->ctrlr, &upcie_queue->qpair);
 	} else {
-		nvme_controller_delete_io_qpair_dmamem(
-			state->ctrlr->ctrl, &upcie_queue->qpair, &g_upcie_rte.mem.heap,
-			upcie_queue->offsets.sq, upcie_queue->offsets.cq,
-			upcie_queue->offsets.prp);
+		nvme_controller_delete_io_qpair(state->ctrlr->ctrl, &upcie_queue->qpair,
+						&g_upcie_rte.mem.heap, upcie_queue->offsets.sq,
+						upcie_queue->offsets.cq, upcie_queue->offsets.prp);
 	}
 
 	return 0;
@@ -226,7 +225,7 @@ xnvme_be_upcie_async_cmd_io(struct xnvme_cmd_ctx *ctx, void *dbuf, size_t dbuf_n
 	cmd->cid = req->cid;
 
 	if (dbuf) {
-		err = nvme_request_prep_command_prps_contig_dmamem(
+		err = nvme_request_prep_command_prps_contig(
 			req, xnvme_be_upcie_dmem_of(state->dmem, dbuf), dbuf, dbuf_nbytes, cmd);
 		if (err) {
 			XNVME_DEBUG("FAILED: prps_contig_dmamem(); err(%d)", err);
@@ -303,7 +302,7 @@ xnvme_be_upcie_async_cmd_iov(struct xnvme_cmd_ctx *ctx, struct iovec *dvec, size
 			nvme_request_free(upcie_queue->qpair.rpool, req->cid);
 			return -EINVAL;
 		}
-		err = nvme_request_prep_command_prps_iov_dmamem(req, ddmem, dvec, dvec_cnt, cmd);
+		err = nvme_request_prep_command_prps_iov(req, ddmem, dvec, dvec_cnt, cmd);
 		if (err) {
 			XNVME_DEBUG("FAILED: prps_iov_dmamem(); err(%d)", err);
 			nvme_request_free(upcie_queue->qpair.rpool, req->cid);
