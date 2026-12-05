@@ -47,7 +47,7 @@ xnvme_be_upcie_ipc_serve_path(uint32_t homi_id, char *path, size_t nbytes)
 
 /*
  * The heap is HOMI's, which nvme_cplane and the controllers' threads allocate from under
- * xnvme_lock(); taken here under the base's lock as well, so the base's lock comes first
+ * g_upcie_rte.mem.lock; taken here inside the base's lock, so the base's lock comes first
  */
 static int
 _heap_alloc(void *XNVME_UNUSED(arg), struct upcie_server_conn *XNVME_UNUSED(conn), uint64_t nbytes,

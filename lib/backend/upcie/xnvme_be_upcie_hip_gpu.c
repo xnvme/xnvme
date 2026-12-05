@@ -175,10 +175,9 @@ _hip_host_sq_alloc(struct _hip_gpu_queue *rec, size_t nbytes, void **sq_dev, uin
 	int err;
 
 	rec->hsq_nbytes = (nbytes + page - 1) & ~(page - 1);
-	err = dmamem_heap_alloc_aligned(&g_upcie_rte.mem.heap, rec->hsq_nbytes, page,
-					&rec->hsq_offset);
+	err = xnvme_be_upcie_heap_alloc(rec->hsq_nbytes, page, &rec->hsq_offset);
 	if (err) {
-		XNVME_DEBUG("FAILED: dmamem_heap_alloc_aligned(host sq); err(%d)", err);
+		XNVME_DEBUG("FAILED: xnvme_be_upcie_heap_alloc(host sq); err(%d)", err);
 		rec->hsq_nbytes = 0;
 		return err;
 	}
@@ -187,7 +186,7 @@ _hip_host_sq_alloc(struct _hip_gpu_queue *rec, size_t nbytes, void **sq_dev, uin
 
 	err = _hip_host_sq_register(rec, sq_dev);
 	if (err) {
-		dmamem_heap_free(&g_upcie_rte.mem.heap, rec->hsq_offset);
+		xnvme_be_upcie_heap_free(rec->hsq_offset);
 		rec->hsq = NULL;
 		rec->hsq_nbytes = 0;
 		return err;
@@ -205,7 +204,7 @@ _hip_host_sq_free(struct _hip_gpu_queue *rec)
 			hipHostUnregister(rec->hsq);
 		}
 		if (!rec->hsq_served && g_upcie_rte.mem.heap_alive) {
-			dmamem_heap_free(&g_upcie_rte.mem.heap, rec->hsq_offset);
+			xnvme_be_upcie_heap_free(rec->hsq_offset);
 		}
 	}
 	free(rec->hsq_rpool);
