@@ -92,7 +92,7 @@ xnvme_be_upcie_sync_cmd_pseudo(struct xnvme_cmd_ctx *ctx, void *dbuf, size_t dbu
 {
 	struct xnvme_be_upcie_state *state = &xnvme_be_state(ctx->dev)->upcie_state;
 	struct nvme_controller *ctrl = state->ctrlr->ctrl;
-	void *bar0 = ctrl->func.bars[0].region;
+	void *bar0 = ctrl->dev.func.bars[0].region;
 
 	switch (xnvme_cmd_sqe_get_opc(&ctx->cmd)) {
 	case XNVME_SPEC_PSEUDO_OPC_SHOW_REGS:

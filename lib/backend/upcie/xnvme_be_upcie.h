@@ -60,18 +60,11 @@ enum xnvme_be_upcie_mode {
 };
 
 /**
- * How one controller is attached, one member per mode
- *
- * Which member carries state follows xnvme_be_upcie_rte.mode; the rest stay
- * zeroed. Grouped so the controller struct says "attachment" once rather
- * than interleaving three modes' bookkeeping with everything else.
+ * The VFIO_TYPE1 group of one controller; the device itself is in nvme_controller.dev
  */
 struct xnvme_be_upcie_ctrlr_attach {
-	struct nvme_dmamem_vfio_ctx vfio;   ///< VFIO_CDEV: vfio-cdev + iommufd state
-	struct nvme_dmamem_uio_ctx uio;     ///< UIO_LUT: pci_bar_map state
-	struct nvme_dmamem_type1_ctx type1; ///< VFIO_TYPE1: device fd state
-	struct vfio_group type1_group;      ///< VFIO_TYPE1: owned per controller
-	int type1_group_attached;           ///< Whether type1_group is set_container'd
+	struct vfio_group type1_group; ///< VFIO_TYPE1: owned per controller
+	int type1_group_attached;      ///< Whether type1_group is set_container'd
 };
 
 /**
