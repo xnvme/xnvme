@@ -83,7 +83,7 @@ xnvme_be_upcie_sync_cmd_io(struct xnvme_cmd_ctx *ctx, void *dbuf, size_t dbuf_nb
 	cmd->cid = req->cid;
 
 	if (dbuf) {
-		err = nvme_request_prep_command_prps_contig_dmamem(
+		err = nvme_request_prep_command_prps_contig(
 			req, xnvme_be_upcie_dmem_of(state->dmem, dbuf), dbuf, dbuf_nbytes, cmd);
 		if (err) {
 			XNVME_DEBUG("FAILED: prps_contig_dmamem(); err(%d)", err);
@@ -165,7 +165,7 @@ xnvme_be_upcie_sync_cmd_iov(struct xnvme_cmd_ctx *ctx, struct iovec *dvec, size_
 			nvme_request_free(qp->rpool, req->cid);
 			return -EINVAL;
 		}
-		err = nvme_request_prep_command_prps_iov_dmamem(req, ddmem, dvec, dvec_cnt, cmd);
+		err = nvme_request_prep_command_prps_iov(req, ddmem, dvec, dvec_cnt, cmd);
 		if (err) {
 			XNVME_DEBUG("FAILED: prps_iov_dmamem(); err(%d)", err);
 			nvme_request_free(qp->rpool, req->cid);
