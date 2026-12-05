@@ -180,7 +180,7 @@ _registration_lut(struct xnvme_be_upcie_cplane_registration *reg, uint64_t nbyte
 		return err;
 	}
 
-	desc = (void *)((char *)g_upcie_rte.mem.dmem.base_va + offset);
+	desc = (void *)((char *)g_upcie_rte.mem.dmem->base_va + offset);
 	memset(desc, 0, desc_nbytes);
 	desc->version = HOSTMEM_SHARED_DESC_VERSION;
 	desc->kind = HOSTMEM_SHARED_LUT;
@@ -407,7 +407,7 @@ _registration_arithmetic(struct xnvme_be_upcie_cplane_registration *reg, int dma
 			return err;
 		}
 
-		desc = (void *)((char *)g_upcie_rte.mem.dmem.base_va + offset);
+		desc = (void *)((char *)g_upcie_rte.mem.dmem->base_va + offset);
 		hostmem_shared_desc_fill_arithmetic(desc, nbytes, iova_base);
 
 		region->phys0 = phys[0];
@@ -495,7 +495,7 @@ _registration_map_file(struct xnvme_be_upcie_cplane_registration *reg, int dmabu
 		return -ENOSPC;
 	}
 
-	err = iommufd_ioas_map_file(&g_upcie_rte.cdev.iommufd, dmabuf_fd, 0, nbytes,
+	err = iommufd_ioas_map_file(&g_upcie_rte.aspace.iommufd, dmabuf_fd, 0, nbytes,
 				    IOMMU_IOAS_MAP_READABLE | IOMMU_IOAS_MAP_WRITEABLE, &iova);
 	if (err) {
 		return err;
@@ -504,10 +504,10 @@ _registration_map_file(struct xnvme_be_upcie_cplane_registration *reg, int dmabu
 	err = xnvme_be_upcie_cplane_serve_buf_alloc(sizeof(*desc), &offset);
 	if (err) {
 		XNVME_DEBUG("FAILED: no room for a description; err(%d)", err);
-		iommufd_ioas_unmap(&g_upcie_rte.cdev.iommufd, iova, nbytes);
+		iommufd_ioas_unmap(&g_upcie_rte.aspace.iommufd, iova, nbytes);
 		return err;
 	}
-	desc = (void *)((char *)g_upcie_rte.mem.dmem.base_va + offset);
+	desc = (void *)((char *)g_upcie_rte.mem.dmem->base_va + offset);
 	hostmem_shared_desc_fill_arithmetic(desc, nbytes, iova);
 
 	map->st_dev = st.st_dev;
@@ -558,7 +558,7 @@ _xnvme_be_upcie_cplane_serve_register_mem(int dmabuf_fd, uint64_t nbytes, uint32
 	out->region = -1;
 	out->file_map = -1;
 
-	if ((XNVME_BE_UPCIE_MODE_VFIO_CDEV == g_upcie_rte.mode) && g_upcie_rte.cdev.ioas_alive) {
+	if (g_upcie_rte.aspace.kind == UPCIE_IPC_ASPACE_KIND_IOMMUFD) {
 		err = _registration_map_file(out, dmabuf_fd, nbytes);
 		if (!err) {
 			return 0;
@@ -643,7 +643,7 @@ _xnvme_be_upcie_cplane_serve_unregister_mem(struct xnvme_be_upcie_cplane_registr
 		struct _cplane_file_map *map = &g_file_maps[reg->file_map];
 
 		if (map->refs && !--map->refs) {
-			int err = iommufd_ioas_unmap(&g_upcie_rte.cdev.iommufd, map->iova,
+			int err = iommufd_ioas_unmap(&g_upcie_rte.aspace.iommufd, map->iova,
 						     map->nbytes);
 
 			if (err) {

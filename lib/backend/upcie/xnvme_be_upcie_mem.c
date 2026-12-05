@@ -74,14 +74,14 @@ xnvme_be_upcie_buf_free(const struct xnvme_dev *dev, void *buf)
 		return;
 	}
 
-	offset = (size_t)((char *)buf - (char *)g_upcie_rte.mem.dmem.cpu_va);
+	offset = (size_t)((char *)buf - (char *)g_upcie_rte.mem.dmem->cpu_va);
 	dmamem_heap_free(&g_upcie_rte.mem.heap, offset);
 }
 
 static int
 xnvme_be_upcie_buf_vtophys(const struct xnvme_dev *XNVME_UNUSED(dev), void *buf, uint64_t *phys)
 {
-	*phys = dmamem_va_to_iova(xnvme_be_upcie_dmem_of(&g_upcie_rte.mem.dmem, buf), buf);
+	*phys = dmamem_va_to_iova(xnvme_be_upcie_dmem_of(g_upcie_rte.mem.dmem, buf), buf);
 
 	return 0;
 }
@@ -493,7 +493,7 @@ xnvme_be_upcie_buf_reg_unref(struct dmamem *dmem, uint64_t heap, size_t heap_nby
 static int
 _heap_at_va(void)
 {
-	const struct dmamem *dmem = &g_upcie_rte.mem.dmem;
+	const struct dmamem *dmem = g_upcie_rte.mem.dmem;
 
 	return g_upcie_rte.mem.dmem_alive && (dmem->translator == DMAMEM_XLATE_ARITHMETIC) &&
 	       (dmem->base_iova == (uint64_t)dmem->base_va);
@@ -512,16 +512,16 @@ xnvme_be_upcie_mem_map_iommu(struct nvme_cplane_iommu_handle *iommu)
 
 	switch (g_upcie_rte.mode) {
 	case XNVME_BE_UPCIE_MODE_VFIO_CDEV:
-		iommu->fd = g_upcie_rte.cdev.iommufd.fd;
-		iommu->ioas_id = g_upcie_rte.cdev.iommufd.ioas_id;
+		iommu->fd = g_upcie_rte.aspace.iommufd.fd;
+		iommu->ioas_id = g_upcie_rte.aspace.iommufd.ioas_id;
 		iommu->kind = NVME_CPLANE_IOMMU_IOMMUFD;
 		return 1;
 
 	case XNVME_BE_UPCIE_MODE_VFIO_TYPE1:
-		if (!g_upcie_rte.type1.iommu_set) {
+		if (!g_upcie_rte.aspace.iommu_set) {
 			return 0;
 		}
-		iommu->fd = g_upcie_rte.type1.container.fd;
+		iommu->fd = g_upcie_rte.aspace.container.fd;
 		iommu->ioas_id = 0;
 		iommu->kind = NVME_CPLANE_IOMMU_TYPE1;
 		return 1;
@@ -547,7 +547,7 @@ enum _map_via {
 static enum _map_via
 _map_via(struct nvme_cplane_iommu_handle *iommu)
 {
-	const struct dmamem *dmem = &g_upcie_rte.mem.dmem;
+	const struct dmamem *dmem = g_upcie_rte.mem.dmem;
 
 	if (xnvme_be_upcie_mem_map_iommu(iommu)) {
 		return _MAP_VIA_IOMMU;
@@ -570,7 +570,7 @@ _map(void *vaddr, size_t nbytes)
 		return nvme_cplane_iommu_map(&iommu, vaddr, nbytes, (uint64_t)vaddr);
 
 	case _MAP_VIA_REGISTRY:
-		return xnvme_be_upcie_dmamem_map(&g_upcie_rte.mem.dmem, vaddr, nbytes, NULL);
+		return xnvme_be_upcie_dmamem_map(g_upcie_rte.mem.dmem, vaddr, nbytes, NULL);
 
 	case _MAP_VIA_NONE:
 		break;
@@ -589,7 +589,7 @@ _unmap(void *vaddr, size_t nbytes)
 		return nvme_cplane_iommu_unmap(&iommu, (uint64_t)vaddr, nbytes);
 
 	case _MAP_VIA_REGISTRY:
-		return xnvme_be_upcie_dmamem_unmap(&g_upcie_rte.mem.dmem, vaddr);
+		return xnvme_be_upcie_dmamem_unmap(g_upcie_rte.mem.dmem, vaddr);
 
 	case _MAP_VIA_NONE:
 		break;
@@ -603,7 +603,7 @@ xnvme_be_upcie_buf_regs_term(void)
 {
 	struct xnvme_buf_reg *reg;
 
-	while ((reg = xnvme_buf_reg_any(&g_upcie_rte.mem.dmem))) {
+	while ((reg = xnvme_buf_reg_any(g_upcie_rte.mem.dmem))) {
 		/* A server's address space outlives this process, so what is left must go */
 		if (g_upcie_rte.connection.alive) {
 			_unmap(reg->vaddr, reg->nbytes);
@@ -661,7 +661,7 @@ xnvme_be_upcie_buf_get_alignment(const struct xnvme_dev *XNVME_UNUSED(dev), size
 
 	case _MAP_VIA_REGISTRY:
 		/* Whole hugepages, see dmamem_hostmem_pagemap_populate() */
-		*align = g_upcie_rte.mem.dmem.registry.gran_mask + 1;
+		*align = g_upcie_rte.mem.dmem->registry.gran_mask + 1;
 		return 0;
 
 	case _MAP_VIA_IOMMU:
@@ -697,7 +697,7 @@ _overlaps(struct dmamem *owner, void *vaddr, size_t nbytes)
 static int
 xnvme_be_upcie_buf_register(const struct xnvme_dev *dev, void *vaddr, size_t nbytes)
 {
-	struct dmamem *dmem = &g_upcie_rte.mem.dmem;
+	struct dmamem *dmem = g_upcie_rte.mem.dmem;
 	struct nvme_cplane_iommu_handle iommu;
 	const enum _map_via via = _map_via(&iommu);
 	size_t align;
@@ -748,7 +748,7 @@ xnvme_be_upcie_buf_register(const struct xnvme_dev *dev, void *vaddr, size_t nby
 static int
 _host_unregister(const struct xnvme_dev *XNVME_UNUSED(dev), void *vaddr)
 {
-	struct dmamem *dmem = &g_upcie_rte.mem.dmem;
+	struct dmamem *dmem = g_upcie_rte.mem.dmem;
 	struct xnvme_buf_reg *last;
 	int err;
 
@@ -805,7 +805,7 @@ xnvme_be_upcie_dmem_of(struct dmamem *dmem, void *buf)
 int
 xnvme_be_upcie_mem_iova_contiguous(void *vaddr, size_t nbytes, uint64_t *iova)
 {
-	struct dmamem *host = &g_upcie_rte.mem.dmem;
+	struct dmamem *host = g_upcie_rte.mem.dmem;
 	struct dmamem *dmem = host;
 	struct xnvme_buf_reg *reg;
 
@@ -922,7 +922,7 @@ _local_map(const struct xnvme_dev *dev, int fd, void *vaddr, size_t nbytes)
 		XNVME_DEBUG("FAILED: xnvme_be_upcie_cplane_serve_register_mem(); err(%d)", err);
 		return err;
 	}
-	desc = (const void *)((const char *)g_upcie_rte.mem.dmem.base_va + reg->desc_offset);
+	desc = (const void *)((const char *)g_upcie_rte.mem.dmem->base_va + reg->desc_offset);
 
 	/* Through a further controller the range keeps the addresses it was adopted with, which
 	 * another dma-buf of the same memory need not be mapped at */
@@ -1060,7 +1060,7 @@ xnvme_be_upcie_buf_register_dmabuf(const struct xnvme_dev *dev, int fd, void *va
 		return err;
 	}
 
-	if (_overlaps(&g_upcie_rte.mem.dmem, vaddr, nbytes)) {
+	if (_overlaps(g_upcie_rte.mem.dmem, vaddr, nbytes)) {
 		return -EBUSY;
 	}
 	err = xnvme_be_upcie_dmabuf_check_base(&g_dmabuf_dmem, vaddr, nbytes);

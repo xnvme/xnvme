@@ -214,7 +214,7 @@ _hip_rte_init(size_t heap_size, uint32_t gpu_id, struct xnvme_be_upcie_ctrlr *ct
 		g_upcie_hip_rte.dmem_is_shared = 1;
 	} else if (g_upcie_rte.mode == XNVME_BE_UPCIE_MODE_VFIO_CDEV) {
 		err = dmamem_from_hip_iommufd(&g_upcie_hip_rte.dmem, &g_upcie_hip_rte.hip_heap,
-					      &g_upcie_rte.cdev.iommufd);
+					      &g_upcie_rte.aspace.iommufd);
 		if (err) {
 			XNVME_DEBUG("FAILED: dmamem_from_hip_iommufd(); err(%d); mapping per "
 				    "controller instead",
