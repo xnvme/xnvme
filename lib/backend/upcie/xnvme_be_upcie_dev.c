@@ -100,92 +100,6 @@ xnvme_be_upcie_iova_window_clear(uint64_t iova, uint64_t nbytes)
 	return 0;
 }
 
-#ifdef UPCIE_HAVE_IOMMUFD
-static int
-_dmamem_from_memfd_at_host_base(struct dmamem *dmem, struct iommufd *iommufd, size_t heap_size,
-				size_t hugepgsz)
-{
-	struct iommu_ioas_allow_iovas all = {0};
-	struct iommu_iova_range above = {0};
-	int err;
-
-	above.start = xnvme_be_upcie_host_iova_base();
-	above.last = xnvme_be_upcie_iova_base() - 1;
-	if (above.last < above.start) {
-		XNVME_DEBUG("FAILED: host IOVA base(0x%" PRIx64 ") is not below the "
-			    "device-memory window",
-			    (uint64_t)above.start);
-		return -ERANGE;
-	}
-
-	err = iommufd_ioas_allow_iovas(iommufd, &above, 1);
-	if (err) {
-		XNVME_DEBUG("FAILED: iommufd_ioas_allow_iovas(0x%" PRIx64 "); err(%d)",
-			    (uint64_t)above.start, err);
-		return err;
-	}
-
-	err = dmamem_from_memfd(dmem, iommufd, heap_size, hugepgsz);
-	if (err) {
-		XNVME_DEBUG("FAILED: dmamem_from_memfd(); err(%d); does the heap fit "
-			    "0x%" PRIx64 "..0x%" PRIx64 "?",
-			    err, (uint64_t)above.start, (uint64_t)above.last);
-	}
-
-	all.size = sizeof(all);
-	all.ioas_id = iommufd->ioas_id;
-	if (ioctl(iommufd->fd, IOMMU_IOAS_ALLOW_IOVAS, &all) == -1) {
-		int cleared = -errno;
-
-		XNVME_DEBUG("FAILED: ioctl(IOMMU_IOAS_ALLOW_IOVAS, none); err(%d)", cleared);
-		if (!err) {
-			dmamem_destroy(dmem);
-			err = cleared;
-		}
-	}
-
-	return err;
-}
-#else
-static int
-_dmamem_from_memfd_at_host_base(struct dmamem *XNVME_UNUSED(dmem),
-				struct iommufd *XNVME_UNUSED(iommufd),
-				size_t XNVME_UNUSED(heap_size), size_t XNVME_UNUSED(hugepgsz))
-{
-	XNVME_DEBUG("FAILED: not supported, built on system without IOMMUFD");
-	return -ENOTSUP;
-}
-#endif
-
-/**
- * At an IOVA equal to its address, so memory mapped later at its own address translates alike
- *
- * Where the IOMMU cannot hold that address, or XNVME_UPCIE_HOST_IOVA_BASE says otherwise, at the
- * host IOVA base, and then nothing can be registered.
- */
-static int
-_dmamem_from_memfd_heap(struct dmamem *dmem, struct iommufd *iommufd, size_t heap_size,
-			size_t hugepgsz)
-{
-	int err;
-
-	if (xnvme_be_upcie_host_iova_at_va()) {
-		err = dmamem_from_memfd_at_va(dmem, iommufd, heap_size, hugepgsz);
-		if (!err) {
-			err = xnvme_be_upcie_iova_window_clear(dmem->base_iova, dmem->size);
-			if (!err) {
-				return 0;
-			}
-			dmamem_destroy(dmem);
-		}
-		XNVME_DEBUG("INFO: the heap cannot sit at its address; err(%d); "
-			    "mapping it at the host IOVA base",
-			    err);
-	}
-
-	return _dmamem_from_memfd_at_host_base(dmem, iommufd, heap_size, hugepgsz);
-}
-
 static struct dmamem_iommu_map_pa g_iova_range_imp;
 static int g_iova_range_refs;
 
@@ -240,12 +154,12 @@ xnvme_be_upcie_iova_range_open(struct xnvme_be_upcie_iova_range *range, const ch
 	range->alive = 1;
 	g_iova_range_refs = 1;
 
-	/* type1 needs none: its hugepage is mapped at the host base, below the range */
-	if (g_upcie_rte.mode != XNVME_BE_UPCIE_MODE_VFIO_CDEV) {
+	/* type1 needs none: its heap was placed clear of the range */
+	if (g_upcie_rte.aspace.kind != UPCIE_IPC_ASPACE_KIND_IOMMUFD) {
 		return 0;
 	}
 
-	err = dmamem_iommu_map_pa_reserve_window(range->imp, &g_upcie_rte.cdev.iommufd);
+	err = dmamem_iommu_map_pa_reserve_window(range->imp, &g_upcie_rte.aspace.iommufd);
 	if (err) {
 		XNVME_DEBUG("FAILED: reserving 0x%" PRIx64 "+0x%" PRIx64 "; err(%d)", base, size,
 			    err);
@@ -313,172 +227,138 @@ _rte_term(void)
 		dmamem_heap_term(&g_upcie_rte.mem.heap);
 		g_upcie_rte.mem.heap_alive = 0;
 	}
-	if (g_upcie_rte.mem.dmem_alive) {
-		dmamem_destroy(&g_upcie_rte.mem.dmem);
-		g_upcie_rte.mem.dmem_alive = 0;
-	}
-	if (g_upcie_rte.mem.hp_alive) {
-		hostmem_hugepage_free(&g_upcie_rte.mem.hp);
-		g_upcie_rte.mem.hp_alive = 0;
-	}
-	if (g_upcie_rte.type1.container_alive) {
-		vfio_container_close(&g_upcie_rte.type1.container);
-		g_upcie_rte.type1.container_alive = 0;
-		g_upcie_rte.type1.iommu_set = 0;
-	}
-	if (g_upcie_rte.cdev.ioas_alive) {
-		iommufd_destroy(&g_upcie_rte.cdev.iommufd, g_upcie_rte.cdev.iommufd.ioas_id);
-		g_upcie_rte.cdev.ioas_alive = 0;
-	}
-	if (g_upcie_rte.cdev.iommufd_alive) {
-		iommufd_close(&g_upcie_rte.cdev.iommufd);
-		g_upcie_rte.cdev.iommufd_alive = 0;
+	g_upcie_rte.mem.dmem = NULL;
+	g_upcie_rte.mem.dmem_alive = 0;
+	if (g_upcie_rte.aspace_alive) {
+		upcie_aspace_close(&g_upcie_rte.aspace);
+		g_upcie_rte.aspace_alive = 0;
 	}
 
 	g_upcie_rte.mode = XNVME_BE_UPCIE_MODE_UNSET;
 	g_upcie_rte.is_initialized = 0;
 }
 
+static uint8_t
+_aspace_kind(enum xnvme_be_upcie_mode mode)
+{
+	switch (mode) {
+	case XNVME_BE_UPCIE_MODE_VFIO_CDEV:
+		return UPCIE_IPC_ASPACE_KIND_IOMMUFD;
+	case XNVME_BE_UPCIE_MODE_VFIO_TYPE1:
+		return UPCIE_IPC_ASPACE_KIND_TYPE1;
+	case XNVME_BE_UPCIE_MODE_UIO_LUT:
+		return UPCIE_IPC_ASPACE_KIND_NONE;
+	default:
+		return 0;
+	}
+}
+
 /**
- * Bring up the RTE in VFIO_CDEV mode.
+ * Open the address space every controller goes into, with heap_size of hugepage memory
  *
- * /dev/iommu + one IOAS + a hugepage-backed memfd imported via
- * IOMMU_IOAS_MAP_FILE at an IOVA equal to its address, or at the host IOVA
- * base; see _dmamem_from_memfd_heap(). All controllers opened afterwards
- * attach into this same IOAS so their PRPs translate arithmetically, as does
- * memory registered later with xnvme_buf_register().
+ * Behind an IOMMU the memory is at an IOVA equal to its address, so memory mapped later at its
+ * own address translates alike. It goes to the host IOVA base instead where the IOMMU rejects
+ * that address, where it would overlap the device-memory window, or where
+ * XNVME_UPCIE_HOST_IOVA_BASE says so; then nothing can be registered. A type1 container maps
+ * the memory only when the first device opens.
  */
 static int
-_rte_init_vfio_cdev(size_t heap_size)
+_rte_init_aspace(enum xnvme_be_upcie_mode mode, size_t heap_size)
 {
+	struct upcie_aspace_opts opts = {
+		.kind = _aspace_kind(mode),
+		.iova_where = xnvme_be_upcie_host_iova_at_va() ? UPCIE_ASPACE_IOVA_VA_OR_BASE
+							       : UPCIE_ASPACE_IOVA_BASE,
+		.iova_base = xnvme_be_upcie_host_iova_base(),
+		.va_bits = xnvme_be_upcie_va_bits(),
+	};
+	const uint8_t kind = opts.kind;
 	size_t hugepgsz = 2ULL * 1024 * 1024;
+	struct hostmem_config config;
+	uint64_t at;
 	int err;
 
-	/* dmamem_from_memfd requires size to be a multiple of hugepgsz;
-	 * round up so callers (like xnvmeperf) that hand us a page-off
-	 * size don't fail at -EINVAL. */
+	if (!kind) {
+		return -EINVAL;
+	}
+	if (!hostmem_config_init(&config)) {
+		hugepgsz = (size_t)config.hugepgsz;
+	}
+	/* The memory is a multiple of the hugepage size; callers, like xnvmeperf, may ask
+	 * for a size that is not */
 	heap_size = ((heap_size + hugepgsz - 1) / hugepgsz) * hugepgsz;
+	opts.nbytes = heap_size;
 
-	err = iommufd_open(&g_upcie_rte.cdev.iommufd);
+	err = upcie_aspace_open(&g_upcie_rte.aspace, &opts);
 	if (err) {
-		XNVME_DEBUG("FAILED: iommufd_open(); err(%d)", err);
+		XNVME_DEBUG("FAILED: upcie_aspace_open(kind(%u)); err(%d)%s", kind, err,
+			    (kind == UPCIE_IPC_ASPACE_KIND_NONE) ? "; missing CAP_SYS_ADMIN?"
+								 : "");
 		return err;
 	}
-	g_upcie_rte.cdev.iommufd_alive = 1;
+	g_upcie_rte.aspace_alive = 1;
 
-	err = iommufd_ioas_alloc(&g_upcie_rte.cdev.iommufd);
+	if ((kind == UPCIE_IPC_ASPACE_KIND_NONE) ||
+	    (opts.iova_where != UPCIE_ASPACE_IOVA_VA_OR_BASE)) {
+		return 0;
+	}
+
+	/* A type1 container maps the memory when the first device opens, at its address */
+	at = (kind == UPCIE_IPC_ASPACE_KIND_TYPE1)
+		     ? (uint64_t)(uintptr_t)g_upcie_rte.aspace.mem.hp.virt
+		     : g_upcie_rte.aspace.mem.dmem.base_iova;
+	if (!xnvme_be_upcie_iova_window_clear(at, heap_size)) {
+		return 0;
+	}
+
+	XNVME_DEBUG("INFO: the heap at 0x%" PRIx64 " overlaps the device-memory window; "
+		    "mapping it at the host IOVA base",
+		    at);
+	upcie_aspace_close(&g_upcie_rte.aspace);
+	g_upcie_rte.aspace_alive = 0;
+
+	opts.iova_where = UPCIE_ASPACE_IOVA_BASE;
+	err = upcie_aspace_open(&g_upcie_rte.aspace, &opts);
 	if (err) {
-		XNVME_DEBUG("FAILED: iommufd_ioas_alloc(); err(%d)", err);
+		XNVME_DEBUG("FAILED: upcie_aspace_open(kind(%u), base); err(%d)", kind, err);
 		return err;
 	}
-	g_upcie_rte.cdev.ioas_alive = 1;
-
-	err = _dmamem_from_memfd_heap(&g_upcie_rte.mem.dmem, &g_upcie_rte.cdev.iommufd, heap_size,
-				      hugepgsz);
-	if (err) {
-		XNVME_DEBUG("FAILED: _dmamem_from_memfd_heap(); err(%d)", err);
-		return err;
-	}
-	g_upcie_rte.mem.dmem_alive = 1;
-
-	err = dmamem_heap_init(&g_upcie_rte.mem.heap, &g_upcie_rte.mem.dmem, 4096);
-	if (err) {
-		XNVME_DEBUG("FAILED: dmamem_heap_init(); err(%d)", err);
-		return err;
-	}
-	g_upcie_rte.mem.heap_alive = 1;
+	g_upcie_rte.aspace_alive = 1;
 
 	return 0;
 }
 
 /**
- * Bring up the RTE in UIO_LUT mode.
+ * Build the heap on the address space's memory, once a device is open in it
  *
- * Allocate a hostmem_hugepage (with phys_lut populated via pagemap) and
- * wrap it via dmamem_from_hostmem_lut so translation returns physical
- * addresses. Requires CAP_SYS_ADMIN so the pagemap read at
- * hostmem_hugepage_alloc time succeeds; without it dmamem_from_hostmem_lut
- * fails with EINVAL and the RTE bring-up aborts.
+ * A type1 container takes the mapping of that memory only while a device's group is in it.
  */
 static int
-_rte_init_uio_lut(size_t heap_size)
+_rte_heap_init(void)
 {
 	int err;
 
-	err = hostmem_config_init(&g_upcie_rte.mem.config);
-	if (err) {
-		XNVME_DEBUG("FAILED: hostmem_config_init(); err(%d)", err);
-		return err;
+	if (g_upcie_rte.mem.heap_alive) {
+		return 0;
 	}
-	heap_size = ((heap_size + g_upcie_rte.mem.config.hugepgsz - 1) /
-		     g_upcie_rte.mem.config.hugepgsz) *
-		    g_upcie_rte.mem.config.hugepgsz;
 
-	err = hostmem_hugepage_alloc(heap_size, &g_upcie_rte.mem.hp, &g_upcie_rte.mem.config);
-	if (err) {
-		XNVME_DEBUG("FAILED: hostmem_hugepage_alloc(); err(%d)", err);
-		return err;
+	/* Placed at the host IOVA base, which may reach into the window */
+	if (g_upcie_rte.aspace.kind != UPCIE_IPC_ASPACE_KIND_NONE) {
+		err = xnvme_be_upcie_iova_window_clear(g_upcie_rte.aspace.mem.dmem.base_iova,
+						       g_upcie_rte.aspace.mem.dmem.size);
+		if (err) {
+			return err;
+		}
 	}
-	g_upcie_rte.mem.hp_alive = 1;
 
-	err = dmamem_from_hostmem_registry(&g_upcie_rte.mem.dmem, &g_upcie_rte.mem.hp,
-					   xnvme_be_upcie_va_bits());
-	if (err) {
-		XNVME_DEBUG("FAILED: dmamem_from_hostmem_registry(); err(%d) "
-			    "(missing CAP_SYS_ADMIN?)",
-			    err);
-		return err;
-	}
-	g_upcie_rte.mem.dmem_alive = 1;
-
-	err = dmamem_heap_init(&g_upcie_rte.mem.heap, &g_upcie_rte.mem.dmem, 4096);
+	err = dmamem_heap_init(&g_upcie_rte.mem.heap, &g_upcie_rte.aspace.mem.dmem, 4096);
 	if (err) {
 		XNVME_DEBUG("FAILED: dmamem_heap_init(); err(%d)", err);
 		return err;
 	}
+	g_upcie_rte.mem.dmem = &g_upcie_rte.aspace.mem.dmem;
+	g_upcie_rte.mem.dmem_alive = 1;
 	g_upcie_rte.mem.heap_alive = 1;
-
-	return 0;
-}
-
-/**
- * Bring up the RTE in VFIO_TYPE1 mode.
- *
- * Opens a vfio type1 container and allocates the hostmem_hugepage that
- * backs the shared dmamem_heap. The container is not yet iommu-set nor
- * mapped; that happens on the first ctrlr_init when a group first gets
- * attached (VFIO_SET_IOMMU requires a group attached to the container
- * before it can be set, so the mapping has to wait). Subsequent
- * ctrlr_init calls skip the iommu-set + MAP_DMA and just attach their
- * group + acquire BAR0.
- */
-static int
-_rte_init_vfio_type1(size_t heap_size)
-{
-	int err;
-
-	err = hostmem_config_init(&g_upcie_rte.mem.config);
-	if (err) {
-		XNVME_DEBUG("FAILED: hostmem_config_init(); err(%d)", err);
-		return err;
-	}
-	heap_size = ((heap_size + g_upcie_rte.mem.config.hugepgsz - 1) /
-		     g_upcie_rte.mem.config.hugepgsz) *
-		    g_upcie_rte.mem.config.hugepgsz;
-
-	err = hostmem_hugepage_alloc(heap_size, &g_upcie_rte.mem.hp, &g_upcie_rte.mem.config);
-	if (err) {
-		XNVME_DEBUG("FAILED: hostmem_hugepage_alloc(); err(%d)", err);
-		return err;
-	}
-	g_upcie_rte.mem.hp_alive = 1;
-
-	err = vfio_container_open(&g_upcie_rte.type1.container);
-	if (err) {
-		XNVME_DEBUG("FAILED: vfio_container_open(); err(%d)", err);
-		return err;
-	}
-	g_upcie_rte.type1.container_alive = 1;
 
 	return 0;
 }
@@ -527,21 +407,7 @@ _rte_init(enum xnvme_be_upcie_mode mode, struct xnvme_opts *opts, const char *bd
 		return 0;
 	}
 
-	switch (mode) {
-	case XNVME_BE_UPCIE_MODE_VFIO_CDEV:
-		err = _rte_init_vfio_cdev(heap_size);
-		break;
-	case XNVME_BE_UPCIE_MODE_UIO_LUT:
-		err = _rte_init_uio_lut(heap_size);
-		break;
-	case XNVME_BE_UPCIE_MODE_VFIO_TYPE1:
-		err = _rte_init_vfio_type1(heap_size);
-		break;
-	default:
-		err = -EINVAL;
-		break;
-	}
-
+	err = _rte_init_aspace(mode, heap_size);
 	if (err) {
 		_rte_term();
 		return err;
@@ -552,7 +418,7 @@ _rte_init(enum xnvme_be_upcie_mode mode, struct xnvme_opts *opts, const char *bd
 }
 
 /**
- * Close a controller the way it was opened, and detach its type1 group.
+ * Close a controller and the device under it
  *
  * Shared by the create-qpair failure path and by ctrlr_term, so the two
  * cannot drift apart.
@@ -561,11 +427,7 @@ static void
 _ctrlr_close(struct xnvme_be_upcie_ctrlr *ctrlr)
 {
 	nvme_controller_close_dmamem(ctrlr->ctrl, &g_upcie_rte.mem.heap);
-	upcie_device_close(&ctrlr->ctrl->dev);
-	if (ctrlr->attach.type1_group_attached) {
-		vfio_group_close(&ctrlr->attach.type1_group);
-		ctrlr->attach.type1_group_attached = 0;
-	}
+	upcie_aspace_device_close(&g_upcie_rte.aspace, &ctrlr->ctrl->dev);
 }
 
 /**
@@ -616,8 +478,6 @@ xnvme_be_upcie_ctrlr_init(struct xnvme_dev *dev)
 		goto failed;
 	}
 
-	ctrlr->attach.type1_group.fd = -1;
-
 	/* Connected: the controller is open in another process, so this builds a
 	 * description of it and asks that process for a queue to submit on. */
 	if (g_upcie_rte.connection.alive) {
@@ -660,44 +520,23 @@ xnvme_be_upcie_ctrlr_init(struct xnvme_dev *dev)
 		goto failed;
 	}
 
-	switch (g_upcie_rte.mode) {
-	case XNVME_BE_UPCIE_MODE_VFIO_CDEV:
-		err = upcie_device_open_vfio_cdev(&ctrlr->ctrl->dev, cdev_path,
-						  &g_upcie_rte.cdev.iommufd);
-		break;
-	case XNVME_BE_UPCIE_MODE_UIO_LUT:
-		err = upcie_device_open_uio(&ctrlr->ctrl->dev, dev->ident.uri);
-		break;
-	case XNVME_BE_UPCIE_MODE_VFIO_TYPE1:
-		err = xnvme_be_upcie_type1_attach(ctrlr, dev->ident.uri);
-		if (!err) {
-			err = upcie_device_open_vfio_type1(&ctrlr->ctrl->dev, dev->ident.uri,
-							   &ctrlr->attach.type1_group);
-		}
-		break;
-	default:
-		err = -EINVAL;
-		break;
-	}
+	err = upcie_aspace_device_open(&g_upcie_rte.aspace, &ctrlr->ctrl->dev, dev->ident.uri);
 	if (err) {
-		XNVME_DEBUG("FAILED: upcie_device_open_*(%s); err(%d)", dev->ident.uri, err);
-		if (ctrlr->attach.type1_group_attached) {
-			vfio_group_close(&ctrlr->attach.type1_group);
-			ctrlr->attach.type1_group_attached = 0;
-		}
+		XNVME_DEBUG("FAILED: upcie_aspace_device_open(%s); err(%d)", dev->ident.uri, err);
 		errno = -err;
 		goto failed;
 	}
 
-	err = nvme_controller_open_dmamem(ctrlr->ctrl, &g_upcie_rte.mem.heap);
-	if (err) {
-		XNVME_DEBUG("FAILED: nvme_controller_open_dmamem(%s); err(%d)", dev->ident.uri,
-			    err);
-		upcie_device_close(&ctrlr->ctrl->dev);
-		if (ctrlr->attach.type1_group_attached) {
-			vfio_group_close(&ctrlr->attach.type1_group);
-			ctrlr->attach.type1_group_attached = 0;
+	err = _rte_heap_init();
+	if (!err) {
+		err = nvme_controller_open_dmamem(ctrlr->ctrl, &g_upcie_rte.mem.heap);
+		if (err) {
+			XNVME_DEBUG("FAILED: nvme_controller_open_dmamem(%s); err(%d)",
+				    dev->ident.uri, err);
 		}
+	}
+	if (err) {
+		upcie_aspace_device_close(&g_upcie_rte.aspace, &ctrlr->ctrl->dev);
 		errno = -err;
 		goto failed;
 	}
@@ -793,7 +632,7 @@ xnvme_be_upcie_dev_open(struct xnvme_dev *dev)
 
 	/* Data buffers come off the host heap; the GPU backends override this with
 	 * their device heap once their runtime is up. */
-	state->dmem = &g_upcie_rte.mem.dmem;
+	state->dmem = g_upcie_rte.mem.dmem;
 
 	return 0;
 }

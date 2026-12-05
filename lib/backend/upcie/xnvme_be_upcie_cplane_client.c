@@ -298,7 +298,7 @@ xnvme_be_upcie_cplane_buf_alloc(struct xnvme_be_upcie_ctrlr *ctrlr, size_t nbyte
 
 	buf = (char *)g_upcie_rte.connection.heap_base + msg.u.buf.offset;
 	if (phys) {
-		*phys = dmamem_va_to_iova(&g_upcie_rte.mem.dmem, buf);
+		*phys = dmamem_va_to_iova(g_upcie_rte.mem.dmem, buf);
 	}
 
 	return buf;
@@ -581,12 +581,13 @@ xnvme_be_upcie_cplane_init_connection(uint32_t cplane_id, const char *bdf,
 						    msg.u.init_connection.desc_offset);
 
 	if (!g_upcie_rte.connection.alive) {
-		err = dmamem_from_shared_hostmem(&g_upcie_rte.mem.dmem, heap_base, desc,
+		err = dmamem_from_shared_hostmem(&g_upcie_rte.connection.dmem, heap_base, desc,
 						 xnvme_be_upcie_va_bits());
 		if (err) {
 			XNVME_DEBUG("FAILED: dmamem_from_shared_hostmem(); err(%d)", err);
 			goto failed;
 		}
+		g_upcie_rte.mem.dmem = &g_upcie_rte.connection.dmem;
 		g_upcie_rte.mem.dmem_alive = 1;
 
 		g_upcie_rte.connection.heap_base = heap_base;
@@ -595,7 +596,7 @@ xnvme_be_upcie_cplane_init_connection(uint32_t cplane_id, const char *bdf,
 
 		/* Of use only with the heap at its IOVA; see xnvme_be_upcie_mem_map_iommu() */
 		if ((iommu_fd >= 0) &&
-		    (g_upcie_rte.mem.dmem.base_iova == (uint64_t)g_upcie_rte.mem.dmem.base_va) &&
+		    (g_upcie_rte.mem.dmem->base_iova == (uint64_t)g_upcie_rte.mem.dmem->base_va) &&
 		    ((msg.u.init_connection.iommu == NVME_CPLANE_IOMMU_IOMMUFD) ||
 		     (msg.u.init_connection.iommu == NVME_CPLANE_IOMMU_TYPE1))) {
 			g_upcie_rte.connection.iommu.fd = iommu_fd;
@@ -766,7 +767,7 @@ cplane_client_qpair_from_allocation(struct xnvme_be_upcie_ctrlr *ctrlr,
 			base + allocation->prp_offset + ((size_t)i * XNVME_BE_UPCIE_PRP_NBYTES);
 
 		qpair->rpool->reqs[i].prp = prp;
-		qpair->rpool->reqs[i].prp_addr = dmamem_va_to_iova(&g_upcie_rte.mem.dmem, prp);
+		qpair->rpool->reqs[i].prp_addr = dmamem_va_to_iova(g_upcie_rte.mem.dmem, prp);
 	}
 	qpair->rpool->prps = base + allocation->prp_offset;
 
@@ -1087,7 +1088,8 @@ xnvme_be_upcie_cplane_disconnect(void)
 	}
 
 	if (g_upcie_rte.mem.dmem_alive) {
-		dmamem_destroy(&g_upcie_rte.mem.dmem);
+		dmamem_destroy(&g_upcie_rte.connection.dmem);
+		g_upcie_rte.mem.dmem = NULL;
 		g_upcie_rte.mem.dmem_alive = 0;
 	}
 	if (g_upcie_rte.connection.heap_base) {

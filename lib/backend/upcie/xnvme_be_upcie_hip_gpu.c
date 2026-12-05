@@ -472,7 +472,7 @@ _relay_stop(struct _hip_gpu_queue *rec)
 static int
 _sq_host_devptr(struct _hip_gpu_queue *rec, void **sq_dev)
 {
-	struct dmamem *host = &g_upcie_rte.mem.dmem;
+	struct dmamem *host = g_upcie_rte.mem.dmem;
 	int err;
 
 	err = xnvme_be_upcie_hip_cqmirror_host_devptr(host->cpu_va, host->size, rec->sq_host,
