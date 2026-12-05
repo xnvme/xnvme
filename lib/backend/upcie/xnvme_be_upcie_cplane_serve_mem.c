@@ -35,23 +35,26 @@ static struct payload_granule {
 static int g_payload_nslots;
 
 static int
-_xnvme_be_upcie_cplane_serve_buf_alloc(size_t nbytes, uint64_t *offset)
+_xnvme_be_upcie_cplane_serve_buf_alloc(size_t nbytes, size_t align, uint64_t *offset,
+				       uint64_t *alloc_nbytes)
 {
+	const size_t heap_align = g_upcie_rte.mem.heap.alignment;
 	size_t at, want;
 	int free_slot = -1;
 	int err;
 
-	if (!nbytes || !offset) {
+	if (!nbytes || !offset || (align & (align - 1))) {
 		return -EINVAL;
 	}
 	if (!g_upcie_rte.mem.heap_alive) {
 		return -ENOTCONN;
 	}
 
-	/* A granule or more already gets pages of its own */
-	if (nbytes >= PAYLOAD_GRANULE) {
-		err = dmamem_heap_alloc_aligned(&g_upcie_rte.mem.heap, nbytes, PAYLOAD_GRANULE,
-						&at);
+	/* A granule or more already gets pages of its own, as does an alignment the granules
+	 * cannot give */
+	if ((nbytes >= PAYLOAD_GRANULE) || (align > PAYLOAD_GRANULE)) {
+		align = (align > PAYLOAD_GRANULE) ? align : PAYLOAD_GRANULE;
+		err = dmamem_heap_alloc_aligned(&g_upcie_rte.mem.heap, nbytes, align, &at);
 		if (err) {
 			XNVME_DEBUG("FAILED: dmamem_heap_alloc_aligned(%zu); err(%d)", nbytes,
 				    err);
@@ -59,21 +62,30 @@ _xnvme_be_upcie_cplane_serve_buf_alloc(size_t nbytes, uint64_t *offset)
 		}
 
 		*offset = at;
+		if (alloc_nbytes) {
+			*alloc_nbytes = ((nbytes + heap_align - 1) / heap_align) * heap_align;
+		}
 
 		return 0;
 	}
 
+	align = (align > 64) ? align : 64;
 	want = (nbytes + 63) & ~(size_t)63;
 
 	for (int i = 0; i < g_payload_nslots; ++i) {
+		size_t used = (g_payload[i].used + align - 1) & ~(align - 1);
+
 		if (!g_payload[i].nallocs) {
 			free_slot = (free_slot < 0) ? i : free_slot;
 			continue;
 		}
-		if ((PAYLOAD_GRANULE - g_payload[i].used) >= want) {
-			*offset = g_payload[i].base + g_payload[i].used;
-			g_payload[i].used += want;
+		if ((used <= PAYLOAD_GRANULE) && ((PAYLOAD_GRANULE - used) >= want)) {
+			*offset = g_payload[i].base + used;
+			g_payload[i].used = used + want;
 			g_payload[i].nallocs++;
+			if (alloc_nbytes) {
+				*alloc_nbytes = want;
+			}
 
 			return 0;
 		}
@@ -107,17 +119,21 @@ _xnvme_be_upcie_cplane_serve_buf_alloc(size_t nbytes, uint64_t *offset)
 	g_payload[free_slot].nallocs = 1;
 
 	*offset = at;
+	if (alloc_nbytes) {
+		*alloc_nbytes = want;
+	}
 
 	return 0;
 }
 
 int
-xnvme_be_upcie_cplane_serve_buf_alloc(size_t nbytes, uint64_t *offset)
+xnvme_be_upcie_cplane_serve_buf_alloc(size_t nbytes, size_t align, uint64_t *offset,
+				      uint64_t *alloc_nbytes)
 {
 	int err;
 
 	xnvme_lock();
-	err = _xnvme_be_upcie_cplane_serve_buf_alloc(nbytes, offset);
+	err = _xnvme_be_upcie_cplane_serve_buf_alloc(nbytes, align, offset, alloc_nbytes);
 	xnvme_unlock();
 
 	return err;
@@ -174,7 +190,7 @@ _registration_lut(struct xnvme_be_upcie_cplane_registration *reg, uint64_t nbyte
 	uint64_t offset = 0;
 	int err;
 
-	err = xnvme_be_upcie_cplane_serve_buf_alloc(desc_nbytes, &offset);
+	err = xnvme_be_upcie_cplane_serve_buf_alloc(desc_nbytes, 0, &offset, NULL);
 	if (err) {
 		XNVME_DEBUG("FAILED: no room for a description of %u granules", nphys);
 		return err;
@@ -400,7 +416,7 @@ _registration_arithmetic(struct xnvme_be_upcie_cplane_registration *reg, int dma
 			return -ENOSPC;
 		}
 
-		err = xnvme_be_upcie_cplane_serve_buf_alloc(sizeof(*desc), &offset);
+		err = xnvme_be_upcie_cplane_serve_buf_alloc(sizeof(*desc), 0, &offset, NULL);
 		if (err) {
 			XNVME_DEBUG("FAILED: no room for a description; err(%d)", err);
 			_imp_put();
@@ -501,7 +517,7 @@ _registration_map_file(struct xnvme_be_upcie_cplane_registration *reg, int dmabu
 		return err;
 	}
 
-	err = xnvme_be_upcie_cplane_serve_buf_alloc(sizeof(*desc), &offset);
+	err = xnvme_be_upcie_cplane_serve_buf_alloc(sizeof(*desc), 0, &offset, NULL);
 	if (err) {
 		XNVME_DEBUG("FAILED: no room for a description; err(%d)", err);
 		iommufd_ioas_unmap(&g_upcie_rte.aspace.iommufd, iova, nbytes);

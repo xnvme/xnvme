@@ -29,6 +29,7 @@
 #include <xnvme_be_upcie_cplane_serve.h>
 #include <xnvme_be_upcie_cplane_serve_mem.h>
 #include <xnvme_be_upcie_cplane_share.h>
+#include <xnvme_be_upcie_ipc_serve.h>
 #include <xnvme_be_state.h>
 #include <xnvme_lock.h>
 
@@ -451,8 +452,8 @@ cplane_serve_dispatch(struct xnvme_be_upcie_cplane_serve_conn *conn, struct nvme
 			break;
 		}
 
-		reply.result =
-			xnvme_be_upcie_cplane_serve_buf_alloc(conn->msg.u.buf.nbytes, &offset);
+		reply.result = xnvme_be_upcie_cplane_serve_buf_alloc(conn->msg.u.buf.nbytes, 0,
+								     &offset, NULL);
 		if (reply.result) {
 			break;
 		}
@@ -725,9 +726,10 @@ cplane_serve_read(struct xnvme_be_upcie_cplane_serve_conn *conn)
 static int
 cplane_serve_poll(int listener)
 {
-	struct pollfd pfds[XNVME_BE_UPCIE_CPLANE_SERVE_CONNS_MAX + 2];
+	struct pollfd pfds[XNVME_BE_UPCIE_CPLANE_SERVE_CONNS_MAX + 2 + UPCIE_SERVER_CONNS_MAX + 2];
 	struct xnvme_be_upcie_cplane_serve_conn *polled[XNVME_BE_UPCIE_CPLANE_SERVE_CONNS_MAX];
 	int npolled = 0;
+	int nipc = 0;
 	int npfds = 0;
 
 	pfds[npfds].fd = listener;
@@ -751,8 +753,11 @@ cplane_serve_poll(int listener)
 	}
 	pthread_mutex_unlock(&g_upcie_cplane_serve_lock);
 
+	nipc = xnvme_be_upcie_ipc_serve_pollfds(&pfds[npfds],
+						(int)(sizeof(pfds) / sizeof(pfds[0])) - npfds);
+
 	/* The timeout is what lets the caller notice its stop flag */
-	if (poll(pfds, (nfds_t)npfds, 1000) < 0) {
+	if (poll(pfds, (nfds_t)(npfds + nipc), 1000) < 0) {
 		return (errno == EINTR) ? 0 : -errno;
 	}
 
@@ -771,6 +776,12 @@ cplane_serve_poll(int listener)
 	for (int i = 0; i < npolled; ++i) {
 		if (pfds[2 + i].revents) {
 			cplane_serve_read(polled[i]);
+		}
+	}
+
+	for (int i = npfds; i < npfds + nipc; ++i) {
+		if (pfds[i].revents) {
+			xnvme_be_upcie_ipc_serve_step(pfds[i].fd, pfds[i].revents);
 		}
 	}
 
@@ -888,6 +899,12 @@ xnvme_cplane_serve(struct xnvme_dev **devs, int ndevs, uint32_t cplane_id,
 		goto exit;
 	}
 
+	err = xnvme_be_upcie_ipc_serve_start(devs, ndevs, cplane_id, shares[0].desc_offset);
+	if (err) {
+		XNVME_DEBUG("FAILED: xnvme_be_upcie_ipc_serve_start(); err(%d)", err);
+		goto exit;
+	}
+
 	if (ready) {
 		ready(ready_arg);
 	}
@@ -897,6 +914,7 @@ xnvme_cplane_serve(struct xnvme_dev **devs, int ndevs, uint32_t cplane_id,
 	}
 
 exit:
+	xnvme_be_upcie_ipc_serve_stop();
 	cplane_serve_teardown();
 
 	if (listener >= 0) {

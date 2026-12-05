@@ -19,6 +19,7 @@ xnvmelib_upcie_source = files(
   'xnvme_be_upcie_dev_cuda.c',
   'xnvme_be_upcie_dev_hip.c',
   'xnvme_be_upcie_hip_cqmirror.c',
+  'xnvme_be_upcie_ipc_serve.c',
   'xnvme_be_upcie_mem.c',
   'xnvme_be_upcie_mem_cuda.c',
   'xnvme_be_upcie_mem_hip.c',
