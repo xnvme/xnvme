@@ -93,6 +93,58 @@ cplane_serve_admin_cmd(struct xnvme_dev *dev, void *cmd, void *cpl)
 	return err;
 }
 
+/*
+ * The device addresses of the queues a client placed in memory it registered through controller
+ * `devidx`, at offsets into that registration; the submission queue's only where `sq_addr` is
+ * given. Callers hold g_upcie_cplane_serve_lock.
+ */
+static int
+cplane_serve_queue_addrs(const struct xnvme_be_upcie_cplane_serve_conn *conn, int devidx,
+			 const struct nvme_cplane_alloc_ioqpair_at *at, uint64_t *sq_addr,
+			 uint64_t *cq_addr)
+{
+	const struct hostmem_shared_desc *desc = NULL;
+	int err;
+
+	if (!at->depth) {
+		return -EINVAL;
+	}
+
+	for (int i = 0; i < conn->nregs; ++i) {
+		if ((conn->regs[i].reg.desc_offset == at->desc_offset) &&
+		    (conn->regs[i].dev == devidx)) {
+			desc = (const void *)((char *)g_upcie_rte.mem.dmem.base_va +
+					      at->desc_offset);
+			break;
+		}
+	}
+	if (!desc) {
+		XNVME_DEBUG("FAILED: connection has no registration at offset(%" PRIu64
+			    ") for controller %d",
+			    at->desc_offset, devidx);
+		return -ENOENT;
+	}
+
+	if (sq_addr) {
+		err = hostmem_shared_desc_addr(desc, at->sq_offset,
+					       (uint64_t)at->depth * sizeof(struct nvme_command),
+					       sq_addr);
+		if (err) {
+			XNVME_DEBUG("FAILED: resolving the submission queue; err(%d)", err);
+			return err;
+		}
+	}
+
+	err = hostmem_shared_desc_addr(desc, at->cq_offset,
+				       (uint64_t)at->depth * sizeof(struct nvme_completion),
+				       cq_addr);
+	if (err) {
+		XNVME_DEBUG("FAILED: resolving the completion queue; err(%d)", err);
+	}
+
+	return err;
+}
+
 /* The thread of one controller: runs the requests owed to it, in order */
 static void *
 cplane_serve_admin_main(void *arg)
@@ -136,6 +188,7 @@ cplane_serve_admin_main(void *arg)
 			const struct nvme_cplane_alloc_ioqpair_at *at =
 				&conn->msg.u.alloc_ioqpair_at;
 			struct nvme_ioqpair *allocation = &reply.u.alloc_ioqpair_at.allocation;
+			uint64_t sq_addr = 0, cq_addr = 0;
 			uint32_t qid = 0;
 
 			/* CQ alone: a host completing beside P2P data; SQ alone has no user */
@@ -148,13 +201,23 @@ cplane_serve_admin_main(void *arg)
 
 			pthread_mutex_lock(&g_upcie_cplane_serve_lock);
 			if (at->sq_offset == NVME_CPLANE_QUEUE_IN_HEAP) {
-				reply.result = xnvme_be_upcie_cplane_serve_ioqpair_alloc_cq_at(
-					dev, conn, admin->devidx, &conn->msg,
-					&conn->qpairs[conn->nqpairs], allocation);
+				reply.result = cplane_serve_queue_addrs(conn, admin->devidx, at,
+									NULL, &cq_addr);
+				if (!reply.result) {
+					reply.result =
+						xnvme_be_upcie_cplane_serve_ioqpair_alloc_cq_at(
+							dev, cq_addr, at->depth,
+							&conn->qpairs[conn->nqpairs], allocation);
+				}
 			} else {
-				reply.result = xnvme_be_upcie_cplane_serve_ioqpair_alloc_at(
-					dev, conn, admin->devidx, &conn->msg,
-					&conn->qpairs[conn->nqpairs], &qid);
+				reply.result = cplane_serve_queue_addrs(conn, admin->devidx, at,
+									&sq_addr, &cq_addr);
+				if (!reply.result) {
+					reply.result =
+						xnvme_be_upcie_cplane_serve_ioqpair_alloc_at(
+							dev, sq_addr, cq_addr, at->depth,
+							&conn->qpairs[conn->nqpairs], &qid);
+				}
 				if (!reply.result) {
 					allocation->qid = qid;
 					allocation->depth = at->depth;
