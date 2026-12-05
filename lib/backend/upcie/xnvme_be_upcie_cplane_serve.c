@@ -138,8 +138,7 @@ cplane_serve_queue_addrs(const struct xnvme_be_upcie_cplane_serve_conn *conn, in
 	for (int i = 0; i < conn->nregs; ++i) {
 		if ((conn->regs[i].reg.desc_offset == at->desc_offset) &&
 		    (conn->regs[i].dev == devidx)) {
-			desc = (const void *)((char *)g_upcie_rte.mem.dmem->base_va +
-					      at->desc_offset);
+			desc = conn->regs[i].reg.desc;
 			break;
 		}
 	}
@@ -256,6 +255,8 @@ cplane_serve_admin_main(void *arg)
 				}
 			}
 			if (!reply.result) {
+				conn->qpairs[conn->nqpairs].in_reg = 1;
+				conn->qpairs[conn->nqpairs].reg_desc_offset = at->desc_offset;
 				conn->qpairs[conn->nqpairs++].dev = admin->devidx;
 			}
 			pthread_mutex_unlock(&g_upcie_cplane_serve_lock);
@@ -308,7 +309,16 @@ cplane_serve_admin_main(void *arg)
 		case NVME_CPLANE_OP_UNREGISTER_MEM:
 			reply.result = -ENOENT;
 			pthread_mutex_lock(&g_upcie_cplane_serve_lock);
-			for (int i = 0; i < conn->nregs; ++i) {
+			for (int i = 0; i < conn->nqpairs; ++i) {
+				if (conn->qpairs[i].in_reg &&
+				    (conn->qpairs[i].dev == admin->devidx) &&
+				    (conn->qpairs[i].reg_desc_offset ==
+				     conn->msg.u.mem.desc_offset)) {
+					reply.result = -EBUSY;
+					break;
+				}
+			}
+			for (int i = 0; (reply.result != -EBUSY) && (i < conn->nregs); ++i) {
 				if ((conn->regs[i].reg.desc_offset !=
 				     conn->msg.u.mem.desc_offset) ||
 				    (conn->regs[i].dev != admin->devidx)) {
