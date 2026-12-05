@@ -159,7 +159,7 @@ xnvme_be_upcie_hip_queue_init(struct xnvme_queue *queue, int opts)
 	}
 	cq_iova = dmamem_va_to_iova(state->dmem, upcie_queue->cq_gpu);
 
-	err = nvme_controller_create_io_qpair_dmamem_cq_iova(
+	err = nvme_controller_create_io_qpair_cq_iova(
 		state->ctrlr->ctrl, &upcie_queue->qpair, depth, &g_upcie_rte.mem.heap,
 		&upcie_queue->offsets.sq, &upcie_queue->offsets.cq, &upcie_queue->offsets.prp,
 		cq_iova);
@@ -179,9 +179,9 @@ xnvme_be_upcie_hip_queue_init(struct xnvme_queue *queue, int opts)
 	return 0;
 
 delete_qpair:
-	nvme_controller_delete_io_qpair_dmamem(state->ctrlr->ctrl, &upcie_queue->qpair,
-					       &g_upcie_rte.mem.heap, upcie_queue->offsets.sq,
-					       upcie_queue->offsets.cq, upcie_queue->offsets.prp);
+	nvme_controller_delete_io_qpair(state->ctrlr->ctrl, &upcie_queue->qpair,
+					&g_upcie_rte.mem.heap, upcie_queue->offsets.sq,
+					upcie_queue->offsets.cq, upcie_queue->offsets.prp);
 release_cq:
 	xnvme_be_upcie_hip_cqmirror_cq_release(upcie_queue->cq_gpu);
 	upcie_queue->cq_gpu = NULL;
@@ -220,9 +220,9 @@ xnvme_be_upcie_hip_queue_term(struct xnvme_queue *queue)
 
 		return 0;
 	}
-	err = nvme_controller_delete_io_qpair_dmamem(
-		state->ctrlr->ctrl, &upcie_queue->qpair, &g_upcie_rte.mem.heap,
-		upcie_queue->offsets.sq, upcie_queue->offsets.cq, upcie_queue->offsets.prp);
+	err = nvme_controller_delete_io_qpair(state->ctrlr->ctrl, &upcie_queue->qpair,
+					      &g_upcie_rte.mem.heap, upcie_queue->offsets.sq,
+					      upcie_queue->offsets.cq, upcie_queue->offsets.prp);
 	if (err) {
 		XNVME_DEBUG("FAILED: deleting qid %u; err(%d), keeping its GPU memory too",
 			    upcie_queue->qpair.qid, err);

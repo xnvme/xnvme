@@ -278,7 +278,7 @@ xnvme_be_upcie_queue_init_placed(struct xnvme_queue *queue, const struct xnvme_q
 		return _init_external(queue, opts, sq_iova, cq_iova);
 	}
 
-	err = nvme_controller_create_io_qpair_dmamem_at(
+	err = nvme_controller_create_io_qpair_at(
 		state->ctrlr->ctrl, &upcie_queue->qpair, depth, &g_upcie_rte.mem.heap,
 		&upcie_queue->offsets.sq, &upcie_queue->offsets.cq, &upcie_queue->offsets.prp,
 		sq_iova, cq_iova);
