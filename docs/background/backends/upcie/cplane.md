@@ -132,8 +132,8 @@ runs.
 Creating a queue takes the heap lock to allocate the queue's memory and
 identifier, and then the library lock to send the Create commands; deleting a
 queue sends the Delete commands first and frees afterwards. Both happen on the
-controller's thread. Registering client memory still takes the library lock on
-the reader, so a registration waits for a running admin command to complete.
+controller's thread. Registering client memory takes a lock of its own on the
+reader, so a registration does not wait for an admin command either.
 
 The number of connections a server will hold at once is bounded, and by a
 constant, since nothing about the hardware predicts it: a connection is a
