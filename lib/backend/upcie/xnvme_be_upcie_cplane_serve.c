@@ -61,14 +61,38 @@ cplane_serve_owe(struct xnvme_be_upcie_cplane_serve_conn *conn, int devidx)
 	conn->owed_dev = devidx;
 
 	pthread_mutex_lock(&admin->lock);
-	admin->queue[admin->nqueued++] = conn;
+	admin->queue[admin->nqueued++] = (struct xnvme_be_upcie_cplane_serve_work){.conn = conn};
 	pthread_cond_signal(&admin->cond);
 	pthread_mutex_unlock(&admin->lock);
 }
 
-/* Run a client's admin command on the admin queue of `dev` */
-static int
-cplane_serve_admin_cmd(struct xnvme_dev *dev, void *cmd, void *cpl)
+int
+xnvme_be_upcie_cplane_serve_post(int devidx, void (*fn)(void *arg, struct xnvme_dev *dev),
+				 void *arg)
+{
+	struct xnvme_be_upcie_cplane_serve_admin *admin;
+	int err = 0;
+
+	if ((devidx < 0) || (devidx >= g_upcie_cplane_serve.ndevs) || !fn) {
+		return -ENODEV;
+	}
+	admin = &g_upcie_cplane_serve.admin[devidx];
+
+	pthread_mutex_lock(&admin->lock);
+	if (admin->nqueued == XNVME_BE_UPCIE_CPLANE_SERVE_WORK_MAX) {
+		err = -ENOSPC;
+	} else {
+		admin->queue[admin->nqueued++] =
+			(struct xnvme_be_upcie_cplane_serve_work){.fn = fn, .arg = arg};
+		pthread_cond_signal(&admin->cond);
+	}
+	pthread_mutex_unlock(&admin->lock);
+
+	return err;
+}
+
+int
+xnvme_be_upcie_cplane_serve_admin_cmd(struct xnvme_dev *dev, void *cmd, void *cpl)
 {
 	struct xnvme_be_upcie_state *state;
 	struct nvme_controller *ctrl;
@@ -155,6 +179,7 @@ cplane_serve_admin_main(void *arg)
 
 	for (;;) {
 		struct nvme_cplane_msg reply = {0};
+		struct xnvme_be_upcie_cplane_serve_work work;
 		struct xnvme_be_upcie_cplane_serve_conn *conn;
 
 		pthread_mutex_lock(&admin->lock);
@@ -165,10 +190,16 @@ cplane_serve_admin_main(void *arg)
 			pthread_mutex_unlock(&admin->lock);
 			break;
 		}
-		conn = admin->queue[0];
+		work = admin->queue[0];
 		memmove(&admin->queue[0], &admin->queue[1],
 			sizeof(admin->queue[0]) * (size_t)(--admin->nqueued));
 		pthread_mutex_unlock(&admin->lock);
+
+		if (!work.conn) {
+			work.fn(work.arg, dev);
+			continue;
+		}
+		conn = work.conn;
 
 		if (conn->closing) {
 			xnvme_be_upcie_cplane_serve_conn_release(conn, admin->devidx);
@@ -181,8 +212,8 @@ cplane_serve_admin_main(void *arg)
 
 		switch (conn->msg.op) {
 		case NVME_CPLANE_OP_ADMIN_CMD:
-			reply.result = cplane_serve_admin_cmd(dev, &conn->msg.u.admin_cmd.cmd,
-							      &reply.u.admin_cmd.cpl);
+			reply.result = xnvme_be_upcie_cplane_serve_admin_cmd(
+				dev, &conn->msg.u.admin_cmd.cmd, &reply.u.admin_cmd.cpl);
 			break;
 
 		case NVME_CPLANE_OP_ALLOC_IOQPAIR_AT: {

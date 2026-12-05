@@ -27,7 +27,23 @@ XNVME_STATIC_ASSERT(XNVME_BE_UPCIE_CPLANE_SERVE_DEVS_MAX <= 64,
 		    "XNVME_BE_UPCIE_CPLANE_SERVE_DEVS_MAX exceeds the connection bitmaps")
 
 /**
- * A controller's thread, and the connections waiting on it
+ * Work for a controller's thread: an nvme_cplane connection's request, or `fn`
+ */
+struct xnvme_be_upcie_cplane_serve_work {
+	struct xnvme_be_upcie_cplane_serve_conn *conn; ///< NULL for `fn`
+	void (*fn)(void *arg, struct xnvme_dev *dev);  ///< Run on the thread with no lock held
+	void *arg;
+};
+
+/**
+ * Work one controller's thread holds at once: a request per nvme_cplane connection, and one
+ * item per upcie_ipc connection, which has one command or one release owed at a time
+ */
+#define XNVME_BE_UPCIE_CPLANE_SERVE_WORK_MAX \
+	(XNVME_BE_UPCIE_CPLANE_SERVE_CONNS_MAX + UPCIE_SERVER_CONNS_MAX)
+
+/**
+ * A controller's thread, and the work waiting on it
  *
  * The one thread per controller is what serialises the requests that reach
  * that controller's admin queue.
@@ -36,7 +52,7 @@ struct xnvme_be_upcie_cplane_serve_admin {
 	pthread_t tid;
 	pthread_mutex_t lock; ///< Guards `queue`, `nqueued` and `stop`
 	pthread_cond_t cond;
-	struct xnvme_be_upcie_cplane_serve_conn *queue[XNVME_BE_UPCIE_CPLANE_SERVE_CONNS_MAX];
+	struct xnvme_be_upcie_cplane_serve_work queue[XNVME_BE_UPCIE_CPLANE_SERVE_WORK_MAX];
 	int nqueued;
 	int stop;
 	int started;
@@ -69,6 +85,24 @@ extern struct xnvme_be_upcie_cplane_serve_state {
  * this for every request.
  */
 extern pthread_mutex_t g_upcie_cplane_serve_lock;
+
+/**
+ * Run `fn(arg, dev)` on the thread of controller `devidx`, after the work queued before it
+ *
+ * @return 0 on success, -ENODEV for a controller the server does not serve, -ENOSPC when the
+ *         thread holds as much work as it can
+ */
+int
+xnvme_be_upcie_cplane_serve_post(int devidx, void (*fn)(void *arg, struct xnvme_dev *dev),
+				 void *arg);
+
+/**
+ * Run an admin command on the admin queue of `dev`, under xnvme_lock()
+ *
+ * @return 0 when the command completed, its status in `cpl`; negative errno when it did not
+ */
+int
+xnvme_be_upcie_cplane_serve_admin_cmd(struct xnvme_dev *dev, void *cmd, void *cpl);
 
 #endif /* XNVME_BE_UPCIE_ENABLED */
 #endif /* __INTERNAL_XNVME_BE_UPCIE_CPLANE_SERVE_H */
