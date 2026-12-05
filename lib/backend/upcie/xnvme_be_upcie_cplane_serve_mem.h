@@ -44,6 +44,9 @@ struct xnvme_be_upcie_cplane_registration {
 	int region;   ///< -1 when there is none
 	int dev;      ///< The device of the range it was made through
 	int file_map; ///< -1 when IOMMU_IOAS_MAP_FILE did not map it
+
+	/** The server's copy of the description; clients can write the one in the heap */
+	struct hostmem_shared_desc *desc;
 };
 
 int

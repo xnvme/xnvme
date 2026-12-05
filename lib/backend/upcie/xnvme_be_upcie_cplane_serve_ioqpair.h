@@ -16,6 +16,8 @@ struct xnvme_be_upcie_cplane_serve_ioqpair {
 	struct xnvme_be_upcie_qpair_offsets offsets; ///< Where the heap holds it
 	int foreign;                                 ///< In client memory
 	int dev;                                     ///< Index of its controller
+	int in_reg;                                  ///< Lies in a client registration
+	uint64_t reg_desc_offset;                    ///< That registration, where in_reg
 };
 
 /**

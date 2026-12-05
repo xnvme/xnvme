@@ -1302,3 +1302,111 @@ def test_a_registration_going_away_leaves_other_clients_alone(
     )
     assert not err, f"B did not outlive A's registration: {state.output()!r}"
     assert "survived" in state.output()
+
+
+# Registers a udmabuf, places an I/O queue pair in it, and checks what `check`
+# names: "description", that the server resolves the queue's addresses from its
+# own copy of the registration's description, so a client overwriting the copy
+# in the heap does not move the queue; "busy", that the registration cannot be
+# given back while the queue lives in it.
+_QUEUE_IN_REG_PY = r"""
+import fcntl, mmap, os, socket, struct, sys
+
+path, check, nbytes = sys.argv[1], sys.argv[2], 2 * 1024 * 1024
+MSG, HDR, EBUSY = 104, 24, 16
+
+def msg(op):
+    m = bytearray(MSG)
+    m[0:HDR] = struct.pack("<IIiIII", op, 2, 0, 0, 0, 0)
+    return m
+
+def ask(s, m, fds=()):
+    if fds:
+        socket.send_fds(s, [bytes(m)], list(fds))
+    else:
+        s.sendall(bytes(m))
+    r, rfds, _, _ = socket.recv_fds(s, MSG, 4)
+    if len(r) != MSG:
+        raise ConnectionError(f"reply of {len(r)} bytes")
+    return r, rfds
+
+def result(r):
+    return struct.unpack("<i", r[8:12])[0]
+
+s = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+s.settimeout(10)
+s.connect(path)
+
+r, fds = ask(s, msg(1))  # INIT_CONNECTION
+assert result(r) == 0, f"could not initialise; result({result(r)})"
+heap_nbytes = struct.unpack("<Q", r[HDR + 24 : HDR + 32])[0]
+heap = mmap.mmap(fds[0], heap_nbytes, mmap.MAP_SHARED, mmap.PROT_READ | mmap.PROT_WRITE)
+
+memfd = os.memfd_create("homi-queue-in-reg", os.MFD_ALLOW_SEALING)
+os.ftruncate(memfd, nbytes)
+fcntl.fcntl(memfd, fcntl.F_ADD_SEALS, fcntl.F_SEAL_SHRINK)
+udev = os.open("/dev/udmabuf", os.O_RDWR)
+create = bytearray(struct.pack("<IIQQ", memfd, 0x01, 0, nbytes))
+dmabuf = fcntl.ioctl(udev, 0x40187542, create, True)  # UDMABUF_CREATE
+
+m = msg(8)  # REGISTER_MEM
+m[HDR : HDR + 8] = struct.pack("<Q", nbytes)
+m[HDR + 16 : HDR + 20] = struct.pack("<I", 4096)
+r, _ = ask(s, m, [dmabuf])
+assert result(r) == 0, f"could not register; result({result(r)})"
+offset = struct.unpack("<Q", r[HDR + 8 : HDR + 16])[0]
+
+if check == "description":
+    heap[offset + 8 : offset + 16] = struct.pack("<Q", 0)  # hostmem_shared_desc.nbytes
+
+m = msg(10)  # ALLOC_IOQPAIR_AT
+m[HDR + 32 : HDR + 58] = struct.pack("<QQQH", offset, 0, 64 * 1024, 32)
+r, _ = ask(s, m)
+assert result(r) == 0, f"no queue placed in the registration; result({result(r)})"
+qid = struct.unpack("<I", r[HDR + 24 : HDR + 28])[0]
+
+unreg = msg(9)  # UNREGISTER_MEM
+unreg[HDR + 8 : HDR + 16] = struct.pack("<Q", offset)
+if check == "busy":
+    r, _ = ask(s, unreg)
+    assert result(r) == -EBUSY, f"unregistered under a live queue; result({result(r)})"
+
+m = msg(3)  # FREE_IOQPAIR
+m[HDR : HDR + 4] = struct.pack("<I", qid)
+r, _ = ask(s, m)
+assert result(r) == 0, f"could not free qid({qid}); result({result(r)})"
+
+r, _ = ask(s, unreg)
+assert result(r) == 0, f"could not unregister once the queue was gone; result({result(r)})"
+
+print("passed")
+"""
+
+
+@pytest.mark.parametrize("check", ["description", "busy"])
+@xnvme_parametrize(labels=["pcie"], opts=["be"])
+def test_a_queue_in_a_registration_is_out_of_the_clients_reach(
+    cijoe, device, be_opts, cli_args, check
+):
+    """
+    A queue placed in client memory goes where the server registered it, and
+    the registration stays while the queue does
+
+    The description a client resolves its registration through lies in the
+    heap, which the client maps writable. Host memory through udmabuf, so no
+    GPU is needed, but dmabuf_import is: without it no registration succeeds.
+    """
+
+    homi_id = _served(cijoe, be_opts)
+
+    err, _ = cijoe.run("test -c /dev/udmabuf && test -c /dev/dmabuf_import")
+    if err:
+        pytest.skip(reason="Requires /dev/udmabuf and the dmabuf_import module")
+
+    script = base64.b64encode(_QUEUE_IN_REG_PY.encode()).decode()
+    err, state = cijoe.run(
+        f"echo {script} | base64 -d > /tmp/homi-queue-in-reg.py"
+        f" && python3 /tmp/homi-queue-in-reg.py {_sock(homi_id)} {check}"
+    )
+    assert not err, f"the check of {check} failed: {state.output()!r}"
+    assert "passed" in state.output()
