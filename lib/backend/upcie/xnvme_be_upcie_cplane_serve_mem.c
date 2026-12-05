@@ -19,7 +19,8 @@
 #include <xnvme_be_upcie_cplane_serve_mem.h>
 #include <xnvme_lock.h>
 
-/* Client payloads are carved from granules of their own, apart from queue memory */
+/* Client payloads are carved from granules of their own, apart from queue memory; the granules
+ * are guarded by g_upcie_rte.mem.lock, as the heap is */
 #define PAYLOAD_GRANULE (2ULL * 1024 * 1024)
 
 /*
@@ -132,9 +133,9 @@ xnvme_be_upcie_cplane_serve_buf_alloc(size_t nbytes, size_t align, uint64_t *off
 {
 	int err;
 
-	xnvme_lock();
+	pthread_mutex_lock(&g_upcie_rte.mem.lock);
 	err = _xnvme_be_upcie_cplane_serve_buf_alloc(nbytes, align, offset, alloc_nbytes);
-	xnvme_unlock();
+	pthread_mutex_unlock(&g_upcie_rte.mem.lock);
 
 	return err;
 }
@@ -174,9 +175,9 @@ xnvme_be_upcie_cplane_serve_buf_free(uint64_t offset)
 {
 	int err;
 
-	xnvme_lock();
+	pthread_mutex_lock(&g_upcie_rte.mem.lock);
 	err = _xnvme_be_upcie_cplane_serve_buf_free(offset);
-	xnvme_unlock();
+	pthread_mutex_unlock(&g_upcie_rte.mem.lock);
 
 	return err;
 }

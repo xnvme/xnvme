@@ -23,6 +23,27 @@
  * translator, so the same allocation works whichever way the target is
  * attached; the caller hands the returned VA to the device as a PRP later.
  */
+int
+xnvme_be_upcie_heap_alloc(size_t nbytes, size_t align, size_t *offset)
+{
+	int err;
+
+	pthread_mutex_lock(&g_upcie_rte.mem.lock);
+	err = dmamem_heap_alloc_aligned(&g_upcie_rte.mem.heap, nbytes,
+					align ? align : g_upcie_rte.mem.heap.alignment, offset);
+	pthread_mutex_unlock(&g_upcie_rte.mem.lock);
+
+	return err;
+}
+
+void
+xnvme_be_upcie_heap_free(size_t offset)
+{
+	pthread_mutex_lock(&g_upcie_rte.mem.lock);
+	dmamem_heap_free(&g_upcie_rte.mem.heap, offset);
+	pthread_mutex_unlock(&g_upcie_rte.mem.lock);
+}
+
 static void *
 xnvme_be_upcie_buf_alloc(const struct xnvme_dev *dev, size_t nbytes, uint64_t *phys)
 {
@@ -37,7 +58,7 @@ xnvme_be_upcie_buf_alloc(const struct xnvme_dev *dev, size_t nbytes, uint64_t *p
 		return xnvme_be_upcie_cplane_buf_alloc(state ? state->ctrlr : NULL, nbytes, phys);
 	}
 
-	err = dmamem_heap_alloc(&g_upcie_rte.mem.heap, nbytes, &offset);
+	err = xnvme_be_upcie_heap_alloc(nbytes, 0, &offset);
 	if (err) {
 		errno = -err;
 		return NULL;
@@ -45,7 +66,7 @@ xnvme_be_upcie_buf_alloc(const struct xnvme_dev *dev, size_t nbytes, uint64_t *p
 
 	buf = dmamem_heap_at_va(&g_upcie_rte.mem.heap, offset);
 	if (!buf) {
-		dmamem_heap_free(&g_upcie_rte.mem.heap, offset);
+		xnvme_be_upcie_heap_free(offset);
 		errno = EFAULT;
 		return NULL;
 	}
@@ -75,7 +96,7 @@ xnvme_be_upcie_buf_free(const struct xnvme_dev *dev, void *buf)
 	}
 
 	offset = (size_t)((char *)buf - (char *)g_upcie_rte.mem.dmem->cpu_va);
-	dmamem_heap_free(&g_upcie_rte.mem.heap, offset);
+	xnvme_be_upcie_heap_free(offset);
 }
 
 static int

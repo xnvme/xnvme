@@ -121,18 +121,19 @@ the head with no record of who submitted and a submission does not check that
 the answer it takes is its own. One thread draining a queue of pending work is
 what serialises it, so no lock is needed over it.
 
-Two locks are involved. The server's own lock guards the connection table and
-is never held across an admin command. The heap and the admin queues are
-guarded by the library lock, `xnvme_lock()`, as in any process using xNVMe,
-and an admin command holds it for as long as it runs. The reader takes the
-library lock to answer a buffer request, so while a Format runs, the first
-buffer request stops the reader and with it every client of the server, until
-the Format completes.
+Three locks are involved. The server's own lock guards the connection table
+and is never held across an admin command. The library lock, `xnvme_lock()`,
+serialises the admin queue, as in any process using xNVMe, and an admin command
+holds it for as long as it runs. The heap and the controllers' queue
+identifiers have a lock of their own, held only while memory or an identifier
+is taken or given back, so the reader answers a buffer request while a Format
+runs.
 
-Creating and deleting a queue holds both locks, because allocating the memory
-and telling the controller about it are made in one call and the allocation
-is the heap's. So the reader can also be held for a Create or a Delete round
-trip.
+Creating a queue takes the heap lock to allocate the queue's memory and
+identifier, and then the library lock to send the Create commands; deleting a
+queue sends the Delete commands first and frees afterwards. Both happen on the
+controller's thread. Registering client memory still takes the library lock on
+the reader, so a registration waits for a running admin command to complete.
 
 The number of connections a server will hold at once is bounded, and by a
 constant, since nothing about the hardware predicts it: a connection is a

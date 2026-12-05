@@ -82,6 +82,44 @@ int
 xnvme_be_upcie_ctrlr_qpair_create_at(struct xnvme_dev *dev, uint64_t sq_addr, uint64_t cq_addr,
 				     uint16_t depth, uint32_t *qid);
 
+/**
+ * Allocate `nbytes` of g_upcie_rte.mem.heap under g_upcie_rte.mem.lock
+ *
+ * @param align A power of two the offset is a multiple of; 0 for the heap's alignment
+ *
+ * @return 0 on success, negative errno on error
+ */
+int
+xnvme_be_upcie_heap_alloc(size_t nbytes, size_t align, size_t *offset);
+
+/** Free what xnvme_be_upcie_heap_alloc() gave, under g_upcie_rte.mem.lock */
+void
+xnvme_be_upcie_heap_free(size_t offset);
+
+/**
+ * Create an I/O queue pair of `depth` entries on `ctrl`, its memory and qid taken under
+ * g_upcie_rte.mem.lock and its create commands submitted without it
+ *
+ * @param sq_iova Where the SQ is, 0 for the SQ in the heap
+ * @param cq_iova Where the CQ is, 0 for the CQ in the heap
+ *
+ * @return 0 on success, negative errno on error
+ */
+int
+xnvme_be_upcie_qpair_create(struct nvme_controller *ctrl, struct nvme_qpair *qp, uint16_t depth,
+			    size_t *sq_offset, size_t *cq_offset, size_t *prp_offset,
+			    uint64_t sq_iova, uint64_t cq_iova);
+
+/**
+ * Delete a pair from xnvme_be_upcie_qpair_create(), and free its memory and qid
+ *
+ * @return 0 on success; on a failed delete a negative errno, keeping the memory and qid, since
+ *         the controller may still reach them
+ */
+int
+xnvme_be_upcie_qpair_delete(struct nvme_controller *ctrl, struct nvme_qpair *qp, size_t sq_offset,
+			    size_t cq_offset, size_t prp_offset);
+
 /** Delete a pair from xnvme_be_upcie_ctrlr_qpair_create_at(); its memory is the caller's */
 int
 xnvme_be_upcie_ctrlr_qpair_delete_id(struct xnvme_dev *dev, uint32_t qid);
@@ -97,6 +135,11 @@ struct xnvme_be_upcie_rte_mem {
 	struct dmamem_heap heap;
 	int dmem_alive; ///< Whether dmem is set
 	int heap_alive; ///< Whether heap is initialized
+	/**
+	 * Guards heap and the controllers' qid bitmaps. Nothing else is done while it is held, so
+	 * no admin command runs under it and a server may take it under its own lock.
+	 */
+	pthread_mutex_t lock;
 };
 
 /**

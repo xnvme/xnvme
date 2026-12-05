@@ -64,9 +64,9 @@ _xnvme_be_upcie_cplane_share_get(struct xnvme_dev *dev, struct xnvme_be_upcie_cp
 			      ? hostmem_shared_desc_nbytes(g_upcie_rte.aspace.mem.hp.nphys)
 			      : sizeof(struct hostmem_shared_desc);
 
-	err = dmamem_heap_alloc(&g_upcie_rte.mem.heap, desc_nbytes, &desc_offset);
+	err = xnvme_be_upcie_heap_alloc(desc_nbytes, 0, &desc_offset);
 	if (err) {
-		XNVME_DEBUG("FAILED: dmamem_heap_alloc(desc); err(%d)", err);
+		XNVME_DEBUG("FAILED: xnvme_be_upcie_heap_alloc(desc); err(%d)", err);
 		return err;
 	}
 
@@ -116,7 +116,7 @@ _xnvme_be_upcie_cplane_share_get(struct xnvme_dev *dev, struct xnvme_be_upcie_cp
 	return 0;
 
 failed:
-	dmamem_heap_free(&g_upcie_rte.mem.heap, desc_offset);
+	xnvme_be_upcie_heap_free(desc_offset);
 
 	return err;
 }
@@ -144,7 +144,7 @@ _xnvme_be_upcie_cplane_share_put(struct xnvme_be_upcie_cplane_share *share)
 		return;
 	}
 
-	dmamem_heap_free(&g_upcie_rte.mem.heap, share->desc_offset);
+	xnvme_be_upcie_heap_free(share->desc_offset);
 
 	memset(share, 0, sizeof(*share));
 }

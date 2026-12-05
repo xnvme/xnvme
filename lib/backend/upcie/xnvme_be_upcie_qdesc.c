@@ -179,10 +179,9 @@ _queue_init_mirrored(struct xnvme_queue *queue, void *cq, void *mirror)
 		XNVME_DEBUG("FAILED: the completion queue; err(%d)", err);
 		return err;
 	}
-	err = nvme_controller_create_io_qpair_cq_iova(
-		state->ctrlr->ctrl, &upcie_queue->qpair, depth, &g_upcie_rte.mem.heap,
-		&upcie_queue->offsets.sq, &upcie_queue->offsets.cq, &upcie_queue->offsets.prp,
-		cq_iova);
+	err = xnvme_be_upcie_qpair_create(state->ctrlr->ctrl, &upcie_queue->qpair, depth,
+					  &upcie_queue->offsets.sq, &upcie_queue->offsets.cq,
+					  &upcie_queue->offsets.prp, 0, cq_iova);
 	if (err) {
 		XNVME_DEBUG("FAILED: creating a queue of %u; err(%d)", depth, err);
 		return err;

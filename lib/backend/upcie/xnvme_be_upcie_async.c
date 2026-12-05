@@ -30,10 +30,10 @@ xnvme_be_upcie_queue_init(struct xnvme_queue *queue, int opts)
 		err = xnvme_be_upcie_cplane_alloc_qpair(state->ctrlr, &upcie_queue->qpair,
 							queue->base.capacity + 1);
 	} else {
-		err = nvme_controller_create_io_qpair(
+		err = xnvme_be_upcie_qpair_create(
 			state->ctrlr->ctrl, &upcie_queue->qpair, queue->base.capacity + 1,
-			&g_upcie_rte.mem.heap, &upcie_queue->offsets.sq, &upcie_queue->offsets.cq,
-			&upcie_queue->offsets.prp);
+			&upcie_queue->offsets.sq, &upcie_queue->offsets.cq,
+			&upcie_queue->offsets.prp, 0, 0);
 	}
 	if (err) {
 		XNVME_DEBUG("FAILED: creating a queue of %u; err(%d)", queue->base.capacity + 1,
@@ -53,9 +53,9 @@ xnvme_be_upcie_queue_term(struct xnvme_queue *queue)
 	if (g_upcie_rte.connection.alive) {
 		xnvme_be_upcie_cplane_free_qpair(state->ctrlr, &upcie_queue->qpair);
 	} else {
-		nvme_controller_delete_io_qpair(state->ctrlr->ctrl, &upcie_queue->qpair,
-						&g_upcie_rte.mem.heap, upcie_queue->offsets.sq,
-						upcie_queue->offsets.cq, upcie_queue->offsets.prp);
+		xnvme_be_upcie_qpair_delete(state->ctrlr->ctrl, &upcie_queue->qpair,
+					    upcie_queue->offsets.sq, upcie_queue->offsets.cq,
+					    upcie_queue->offsets.prp);
 	}
 
 	return 0;

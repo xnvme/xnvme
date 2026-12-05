@@ -38,11 +38,10 @@ _xnvme_be_upcie_cplane_serve_ioqpair_alloc(struct xnvme_dev *dev, uint16_t depth
 	ctrl = state->ctrlr->ctrl;
 
 	memset(held, 0, sizeof(*held));
-	err = nvme_controller_create_io_qpair(ctrl, &held->qpair, depth, &g_upcie_rte.mem.heap,
-					      &held->offsets.sq, &held->offsets.cq,
-					      &held->offsets.prp);
+	err = xnvme_be_upcie_qpair_create(ctrl, &held->qpair, depth, &held->offsets.sq,
+					  &held->offsets.cq, &held->offsets.prp, 0, 0);
 	if (err) {
-		XNVME_DEBUG("FAILED: nvme_controller_create_io_qpair(); err(%d)", err);
+		XNVME_DEBUG("FAILED: xnvme_be_upcie_qpair_create(); err(%d)", err);
 		return err;
 	}
 
@@ -88,9 +87,8 @@ _xnvme_be_upcie_cplane_serve_ioqpair_free(struct xnvme_dev *dev,
 	if (held->foreign) {
 		err = xnvme_be_upcie_ctrlr_qpair_delete_id(dev, held->qpair.qid);
 	} else {
-		err = nvme_controller_delete_io_qpair(ctrl, &held->qpair, &g_upcie_rte.mem.heap,
-						      held->offsets.sq, held->offsets.cq,
-						      held->offsets.prp);
+		err = xnvme_be_upcie_qpair_delete(ctrl, &held->qpair, held->offsets.sq,
+						  held->offsets.cq, held->offsets.prp);
 	}
 	memset(held, 0, sizeof(*held));
 
@@ -156,11 +154,10 @@ _xnvme_be_upcie_cplane_serve_ioqpair_alloc_cq_at(struct xnvme_dev *dev, uint64_t
 	ctrl = state->ctrlr->ctrl;
 
 	memset(held, 0, sizeof(*held));
-	err = nvme_controller_create_io_qpair_cq_iova(
-		ctrl, &held->qpair, depth, &g_upcie_rte.mem.heap, &held->offsets.sq,
-		&held->offsets.cq, &held->offsets.prp, cq_addr);
+	err = xnvme_be_upcie_qpair_create(ctrl, &held->qpair, depth, &held->offsets.sq,
+					  &held->offsets.cq, &held->offsets.prp, 0, cq_addr);
 	if (err) {
-		XNVME_DEBUG("FAILED: nvme_controller_create_io_qpair_cq_iova(); err(%d)", err);
+		XNVME_DEBUG("FAILED: xnvme_be_upcie_qpair_create(); err(%d)", err);
 		return err;
 	}
 
