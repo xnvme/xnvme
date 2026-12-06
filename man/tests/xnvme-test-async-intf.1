@@ -24,7 +24,7 @@ Create a queue, read 'qdepth' LBAs through it and tear it down, 'count' times
 .TP
 .B
 \fBxnvme-test-async-intf-create_io_delete\fP(1)
-As init_io_term, with the queues from \fBxnvme_queue_create\fP() and deleted with \fBxnvme_queue_delete\fP()
+As init_io_term, with the queues from \fBxnvme_queue_create\fP(), described by \fBxnvme_queue_get_info\fP(), and deleted with \fBxnvme_queue_delete\fP()
 .TP
 .B
 \fBxnvme-test-async-intf-init_exhaust\fP(1)

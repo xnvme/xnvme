@@ -169,6 +169,22 @@ _init_io_term(struct xnvme_cli *cli, int create)
 			goto exit;
 		}
 		xnvme_queue_set_cb(queue, cb_count, &completed);
+		if (create) {
+			struct xnvme_queue_info info;
+
+			err = xnvme_queue_get_info(queue, &info);
+			if (!err && ((info.iface == XNVME_QUEUE_IFACE_OTHER) ||
+				     (info.capacity != qd) || info.external)) {
+				xnvme_cli_pinf("FAILED: iface(%u) capacity(%u) external(%u)",
+					       info.iface, info.capacity, info.external);
+				err = -EIO;
+			}
+			if (err) {
+				xnvme_cli_perr("xnvme_queue_get_info()", err);
+				xnvme_queue_delete(queue);
+				goto exit;
+			}
+		}
 
 		for (uint64_t i = 0; i < qd; ++i) {
 			struct xnvme_cmd_ctx *ctx = xnvme_queue_get_cmd_ctx(queue);
@@ -1232,8 +1248,8 @@ static struct xnvme_cli_sub g_subs[] = {
 	{
 		"create_io_delete",
 		"As init_io_term, with xnvme_queue_create() and xnvme_queue_delete()",
-		"As init_io_term, with the queues from xnvme_queue_create() and deleted with "
-		"xnvme_queue_delete()",
+		"As init_io_term, with the queues from xnvme_queue_create(), described by "
+		"xnvme_queue_get_info(), and deleted with xnvme_queue_delete()",
 		test_create_io_delete,
 		{
 			{XNVME_CLI_OPT_POSA_TITLE, XNVME_CLI_SKIP},

@@ -24,7 +24,7 @@
 #define NSLOTS 64
 #define SLOT_NBYTES (64 * 1024)
 #define HOST_SLOT_NBYTES (16 * 1024)
-#define CAPACITY_MAX 1023
+#define CAPACITY_MAX 512
 #define QSTRUCT_OFFSET (32 * 1024)
 #define DOORBELL_OFFSET 0x1000
 #define DOORBELL_NBYTES 4096
@@ -77,7 +77,8 @@ struct xnvme_cuda_mirror {
 struct qrec {
 	struct xnvme_cuda_queue *queue; ///< NULL when the entry is free
 	struct xnvme_dev *dev;
-	struct xnvme_queue_desc desc;
+	struct xnvme_queue *xq; ///< The external queue at the controller
+	struct xnvme_queue_info info;
 	int sq_slot;
 	int cq_slot;
 };
@@ -487,9 +488,10 @@ xnvme_cuda_queue_create(struct xnvme_dev *dev, uint32_t capacity, struct xnvme_c
 	struct xnvme_cuda_queue host = {};
 	struct devreg *reg = NULL;
 	struct qrec *rec = NULL;
-	int created = 0, db = 0, err;
+	int db = 0, err;
 
-	if (!dev || !queue || !capacity || capacity > CAPACITY_MAX) {
+	if (!dev || !queue || !capacity || capacity > CAPACITY_MAX ||
+	    (capacity & (capacity - 1))) {
 		return -EINVAL;
 	}
 	if (!_is_upcie(dev)) {
@@ -534,17 +536,23 @@ xnvme_cuda_queue_create(struct xnvme_dev *dev, uint32_t capacity, struct xnvme_c
 		err = -errno;
 		goto failed;
 	}
-	err = xnvme_queue_desc_create(dev, (void *)_vslot(rec->sq_slot),
-				      (void *)_vslot(rec->cq_slot), capacity + 1, &rec->desc);
+	{
+		struct xnvme_queue_opts qopts = {};
+
+		qopts.capacity = capacity;
+		qopts.external = true;
+		qopts.sq = (void *)_vslot(rec->sq_slot);
+		qopts.cq = (void *)_vslot(rec->cq_slot);
+		err = xnvme_queue_create(dev, &qopts, &rec->xq);
+	}
 	if (err) {
-		DBG("FAILED: xnvme_queue_desc_create(); err(%d)", err);
-		err = err == -ENOSYS ? -ENOTSUP : err;
+		DBG("FAILED: xnvme_queue_create(external); err(%d)", err);
+		rec->xq = NULL;
 		goto failed;
 	}
-	created = 1;
-	if (rec->desc.cqdb + 4 > DOORBELL_NBYTES) {
-		DBG("FAILED: the doorbells of queue(%u) lie past the page", rec->desc.qid);
-		err = -EPROTO;
+	err = xnvme_queue_get_info(rec->xq, &rec->info);
+	if (err) {
+		DBG("FAILED: xnvme_queue_get_info(); err(%d)", err);
 		goto failed;
 	}
 	err = _doorbells_get(reg);
@@ -555,11 +563,11 @@ xnvme_cuda_queue_create(struct xnvme_dev *dev, uint32_t capacity, struct xnvme_c
 
 	host.sq = (void *)_vslot(rec->sq_slot);
 	host.cq = (void *)_vslot(rec->cq_slot);
-	host.sqdb = (void *)(reg->db + rec->desc.sqdb);
-	host.cqdb = (void *)(reg->db + rec->desc.cqdb);
-	host.qid = rec->desc.qid;
-	host.depth = (uint16_t)rec->desc.depth;
-	host.phase = (uint8_t)rec->desc.phase;
+	host.sqdb = (void *)(reg->db + rec->info.nvme.sqdb);
+	host.cqdb = (void *)(reg->db + rec->info.nvme.cqdb);
+	host.qid = rec->info.nvme.qid;
+	host.depth = (uint16_t)rec->info.nvme.depth;
+	host.phase = (uint8_t)rec->info.nvme.phase;
 	host.timeout_ms = TIMEOUT_MS;
 	rec->queue = (struct xnvme_cuda_queue *)(_vslot(rec->cq_slot) + QSTRUCT_OFFSET);
 	if (cuMemcpyHtoD((CUdeviceptr)rec->queue, &host, sizeof(host)) != CUDA_SUCCESS) {
@@ -574,8 +582,8 @@ failed:
 	if (db) {
 		_doorbells_put(reg);
 	}
-	if (created) {
-		xnvme_queue_desc_delete(dev, &rec->desc);
+	if (rec && rec->xq) {
+		xnvme_queue_delete(rec->xq);
 	}
 	if (reg) {
 		_devreg_put(reg);
@@ -620,7 +628,7 @@ xnvme_cuda_queue_delete(struct xnvme_dev *dev, struct xnvme_cuda_queue *queue)
 		goto exit;
 	}
 
-	err = xnvme_queue_desc_delete(dev, &rec->desc);
+	err = xnvme_queue_delete(rec->xq);
 	for (int i = 0; i < NDEVS; ++i) {
 		if (g.devs[i].dev == dev) {
 			_doorbells_put(&g.devs[i]);
@@ -698,7 +706,8 @@ xnvme_cuda_mirror_create(struct xnvme_dev *dev, struct xnvme_queue_opts *opts,
 	uint32_t depth;
 	int err;
 
-	if (!dev || !opts || !mirror || !opts->capacity || opts->capacity > CAPACITY_MAX) {
+	if (!dev || !opts || !mirror || !opts->capacity || opts->capacity > CAPACITY_MAX ||
+	    (opts->capacity & (opts->capacity - 1))) {
 		return -EINVAL;
 	}
 	if (!_is_upcie(dev)) {

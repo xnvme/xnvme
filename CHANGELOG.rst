@@ -37,6 +37,15 @@ the CUDA or HIP runtime. GPU-initiated and GPU-assisted I/O move to
     completion queue in memory the caller registered.
     ``xnvme_queue_init()`` and ``xnvme_queue_term()`` remain while callers
     move to them
+  - ``struct xnvme_queue_opts`` has ``external`` for a queue pair another
+    device drives. ``xnvme_queue_get_info()`` describes a queue of any
+    backend in a ``struct xnvme_queue_info``: its interface, as an ``enum
+    xnvme_queue_iface``, its capacity and options, and, on upcie, the NVMe
+    queue pair laid out as uPCIe's ``struct nvme_qpair_info``. For an
+    external queue it also describes the queue memory and the page of
+    doorbells in a ``struct xnvme_mem_info`` each, laid out as uPCIe's
+    ``struct upcie_mem_info``, with the dma-buf another device imports them
+    from
   - ``enum xnvme_queue_opts`` is renamed ``enum xnvme_queue_flags``, since
     the struct takes the name; the constants keep their names and values
   - ``libxnvme_cuda.h`` is removed from libxnvme, with
@@ -71,9 +80,9 @@ the CUDA or HIP runtime. GPU-initiated and GPU-assisted I/O move to
 
   - ``libxnvme-cuda`` and its header ``xnvme_cuda.h`` are added, built with
     ``with-cuda`` where ``nvcc`` is found, with the pkg-config name
-    ``xnvme-cuda``. ``xnvme_cuda_queue_create()`` places a queue pair in VRAM
-    with ``xnvme_queue_desc_create()`` for a CUDA kernel to drive, with the
-    device functions of ``xnvme_cuda.h``. ``xnvme_cuda_mirror_create()`` fills
+    ``xnvme-cuda``. ``xnvme_cuda_queue_create()`` creates an external queue
+    in VRAM for a CUDA kernel to drive with the device functions of
+    ``xnvme_cuda.h``. ``xnvme_cuda_mirror_create()`` fills
     ``cq`` and ``cq_mirror`` of ``struct xnvme_queue_opts`` for a queue whose
     completions the controller writes to VRAM and a resident kernel copies to
     host memory. Both run on ``upcie`` for a controller the process opened

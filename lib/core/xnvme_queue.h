@@ -32,10 +32,16 @@ struct xnvme_cmd_ctx_entry {
 };
 XNVME_STATIC_ASSERT(sizeof(struct xnvme_cmd_ctx_entry) == 128, "Incorrect size")
 
+/**
+ * In xnvme_queue_base.opts beside the ::xnvme_queue_flags: the queue was created with 'external'
+ * in its ::xnvme_queue_opts, and xNVMe submits and reaps nothing on it
+ */
+#define XNVME_QUEUE_EXTERNAL (0x1 << 15)
+
 struct xnvme_queue_base {
 	struct xnvme_dev *dev; ///< Device on which the queue operates
 	uint16_t capacity;     ///< Maximum number of outstanding commands
-	uint16_t opts;         ///< The ::xnvme_queue_opts the queue was initialized with
+	uint16_t opts;         ///< The ::xnvme_queue_flags, and ::XNVME_QUEUE_EXTERNAL
 	uint32_t outstanding;  ///< Number of currently outstanding commands
 	SLIST_HEAD(, xnvme_cmd_ctx_entry) pool;
 };

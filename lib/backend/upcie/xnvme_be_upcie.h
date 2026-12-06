@@ -38,7 +38,8 @@ struct xnvme_queue_upcie {
 	struct xnvme_be_upcie_qpair_offsets offsets;
 	uint64_t served_gone_ns; ///< When the server was found gone; 0 while it answers
 	uint32_t pokes_idle;     ///< Pokes since the last completion
-	uint8_t _rvds[140];
+	int32_t doorbells_fd;    ///< An external queue's doorbell dma-buf; -1 when there is none
+	uint8_t _rvds[136];
 };
 XNVME_STATIC_ASSERT(sizeof(struct xnvme_queue_upcie) == XNVME_BE_QUEUE_STATE_NBYTES,
 		    "Incorrect size")
@@ -300,6 +301,13 @@ xnvme_be_upcie_dmem_of(struct dmamem *dmem, void *buf);
 int
 xnvme_be_upcie_mem_iova_contiguous(void *vaddr, size_t nbytes, uint64_t *iova);
 
+/**
+ * Describe [vaddr, vaddr + nbytes): DEVICE with the dma-buf it was registered from when it lies in
+ * a dma-buf registration, HOST otherwise
+ */
+int
+xnvme_be_upcie_mem_describe(void *vaddr, size_t nbytes, struct xnvme_mem_info *info);
+
 /** The dmamem every payload of `dvec` translates through, as xnvme_be_upcie_dmem_of() gives it;
  * NULL when they translate through different ones */
 struct dmamem *
@@ -349,6 +357,9 @@ xnvme_be_upcie_queue_init(struct xnvme_queue *queue, int opts);
  */
 int
 xnvme_be_upcie_queue_init_placed(struct xnvme_queue *queue, const struct xnvme_queue_opts *opts);
+
+int
+xnvme_be_upcie_queue_get_info(struct xnvme_queue *queue, struct xnvme_queue_info *info);
 int
 xnvme_be_upcie_queue_term(struct xnvme_queue *queue);
 int

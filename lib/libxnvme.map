@@ -331,10 +331,11 @@
 		xnvme_queue_cb;
 		xnvme_queue_set_cb;
 		xnvme_queue_get_completion_fd;
-		xnvme_queue_desc;
-		xnvme_queue_desc_doorbells;
-		xnvme_queue_desc_create;
-		xnvme_queue_desc_delete;
+		xnvme_mem_kind;
+		xnvme_mem_info;
+		xnvme_queue_iface;
+		xnvme_queue_info;
+		xnvme_queue_get_info;
 
 		# libxnvme_scan.h
 		xnvme_scan_cb;

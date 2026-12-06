@@ -49,6 +49,13 @@ struct xnvme_queue_opts {
 	bool sqpoll; ///< The backend polls for submissions
 
 	/**
+	 * Another device drives the queue pair, for example a kernel on a GPU, with what
+	 * xnvme_queue_get_info() gives. xNVMe creates and deletes the pair and submits and reaps
+	 * nothing on it. Requires 'sq' and 'cq', and no 'cq_mirror'.
+	 */
+	bool external;
+
+	/**
 	 * Where the submission queue lies, capacity + 1 entries of 64 bytes the CPU writes; NULL
 	 * for xNVMe to allocate it
 	 */
@@ -90,9 +97,11 @@ struct xnvme_queue_opts {
  * @param[out] queue Pointer-pointer to the ::xnvme_queue to create
  *
  * @return On success, 0 is returned. On error, negative `errno` is returned; `-EINVAL` for a
- * capacity out of range, 'cq_mirror' without 'cq', or a placed queue that is not registered,
- * not aligned or not contiguous; `-ENOTSUP` for a placed queue on a backend other than upcie or
- * on a controller served by another process.
+ * capacity out of range, 'cq_mirror' without 'cq', 'external' without both 'sq' and 'cq' or
+ * with 'cq_mirror', or a placed queue that is not registered, not aligned or not contiguous;
+ * `-ENOTSUP` for a placed queue on a backend other than upcie or on a controller served by
+ * another process; `-ERANGE` for an external queue deeper than the controller allows; `-EPROTO`
+ * for an external queue whose doorbells lie outside the first page from SQ0TDBL.
  *
  * @errno
  */
@@ -189,7 +198,7 @@ xnvme_queue_term(struct xnvme_queue *queue);
  *
  * Calls the callback of each completed command, see xnvme_queue_set_cb(). Set 'max' to limit
  * number of completions, 0 means no max. On a queue initialized with ::XNVME_QUEUE_REAP it
- * returns -EINVAL.
+ * returns -EINVAL, and on a queue created with 'external' in its ::xnvme_queue_opts, -EPERM.
  *
  * @param queue Pointer to the ::xnvme_queue to poke for completions
  * @param max The max number of completions to complete
@@ -204,7 +213,8 @@ xnvme_queue_poke(struct xnvme_queue *queue, uint32_t max);
  * Process outstanding commands on the given ::xnvme_queue until it is empty
  *
  * Calls xnvme_queue_poke() until no command is outstanding. On a queue initialized with
- * ::XNVME_QUEUE_REAP it returns -EINVAL, as xnvme_queue_poke() does.
+ * ::XNVME_QUEUE_REAP it returns -EINVAL, and on an external queue -EPERM, as xnvme_queue_poke()
+ * does.
  *
  * @param queue Pointer to the ::xnvme_queue to wait/process commands on
  *
@@ -250,7 +260,8 @@ xnvme_queue_drain(struct xnvme_queue *queue);
  *
  * @return On success, 0 is returned. On error, negative `errno` is returned: -EINTR, -EAGAIN
  * or -EBUSY when the queue is intact and the call is to be repeated, -EINVAL for a queue
- * without ::XNVME_QUEUE_REAP or a 'max' of 0, and any other when the queue failed.
+ * without ::XNVME_QUEUE_REAP or a 'max' of 0, -EPERM for a queue created with 'external' in its
+ * ::xnvme_queue_opts, and any other when the queue failed.
  *
  * @errno partial
  */
@@ -269,7 +280,8 @@ xnvme_queue_reap(struct xnvme_queue *queue, struct xnvme_cmd_ctx **completions, 
  * @param queue Pointer to the ::xnvme_queue to retrieve a command-context for
  *
  * @return On success, a command-context is returned. On error, NULL is returned and `errno` is set
- * to indicate the error.
+ * to indicate the error: `ENOMEM` when every command-context is in use, and `EPERM` on a queue
+ * created with 'external' in its ::xnvme_queue_opts, since xNVMe submits nothing on it.
  */
 struct xnvme_cmd_ctx *
 xnvme_queue_get_cmd_ctx(struct xnvme_queue *queue);
@@ -327,100 +339,128 @@ int
 xnvme_queue_get_completion_fd(struct xnvme_queue *queue);
 
 /**
- * A queue pair that a program other than the CPU drives, as that program needs to know it
+ * The interface through which a queue reaches the device, see ::xnvme_queue_info
  *
- * xnvme_queue_desc_create() fills it in. The program that drives the queue pair, for example a
- * kernel on a GPU, writes submission queue entries into the submission queue, writes the new tail
- * to the doorbell at byte offset 'sqdb' of the dma-buf from xnvme_queue_desc_doorbells(), and
- * reaps completion queue entries, whose phase tag is 'phase' in the first pass over the
- * completion queue and alternates with each pass after it. The doorbell at byte offset 'cqdb'
- * takes the new completion queue head.
+ * One per asynchronous interface that '--async' selects; the values do not change.
  *
- * @struct xnvme_queue_desc
+ * @enum xnvme_queue_iface
  */
-struct xnvme_queue_desc {
-	uint32_t qid;     ///< The identifier of the queue pair at the controller
-	uint32_t depth;   ///< The number of entries in each of the two queues
-	uint32_t sqdb;    ///< Byte offset of the SQ tail doorbell in the doorbell dma-buf
-	uint32_t cqdb;    ///< Byte offset of the CQ head doorbell in the doorbell dma-buf
-	uint32_t phase;   ///< The phase tag of the completions of the first pass, 1
-	uint32_t rsvd[3]; ///< Zero
+enum xnvme_queue_iface {
+	XNVME_QUEUE_IFACE_OTHER           = 0,  ///< An interface added after this enum
+	XNVME_QUEUE_IFACE_NVME_PCIE       = 1,  ///< upcie: an NVMe queue pair; 'nvme' is valid
+	XNVME_QUEUE_IFACE_EMU             = 2,  ///< emu
+	XNVME_QUEUE_IFACE_THRPOOL         = 3,  ///< thrpool
+	XNVME_QUEUE_IFACE_POSIX           = 4,  ///< posix
+	XNVME_QUEUE_IFACE_LIBAIO          = 5,  ///< libaio
+	XNVME_QUEUE_IFACE_IO_URING        = 6,  ///< io_uring
+	XNVME_QUEUE_IFACE_IO_URING_CMD    = 7,  ///< io_uring_cmd
+	XNVME_QUEUE_IFACE_IO_URING_DMABUF = 8,  ///< io_uring_dmabuf
+	XNVME_QUEUE_IFACE_SPDK            = 9,  ///< spdk
+	XNVME_QUEUE_IFACE_LIBVFN          = 10, ///< libvfn
+	XNVME_QUEUE_IFACE_RDMA            = 11, ///< rdma
+	XNVME_QUEUE_IFACE_IOCP            = 12, ///< iocp
+	XNVME_QUEUE_IFACE_IOCP_TH         = 13, ///< iocp_th
+	XNVME_QUEUE_IFACE_IO_RING         = 14, ///< io_ring
+	XNVME_QUEUE_IFACE_KQUEUE          = 15, ///< kqueue
+	XNVME_QUEUE_IFACE_NIL             = 16, ///< nil
 };
 
 /**
- * Export the page of the controller's registers that holds the queue doorbells, as a dma-buf
+ * Where memory lies, see ::xnvme_mem_info
  *
- * The program that drives a queue pair from xnvme_queue_desc_create() imports the dma-buf into its
- * own address space and writes the doorbells at the offsets the ::xnvme_queue_desc names. The CPU
- * cannot map the dma-buf: vfio-pci exports it for importers such as GPUs. Close the file
- * descriptor when it is no longer needed; the importer keeps its own reference.
- *
- * @note Control plane: serialised with the other control-plane calls, not with I/O on the
- * same device, queue or buffer; see Thread Safety in the API documentation
- *
- * @param dev Device handle obtained with xnvme_dev_open_uri()
- * @param[out] nbytes The size of the dma-buf
- *
- * @return On success, the dma-buf file descriptor is returned. On error, negative `errno` is
- * returned; `-ENOSYS` when the backend is not upcie, `-ENOTSUP` when the controller is not
- * attached through a vfio-pci cdev, is served by another process, or the kernel cannot export
- * a BAR as a dma-buf.
- *
- * @errno
+ * @enum xnvme_mem_kind
  */
-int
-xnvme_queue_desc_doorbells(struct xnvme_dev *dev, size_t *nbytes);
+enum xnvme_mem_kind {
+	XNVME_MEM_KIND_NONE   = 0, ///< Nothing is described
+	XNVME_MEM_KIND_HOST   = 1, ///< System memory
+	XNVME_MEM_KIND_DEVICE = 2, ///< Memory on a PCIe device, for example a GPU's VRAM
+	XNVME_MEM_KIND_MMIO   = 3, ///< Registers in a BAR; written with aligned 32-bit stores
+};
 
 /**
- * Create an I/O queue pair in memory the caller provides, for a program other than the CPU
+ * A range of memory: where it lies, where it is addressed, and how another device imports it
  *
- * The submission queue at 'sq' takes 'depth' entries of 64 bytes, and the completion queue at
- * 'cq' 'depth' entries of 16 bytes. Each must lie in memory registered with xnvme_buf_register()
- * or xnvme_buf_register_dmabuf(), start on a 4096-byte boundary, and occupy contiguous device
- * addresses, which a dma-buf registration and memory from xnvme_buf_alloc() do. Zero the
- * completion queue before the call, since an entry whose phase tag is 1 reads as a completion.
- * xNVMe neither reads nor writes either queue.
+ * Laid out as uPCIe's struct upcie_mem_info, with the same values for 'kind'. A device given the
+ * memory decides from the description whether it can reach it: memory of its own at 'va', host
+ * memory where its mapping of host memory covers 'va', and memory of another device by importing
+ * 'dmabuf_fd'. 'va' is an address of this process for HOST and MMIO, and of the owner for DEVICE,
+ * as the owner's runtime gives it, for example a CUDA device pointer. 'dmabuf_fd' is a descriptor
+ * of this process, valid as long as xNVMe holds the memory; a party that keeps the memory longer
+ * duplicates it.
  *
- * Delete the queue pair with xnvme_queue_desc_delete() before unregistering its memory and before
- * closing the device.
+ * xNVMe describes memory registered with xnvme_buf_register_dmabuf() as DEVICE with an 'owner'
+ * of 0, since the registration does not say which device exported the dma-buf; a dma-buf of host
+ * memory, such as one from udmabuf, is described as DEVICE too.
  *
- * @note Control plane: serialised with the other control-plane calls, not with I/O on the
- * same device, queue or buffer; see Thread Safety in the API documentation
- *
- * @param dev Device handle obtained with xnvme_dev_open_uri()
- * @param sq The submission queue
- * @param cq The completion queue
- * @param depth The number of entries in each queue, at least 2 and at most the controller's
- * maximum, CAP.MQES + 1
- * @param[out] desc The queue pair, as the program that drives it needs to know it
- *
- * @return On success, 0 is returned. On error, negative `errno` is returned; `-ENOSYS` when the
- * backend is not upcie, `-ENOTSUP` when the controller is served by another process, `-EINVAL`
- * when a queue is not registered, not aligned or not contiguous, `-ERANGE` for a depth out of
- * range, `-EBUSY` when the controller has no free queue identifier, and `-EPROTO` when the
- * doorbells of the queue identifier lie outside the exported page.
- *
- * @errno
+ * @struct xnvme_mem_info
  */
-int
-xnvme_queue_desc_create(struct xnvme_dev *dev, void *sq, void *cq, uint32_t depth,
-			struct xnvme_queue_desc *desc);
+struct xnvme_mem_info {
+	uint32_t kind;   ///< Where it lies, see ::xnvme_mem_kind
+	uint32_t owner;  ///< For DEVICE and MMIO, the device's PCI address; 0 when not known
+	uint64_t va;     ///< Its start; 0 when not mapped in that address space
+	uint64_t nbytes; ///< Its length
+	uint64_t dmabuf_offset; ///< Where the start of 'va' lies in the dma-buf
+	int32_t dmabuf_fd;      ///< A dma-buf holding it, or -1 when there is none
+	uint32_t rsvd[3];       ///< Zero
+};
+XNVME_STATIC_ASSERT(sizeof(struct xnvme_mem_info) == 48, "Incorrect size")
 
 /**
- * Delete a queue pair created with xnvme_queue_desc_create()
+ * A queue as xnvme_queue_get_info() describes it
  *
- * Stop the program driving the queue pair first: commands it has submitted and not reaped are
- * aborted by the controller.
+ * 'iface' names how the queue reaches the device. Only a user-space driver of the queue needs
+ * the rest: with ::XNVME_QUEUE_IFACE_NVME_PCIE, 'nvme' holds the queue pair laid out as uPCIe's
+ * struct nvme_qpair_info, and for an external queue 'sq', 'cq' and 'doorbells' describe its
+ * memory; otherwise they are zero. That is everything the program that drives an external queue
+ * needs, and what a device turns the queue down by, for example when it reaches neither the
+ * queue memory nor the doorbells. The program writes submission queue entries of 'sqe_nbytes'
+ * into 'sq', writes the new tail at byte offset 'sqdb' of 'doorbells', and reaps completion queue
+ * entries of 'cqe_nbytes' from 'cq', whose phase tag is 'phase' in the first pass over the
+ * completion queue and alternates with each pass after it, then writes the new head at byte
+ * offset 'cqdb' of 'doorbells'. It orders its entries before the tail with a store barrier.
  *
- * @note Control plane: serialised with the other control-plane calls, not with I/O on the
- * same device, queue or buffer; see Thread Safety in the API documentation
+ * @struct xnvme_queue_info
+ */
+struct xnvme_queue_info {
+	uint32_t iface;    ///< How the queue reaches the device, see ::xnvme_queue_iface
+	uint32_t capacity; ///< Commands outstanding at most
+	uint8_t reap;      ///< 1 when created with 'reap', see ::xnvme_queue_opts
+	uint8_t iopoll;    ///< 1 when created with 'iopoll'
+	uint8_t sqpoll;    ///< 1 when created with 'sqpoll'
+	uint8_t external;  ///< 1 when created with 'external'
+	uint8_t rsvd[20];  ///< Zero
+
+	struct {
+		uint32_t qid;        ///< The identifier of the queue pair at the controller
+		uint32_t depth;      ///< The number of entries in each of the two queues
+		uint16_t sqe_nbytes; ///< The length of a submission queue entry
+		uint16_t cqe_nbytes; ///< The length of a completion queue entry
+		uint32_t sqdb;    ///< Byte offset of the SQ tail doorbell in the doorbell dma-buf
+		uint32_t cqdb;    ///< Byte offset of the CQ head doorbell in the doorbell dma-buf
+		uint32_t phase;   ///< The phase tag of the completions of the first pass, 1
+		uint32_t rsvd[2]; ///< Zero
+	} nvme;                   ///< Valid with ::XNVME_QUEUE_IFACE_NVME_PCIE, zero otherwise
+
+	struct xnvme_mem_info sq;        ///< The submission queue; external only
+	struct xnvme_mem_info cq;        ///< The completion queue; external only
+	struct xnvme_mem_info doorbells; ///< The page of doorbells from SQ0TDBL; external only
+};
+XNVME_STATIC_ASSERT(sizeof(struct xnvme_queue_info) == 208, "Incorrect size")
+
+/**
+ * Describe the given queue
  *
- * @param dev The device handle the queue pair was created with
- * @param desc The queue pair
+ * Works on a queue of any backend. For an external queue, the description is everything the
+ * program that drives it needs, see ::xnvme_queue_info; delete the queue with
+ * xnvme_queue_delete() once that program has stopped, and before unregistering the memory of its
+ * queues, since the controller aborts the commands it has submitted and not reaped.
+ *
+ * @param queue The queue to describe
+ * @param[out] info The queue's description
  *
  * @return On success, 0 is returned. On error, negative `errno` is returned.
  *
  * @errno
  */
 int
-xnvme_queue_desc_delete(struct xnvme_dev *dev, const struct xnvme_queue_desc *desc);
+xnvme_queue_get_info(struct xnvme_queue *queue, struct xnvme_queue_info *info);

@@ -15,7 +15,7 @@ xnvmelib_upcie_source = files(
   'xnvme_be_upcie_dev.c',
   'xnvme_be_upcie_ipc_serve.c',
   'xnvme_be_upcie_mem.c',
-  'xnvme_be_upcie_qdesc.c',
+  'xnvme_be_upcie_qinfo.c',
   'xnvme_be_upcie_sync.c',
   'xnvme_be_upcie_vfio.c',
 )

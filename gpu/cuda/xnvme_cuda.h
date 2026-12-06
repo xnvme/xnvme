@@ -8,7 +8,7 @@
  * Two arrangements, both on the upcie backend for a controller this process opened:
  *
  * GPU-initiated: xnvme_cuda_queue_create() places a queue pair in VRAM with
- * xnvme_queue_desc_create(), maps the controller's doorbells for the GPU, and gives a
+ * xnvme_queue_create() and 'external', maps the controller's doorbells for the GPU, and gives a
  * ::xnvme_cuda_queue in device memory. A kernel submits, rings the doorbells and reaps with the
  * device functions below, for example xnvme_cuda_cmd_io().
  *
@@ -19,7 +19,7 @@
  *
  * Both use the CUDA context current on the calling thread, the primary context of the device
  * that cudaSetDevice() selected unless the caller made another current. A queue holds at most
- * 1023 commands, since each of its queues lies within one 64 KiB page of GPU memory.
+ * 512 commands, a power of 2, since each of its queues lies within one 64 KiB page of GPU memory.
  *
  * @note This API is experimental and may change without notice.
  *
@@ -83,13 +83,13 @@ extern "C" {
  * same device, queue or buffer; see Thread Safety in the API documentation
  *
  * @param dev Device handle obtained with xnvme_dev_open_uri(), on the upcie backend
- * @param capacity Commands outstanding at most, within [1,1023]
+ * @param capacity Commands outstanding at most, a power of 2 within [1,512]
  * @param[out] queue A device pointer to the queue, for a kernel argument
  *
  * @return On success, 0 is returned. On error, negative `errno` is returned; `-EINVAL` for a
  * capacity out of range, `-ENOTSUP` when the controller is served by another process or is not
- * on upcie, `-EPERM` when BAR0 cannot be mapped, and `-EPROTO` when the doorbells of the queue
- * lie past the page of doorbells the GPU reaches.
+ * on upcie, `-EPERM` when BAR0 cannot be mapped, and otherwise what xnvme_queue_create()
+ * returns for an external queue.
  */
 int
 xnvme_cuda_queue_create(struct xnvme_dev *dev, uint32_t capacity, struct xnvme_cuda_queue **queue);
@@ -117,7 +117,7 @@ xnvme_cuda_queue_delete(struct xnvme_dev *dev, struct xnvme_cuda_queue *queue);
  * device memory, waits until the last mirror is deleted.
  *
  * @param dev Device handle obtained with xnvme_dev_open_uri(), on the upcie backend
- * @param opts The options of the queue to create, with 'capacity' within [1,1023]
+ * @param opts The options of the queue to create, with 'capacity' a power of 2 within [1,512]
  * @param[out] mirror The memory, for xnvme_cuda_mirror_delete()
  *
  * @return On success, 0 is returned. On error, negative `errno` is returned; `-ENOSPC` when 64

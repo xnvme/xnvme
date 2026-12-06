@@ -7,6 +7,7 @@
 #include <xnvme_be_nosys.h>
 #ifdef XNVME_BE_UPCIE_ENABLED
 #include <errno.h>
+#include <fcntl.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -397,25 +398,23 @@ xnvme_be_upcie_served_mem_unmap(struct dmamem *dmem, void *vaddr)
 	return found ? err : -EINVAL;
 }
 
-/* Forget the ranges registered in what the server had at 'vaddr': a registration's priv is where
- * its range starts in that */
-static void
-_regs_forget(const struct dmamem *dmem, const void *vaddr)
-{
-	struct xnvme_buf_reg *next;
+static struct dmamem g_dmabuf_dmem;
 
-	for (struct xnvme_buf_reg *reg = xnvme_buf_reg_any(dmem); reg; reg = next) {
-		next = reg->next;
-		if ((reg->owner == dmem) &&
-		    (((const char *)reg->vaddr - reg->priv) == (const char *)vaddr)) {
-			xnvme_buf_reg_remove(reg);
-		}
+/* Unlink a registration, closing the dma-buf a registration of g_dmabuf_dmem keeps in 'priv' */
+static void
+_reg_remove(const struct dmamem *dmem, struct xnvme_buf_reg *reg)
+{
+	if ((dmem == &g_dmabuf_dmem) && reg->priv) {
+		close((int)(reg->priv - 1));
 	}
+	xnvme_buf_reg_remove(reg);
 }
 
 void
 xnvme_be_upcie_served_mem_unmap_all(struct dmamem *dmem, struct xnvme_be_upcie_ctrlr *ctrlr)
 {
+	struct xnvme_buf_reg *reg;
+
 	for (int at = g_served_regs.count - 1; at >= 0; --at) {
 		void *vaddr = g_served_regs.entries[at].vaddr;
 
@@ -425,8 +424,9 @@ xnvme_be_upcie_served_mem_unmap_all(struct dmamem *dmem, struct xnvme_be_upcie_c
 		}
 
 		_served_regs_unmap_at(dmem, at);
-		if (_served_regs_find_dmem(dmem, vaddr) < 0) {
-			_regs_forget(dmem, vaddr);
+		if ((_served_regs_find_dmem(dmem, vaddr) < 0) &&
+		    !xnvme_buf_reg_find(dmem, vaddr, 1, &reg)) {
+			_reg_remove(dmem, reg);
 		}
 	}
 }
@@ -693,7 +693,6 @@ xnvme_be_upcie_buf_get_alignment(const struct xnvme_dev *XNVME_UNUSED(dev), size
  * The dma-bufs registered on the upcie interface share one dmamem, since the heap's dmamem
  * translates the heap alone. g_dmabuf_local records what the process mapped without a server.
  */
-static struct dmamem g_dmabuf_dmem;
 
 /* Host memory and dma-bufs are registered under one address space, so neither may overlap the
  * other */
@@ -850,6 +849,26 @@ xnvme_be_upcie_mem_iova_contiguous(void *vaddr, size_t nbytes, uint64_t *iova)
 				vaddr, nbytes, off);
 			return -EINVAL;
 		}
+	}
+
+	return 0;
+}
+
+int
+xnvme_be_upcie_mem_describe(void *vaddr, size_t nbytes, struct xnvme_mem_info *info)
+{
+	struct xnvme_buf_reg *reg;
+
+	memset(info, 0, sizeof(*info));
+	info->kind = XNVME_MEM_KIND_HOST;
+	info->va = (uint64_t)(uintptr_t)vaddr;
+	info->nbytes = nbytes;
+	info->dmabuf_fd = -1;
+	if (g_dmabuf_dmem_alive && !xnvme_buf_reg_find(&g_dmabuf_dmem, vaddr, nbytes, &reg)) {
+		/* xnvme_buf_register_dmabuf() is not told which device exported the dma-buf */
+		info->kind = XNVME_MEM_KIND_DEVICE;
+		info->dmabuf_offset = (uint64_t)((char *)vaddr - (char *)reg->vaddr);
+		info->dmabuf_fd = reg->priv ? (int32_t)(reg->priv - 1) : -1;
 	}
 
 	return 0;
@@ -1038,7 +1057,7 @@ xnvme_be_upcie_dmabufs_term(struct xnvme_be_upcie_ctrlr *ctrlr)
 		_local_unmap_at(at);
 		if ((_local_find(vaddr, NULL) < 0) &&
 		    !xnvme_buf_reg_find(&g_dmabuf_dmem, vaddr, 1, &reg)) {
-			xnvme_buf_reg_remove(reg);
+			_reg_remove(&g_dmabuf_dmem, reg);
 		}
 	}
 	if (ctrlr) {
@@ -1046,7 +1065,7 @@ xnvme_be_upcie_dmabufs_term(struct xnvme_be_upcie_ctrlr *ctrlr)
 	}
 
 	while ((reg = xnvme_buf_reg_any(&g_dmabuf_dmem))) {
-		xnvme_buf_reg_remove(reg);
+		_reg_remove(&g_dmabuf_dmem, reg);
 	}
 	free(g_dmabuf_local.entries);
 	memset(&g_dmabuf_local, 0, sizeof(g_dmabuf_local));
@@ -1060,7 +1079,7 @@ xnvme_be_upcie_buf_register_dmabuf(const struct xnvme_dev *dev, int fd, void *va
 	struct xnvme_buf_reg *reg;
 	size_t nbytes;
 	off_t size;
-	int err;
+	int err, held;
 
 	size = lseek(fd, 0, SEEK_END);
 	if (size <= 0) {
@@ -1098,9 +1117,17 @@ xnvme_be_upcie_buf_register_dmabuf(const struct xnvme_dev *dev, int fd, void *va
 	if (err) {
 		return err;
 	}
-	err = xnvme_buf_reg_add_xfer(&g_dmabuf_dmem, vaddr, nbytes, 0,
+	/* Kept, as fd + 1 in 'priv', for the description of queues that lie in the range */
+	held = fcntl(fd, F_DUPFD_CLOEXEC, 0);
+	if (held < 0) {
+		err = -errno;
+		_dmabuf_unmap(vaddr);
+		return err;
+	}
+	err = xnvme_buf_reg_add_xfer(&g_dmabuf_dmem, vaddr, nbytes, (uint64_t)held + 1,
 				     xnvme_buf_xfer_probe(vaddr));
 	if (err) {
+		close(held);
 		_dmabuf_unmap(vaddr);
 	}
 
@@ -1123,7 +1150,7 @@ _dmabuf_unregister(const struct xnvme_dev *XNVME_UNUSED(dev), void *vaddr)
 	if (err && !g_upcie_rte.connection.alive) {
 		return err;
 	}
-	xnvme_buf_reg_remove(last);
+	_reg_remove(&g_dmabuf_dmem, last);
 
 	return err;
 }

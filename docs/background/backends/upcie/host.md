@@ -49,24 +49,43 @@ reserved regions.
 
 `uio_pci_generic` is unaffected, as its DMA addresses are physical.
 
-(sec-backends-upcie-host-queue-desc)=
+(sec-backends-upcie-host-queue-external)=
 
 ## Queue pairs driven by another device
 
 A GPU or another device can submit and reap the commands of an I/O queue pair
 that the CPU created, with no code of its vendor in xNVMe.
-`xnvme_queue_desc_create()` creates the pair in memory the caller registered
-with `xnvme_buf_register()` or `xnvme_buf_register_dmabuf()`, for example VRAM
-exported as a dma-buf, and fills a `struct xnvme_queue_desc` with the queue
-identifier, the depth, the phase tag of the first pass over the completion
-queue, and the offsets of the two doorbells. `xnvme_queue_desc_doorbells()`
-exports the page of BAR0 that holds the doorbells as a dma-buf, which the
-other device imports; the CPU cannot map it. xNVMe neither reads nor writes
-the queues, so the caller zeroes the completion queue before the call, and
-deletes the pair with `xnvme_queue_desc_delete()` once the other device has
-stopped. The doorbells come from vfio-pci, so the controller must be attached
-through a vfio-pci cdev on a kernel that exports a BAR as a dma-buf; a
-controller served by another process is not supported.
+`xnvme_queue_create()` with `external` set in `struct xnvme_queue_opts`
+creates the pair at `sq` and `cq` in memory the caller registered with
+`xnvme_buf_register()` or `xnvme_buf_register_dmabuf()`, for example VRAM
+exported as a dma-buf, and allocates no queue memory of its own.
+`xnvme_queue_get_info()` describes any queue in a `struct xnvme_queue_info`:
+the interface it reaches the device through, its capacity and its options. On
+upcie, the interface is `XNVME_QUEUE_IFACE_NVME_PCIE`, and for an external
+queue the description holds everything the program that drives it needs. The
+`nvme` part is laid out as uPCIe's `struct nvme_qpair_info`: the queue
+identifier, the depth, the entry sizes, the phase tag of the first pass over
+the completion queue, and the offsets of the two doorbells. `sq`, `cq` and
+`doorbells` describe the queue memory and the page of doorbells in a `struct
+xnvme_mem_info` each, laid out as uPCIe's `struct upcie_mem_info`: whether the
+memory is host memory, device memory or registers, its address, its length,
+and the dma-buf it can be imported from, so that a device can turn down a
+queue it cannot reach. The queue memory is `DEVICE` with the dma-buf it was
+registered from when it lies in memory registered with
+`xnvme_buf_register_dmabuf()`, and `HOST` otherwise.
+`xnvme_buf_register_dmabuf()` is not told which device exported the dma-buf,
+so `owner` is 0, and a dma-buf of host memory, such as one from udmabuf, is
+described as `DEVICE` too. The doorbells are `MMIO` at this process's mapping
+of BAR0, which a program on the CPU writes, with a dma-buf of the page that
+vfio-pci exports, which another device imports; the CPU cannot map that
+dma-buf. xNVMe neither reads nor writes the queues, and returns `-EPERM` for a
+command, a poke, a drain or a reap on such a queue. The caller zeroes the
+completion queue before the call, and deletes the queue with
+`xnvme_queue_delete()` once the other device has stopped. The doorbell dma-buf
+comes from vfio-pci, so it is there only when the controller is attached
+through a vfio-pci cdev on a kernel that exports a BAR as a dma-buf; otherwise
+`dmabuf_fd` is -1. A controller served by another process supports no external
+queues.
 
 `xnvme_queue_create()` places a queue the CPU drives. The `sq` and `cq` of
 `struct xnvme_queue_opts` name registered memory for the submission and
@@ -78,9 +97,9 @@ device copies each entry in order once its phase tag says it is posted, and
 writes the entry's last 4 bytes, which hold the phase tag, after its first 12.
 
 `libxnvme-cuda`, built with `with-cuda` where `nvcc` is found, does both for
-an NVIDIA GPU. `xnvme_cuda_queue_create()` places a queue pair in VRAM with
-`xnvme_queue_desc_create()` and gives a `struct xnvme_cuda_queue` for a kernel
-to drive with the device functions of `xnvme_cuda.h`, for example
+an NVIDIA GPU. `xnvme_cuda_queue_create()` creates an external queue in VRAM
+and gives a `struct xnvme_cuda_queue` for a kernel to drive with the device
+functions of `xnvme_cuda.h`, for example
 `xnvme_cuda_cmd_io()`. CUDA cannot import the doorbell dma-buf, so the library
 maps BAR0 from sysfs, which takes `CAP_SYS_ADMIN`, and, where the GPU's IOMMU
 domain translates, maps the doorbell page into that domain with the

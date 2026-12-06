@@ -262,7 +262,7 @@ include path.
     ``xnvme_be_upcie_cplane_serve_conn.c`` and ``xnvme_be_upcie_cplane_share.c``
     of the cplane server
   - the functions of the public API a backend implements, such as
-    ``xnvme_queue_desc_create()`` in ``xnvme_be_upcie_qdesc.c``
+    ``xnvme_cplane_serve()`` in ``xnvme_be_upcie_cplane_serve.c``
 
   Code that only one file uses, and that is shorter than that, is ``static``
   in that file
@@ -283,7 +283,7 @@ include path.
 * A function is ``static`` unless another file needs it, and is then named
   ``xnvme_be_<dir>_<function>()`` and declared in ``xnvme_be_<dir>.h``, such
   as ``xnvme_be_posix_sync_cmd_io()``. The exception is a function of the
-  public API that a backend implements, such as ``xnvme_queue_desc_create()``
+  public API that a backend implements, such as ``xnvme_cplane_serve()``
 * A config is named after the name ``--be`` selects it by, with ``-`` as
   ``_``. One whose parts all come from one directory lives in
   ``lib/backend/<dir>/xnvme_be_<dir>_configs.c`` as ``g_xnvme_be_<name>``,

@@ -162,7 +162,7 @@ endif
 # Takes the exporting device by its vfio cdev, with uPCIe's vfio-cdev and iommufd helpers
 if is_linux and upcie_dep.found()
   tests += {'dmabuf_vfio.c': []}
-  tests += {'queue_desc.c': []}
+  tests += {'queue_info.c': []}
 endif
 
 if is_linux
