@@ -26,6 +26,7 @@ ipc_path, cplane_path, case = sys.argv[1], sys.argv[2], sys.argv[3]
 HDR = struct.Struct("<HHIIIII Q")  # msg_id, op, nbytes, flags, error, dev_index, nfds
 OP_VERSION, OP_REGION_INFO, OP_DMA_MAP, OP_DMA_UNMAP = 1, 3, 5, 6
 OP_ATTACH, OP_HEAP_ALLOC, OP_HEAP_FREE, OP_STATUS, OP_DOMAIN = 7, 8, 9, 11, 12
+OP_REGION_EXPORT = 15
 NVME_CTRLR, NVME_ADMIN_CMD, NVME_QPAIR_ALLOC, NVME_QPAIR_FREE = 1, 2, 3, 5
 DMA_MAP_RW_DMABUF_ANY_IOVA = 0x1 | 0x2 | 0x4 | 0x8
 DMA_MAP_NO_DESC = 0xFFFFFFFFFFFFFFFF
@@ -268,6 +269,34 @@ elif case == "ctrlr":
     assert err == 38, f"an unknown NVMe op: error({err})"  # ENOSYS
     print(f"ctrlr nsqa {nsqa} ncqa {ncqa}")
 
+elif case == "doorbells":
+    s = connect()
+    err, _, _ = attach(s)
+    assert not err, f"ATTACH: error({err})"
+    err, rep = nvme(s, NVME_CTRLR)
+    assert not err, f"CTRLR: error({err})"
+    cap, _, _, _, nsqa, ncqa = struct.unpack_from("<QIIIHH", rep)
+    # CQ head doorbell of the last queue the controller allocated, by CAP.DSTRD
+    cqhdbl = 0x1000 + (2 * max(nsqa, ncqa) + 1) * (4 << ((cap >> 32) & 0xF))
+    end = (cqhdbl + 4 + 4095) & ~4095
+
+    def export(index, offset, nbytes):
+        err, _, fds = ask(s, OP_REGION_EXPORT, struct.pack("<IIQQ", index, 0, offset, nbytes))
+        return err, fds
+
+    err, fds = export(0, 0x1000, end - 0x1000)
+    if err in (25, 95):  # ENOTTY, EOPNOTSUPP: the kernel or the attachment cannot export
+        print(f"doorbells unsupported error({err})")
+        raise SystemExit(0)
+    assert not err and len(fds) == 1, f"REGION_EXPORT of the doorbells: error({err})"
+    link = os.readlink(f"/proc/self/fd/{fds[0]}")
+    assert "dmabuf" in link, f"REGION_EXPORT gave {link!r}, not a dma-buf"
+
+    for index, offset, nbytes in ((0, 0, 4096), (0, 0x1000, end), (2, 0x1000, 4096)):
+        err, _ = export(index, offset, nbytes)
+        assert err == 13, f"REGION_EXPORT({index}, {offset:#x}, {nbytes}): error({err})"
+    print(f"doorbells exported {end - 0x1000}")
+
 elif case == "admin":
     s = connect()
     err, att, fds = attach(s)
@@ -459,6 +488,23 @@ def test_upcie_ipc_nvme_ctrlr(cijoe, device, be_opts, cli_args):
     homi_id = _served(cijoe, be_opts)
 
     assert "ctrlr" in _run_client(cijoe, homi_id, "ctrlr")
+
+
+@xnvme_parametrize(labels=["pcie"], opts=["be"])
+def test_upcie_ipc_nvme_doorbells_export(cijoe, device, be_opts, cli_args):
+    """
+    REGION_EXPORT of BAR0 gives a dma-buf of the doorbells, from SQ0TDBL to the
+    end of the page holding the last allocated queue's CQ head doorbell, and
+    refuses with EACCES the registers before it, a range past it, and another
+    region
+    """
+
+    homi_id = _served(cijoe, be_opts)
+
+    out = _run_client(cijoe, homi_id, "doorbells")
+    if "doorbells unsupported" in out:
+        pytest.skip(reason=f"The controller's BAR cannot be exported: {out.strip()}")
+    assert "doorbells exported" in out
 
 
 @xnvme_parametrize(labels=["pcie"], opts=["be"])
