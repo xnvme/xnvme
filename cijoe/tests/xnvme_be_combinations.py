@@ -155,28 +155,6 @@ def get_backend_configurations():
             "label": ["pcie"],
             "homi": True,
         },
-        {
-            # The commands are uPCIe's; the allocator and the queue setup are
-            # the GPU's.
-            "be": ["upcie-cuda"],
-            "mem": ["upcie-cuda"],
-            "async": ["upcie-cuda"],
-            "sync": ["upcie"],
-            "admin": ["upcie"],
-            "label": ["cuda"],
-            "homi": True,
-        },
-        {
-            # The commands are uPCIe's; the allocator and the queue setup are
-            # the GPU's.
-            "be": ["upcie-hip"],
-            "mem": ["upcie-hip"],
-            "async": ["upcie-hip"],
-            "sync": ["upcie"],
-            "admin": ["upcie"],
-            "label": ["hip"],
-            "homi": True,
-        },
         # The block device, with IO buffers in GPU memory registered with
         # io_uring as dma-bufs
         {

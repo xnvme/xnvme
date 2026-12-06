@@ -153,7 +153,7 @@ static const struct libconf_part g_libconf_parts[] = {
 #ifdef XNVME_BE_UPCIE_ENABLED
 		.built = true,
 #endif
-		.brings = "the upcie, upcie-cuda and upcie-hip configs and homi status",
+		.brings = "the upcie config and homi status",
 		.without = "left out, and homi status refuses",
 	},
 	{
@@ -171,7 +171,7 @@ static const struct libconf_part g_libconf_parts[] = {
 #ifdef XNVME_CUDA_ENABLED
 		.built = true,
 #endif
-		.brings = "CUDA device memory, for upcie-cuda and io_uring_dmabuf",
+		.brings = "CUDA device memory, for the buffer helpers and io_uring_dmabuf",
 		.without = "CUDA buffers report -ENOTSUP",
 	},
 	{
@@ -180,7 +180,7 @@ static const struct libconf_part g_libconf_parts[] = {
 #ifdef XNVME_HIP_ENABLED
 		.built = true,
 #endif
-		.brings = "HIP device memory, for upcie-hip and io_uring_dmabuf",
+		.brings = "HIP device memory, for the buffer helpers and io_uring_dmabuf",
 		.without = "HIP buffers report -ENOTSUP",
 	},
 	{

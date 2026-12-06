@@ -7,20 +7,14 @@ minimal header-only **user space** NVMe driver. Unlike **SPDK**, **uPCIe** has
 no reactor, threading model, or application framework — just direct PCIe BAR
 access and DMA.
 
-Three backend configs are available, differing in where I/O buffers are
-allocated:
+The backend config **{ref}`sec-backends-upcie-host`** allocates DMA buffers in
+host memory, backed by hugepages. Memory of a GPU, or of any other device that
+exports a dma-buf, is registered with `xnvme_buf_register_dmabuf()`, for PCIe
+peer-to-peer (P2P) transfers directly between the NVMe device and that memory.
 
-- **{ref}`sec-backends-upcie-host`** — DMA buffers in host memory, backed by
-  hugepages.
-- **{ref}`sec-backends-upcie-cuda`** — DMA buffers in GPU device memory,
-  enabling PCIe peer-to-peer (P2P) transfers directly between the NVMe device
-  and the GPU.
-- **{ref}`sec-backends-upcie-hip`**: the same for AMD GPU device memory,
-  through HIP.
-
-Additionally, the host-memory backend supports a
-**{ref}`sec-backends-upcie-cplane`** mode in which several processes share a
-single NVMe controller via a designated server process.
+The backend also supports a **{ref}`sec-backends-upcie-cplane`** mode in which
+several processes share a single NVMe controller via a designated server
+process.
 
 (sec-backends-upcie-identifiers)=
 
@@ -55,9 +49,8 @@ tool does, `hugepages setup --count 1024`, and `iommu show` prints the mode the
 kernel runs the IOMMU in; `pipx install hugepages iommu` installs both, and
 `xnvme env` says whether anything is missing.
 
-**upcie**, **upcie-cuda** and **upcie-hip** all support `uio_pci_generic`
-(no-IOMMU path) and `vfio-pci` (IOMMU-backed path). For the GPU backends see
-{ref}`sec-backends-upcie-cuda-iommu`.
+**upcie** supports `uio_pci_generic` (no-IOMMU path) and `vfio-pci`
+(IOMMU-backed path).
 
 (sec-backends-upcie-attachment)=
 
@@ -91,44 +84,10 @@ back to VFIO_TYPE1. Setting `XNVME_UPCIE_VFIO_MODE` to `iommufd` or
 2. Accessing VFIO device nodes and writing PCI config space via sysfs to
    enable Bus Master when needed.
 
-(sec-backends-upcie-dual)=
-
-## Dual-Backend Operation
-
-The same PCIe device can be opened simultaneously with both **upcie** and
-**upcie-cuda**. This lets one handle send I/O through host-memory buffers while
-another sends I/O through GPU device-memory buffers, both going to the same NVMe
-controller. Opening order does not matter; the controller is torn down only when
-the last handle across both backends is closed. Attempting to open the same URI
-with an unrelated backend while either uPCIe backend holds it returns `-EBUSY`.
-
-Before opening both handles, complete the system configuration for each backend:
-hugepages for {ref}`sec-backends-upcie-host` and the additional CUDA and kernel
-requirements for {ref}`sec-backends-upcie-cuda`.
-
-### Example
-
-```c
-struct xnvme_opts host_opts = {0};
-struct xnvme_opts cuda_opts = {0};
-
-xnvme_opts_set_defaults(&host_opts);
-xnvme_opts_set_defaults(&cuda_opts);
-snprintf(host_opts.be, sizeof(host_opts.be), "%s", "upcie");
-snprintf(cuda_opts.be, sizeof(cuda_opts.be), "%s", "upcie-cuda");
-
-struct xnvme_dev *host_dev, *cuda_dev;
-
-xnvme_dev_open_uri("0000:03:00.0", &host_opts, &host_dev);
-xnvme_dev_open_uri("0000:03:00.0", &cuda_opts, &cuda_dev);
-```
-
 ```{toctree}
 :maxdepth: 1
 :hidden:
 
 host
-cuda
-hip
 cplane
 ```

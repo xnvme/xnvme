@@ -189,13 +189,12 @@ xnvme_buf_register(const struct xnvme_dev *dev, void *vaddr, size_t nbytes);
  *
  * The caller may close fd once this function returns. Registering the dma-buf again at vaddr
  * increments the reference count of the registration, as xnvme_buf_register() does. To register
- * the dma-buf with another device, pass fd or a duplicate of fd. On upcie, upcie-cuda and
- * upcie-hip, a different dma-buf of the same memory can be mapped at another device address, and
- * registering that dma-buf at vaddr then returns `-EBUSY`.
+ * the dma-buf with another device, pass fd or a duplicate of fd. On upcie, a different dma-buf of
+ * the same memory can be mapped at another device address, and registering that dma-buf at vaddr
+ * then returns `-EBUSY`.
  *
  * @note Unregister the dma-buf with xnvme_buf_unregister(), passing vaddr
- * @note vaddr and the size of the dma-buf must be multiples of 4096 on upcie, and of the GPU page
- * size on upcie-cuda and upcie-hip
+ * @note vaddr and the size of the dma-buf must be multiples of 4096 on upcie
  * @note Control plane: serialised with the other control-plane calls, not with I/O on the
  * same device, queue or buffer; see Thread Safety in the API documentation
  *
@@ -206,8 +205,8 @@ xnvme_buf_register(const struct xnvme_dev *dev, void *vaddr, size_t nbytes);
  * @return On success, 0 is returned. On error, negative `errno` is returned; `-ENOSYS` when the
  * device does not register dma-bufs, `-EINVAL` when fd is not a dma-buf, and `-EBUSY` when vaddr
  * lies inside a registered range, the dma-buf partly overlaps one, the dma-buf overlaps registered
- * host memory, or, on upcie, upcie-cuda and upcie-hip, a different dma-buf of the same memory is
- * registered at vaddr through another device.
+ * host memory, or, on upcie, a different dma-buf of the same memory is registered at vaddr
+ * through another device.
  *
  * @errno
  */

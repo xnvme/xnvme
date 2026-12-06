@@ -388,8 +388,8 @@ def test_upcie_status_without_server(cijoe):
 def test_client_refuses_without_server(cijoe, device, be_opts, cli_args):
     """An id no server claimed fails the open rather than running direct"""
 
-    if be_opts["be"] not in ("upcie", "upcie-cuda", "upcie-hip"):
-        pytest.skip(reason="Only the uPCIe backends connect to a server by id")
+    if be_opts["be"] != "upcie":
+        pytest.skip(reason="Only the uPCIe backend connects to a server by id")
 
     err, _ = cijoe.run(
         f"xnvme info {device['uri']} --be {be_opts['be']} --homi-id {_UNCLAIMED_ID}"
@@ -465,18 +465,16 @@ def test_admin_costs_no_ioqueue(cijoe, device, be_opts, cli_args):
 
     baseline = _queues_on(cijoe, homi_id, uri)
 
-    # A GPU client brings its runtime up first, seconds on an emulated GPU
-    gpu = be_opts["be"] in ("upcie-cuda", "upcie-hip")
     _bg(
         cijoe,
         "admin",
-        f"for i in $(seq {8 if gpu else 60}); do xnvme info {uri} --be {be_opts['be']}"
+        f"for i in $(seq 60); do xnvme info {uri} --be {be_opts['be']}"
         f" --homi-id {homi_id} >/dev/null 2>&1; done",
     )
 
     # Sampled while the clients run, since a queue goes back on exit
     peak = baseline
-    for _ in range(300 if gpu else 90):
+    for _ in range(90):
         _, used = _counts(cijoe, homi_id)
         peak = max(peak, used.get(uri, 0))
         if _bg_rc(cijoe, "admin") is not None:

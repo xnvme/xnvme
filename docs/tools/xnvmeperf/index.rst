@@ -17,11 +17,10 @@ bounce path described below.
 ``heap`` times opening a device with a host heap of a given size, and
 ``lookup`` times looking up the device address of registered memory.
 
-Two subcommands of **xnvme perf-storage**, ``cuda-run`` and ``cuda-verify``,
-need a build with CUDA support (``XNVME_BE_UPCIE_CUDA_ENABLED``); without it
-they are listed but return ``-ENOSYS``. They run NVMe I/O directly from CUDA
-kernels via the :ref:`sec-backends-upcie-cuda` backend, bypassing the host I/O
-path entirely.
+``xnvme perf-xfer htod``, ``--buf-host-bounce`` and the GPU buffers of
+``run`` on ``io_uring_dmabuf`` need a build with CUDA or HIP
+(``XNVME_CUDA_ENABLED`` or ``XNVME_HIP_ENABLED``); without one they return
+``-ENOSYS``. ``--gpu-id`` selects the GPU.
 
 .. literalinclude:: xnvmeperf_usage.out
    :language: bash
@@ -64,20 +63,6 @@ Example — random write across two devices on two CPUs::
 
    xnvme perf-storage run --iopattern randwrite --qdepth 64 --iosize 4096 \
        --runtime 10 --cpumask 0x3 /dev/nvme0n1 /dev/nvme1n1
-
-With ``--be upcie-cuda`` or ``--be upcie-hip`` the payloads land in GPU memory
-while the CPU drives the queues. Adding ``--p2p-cq-mirror`` places the completion
-queues there as well, so the controller's completion writes no longer queue
-behind its data writes; see :ref:`sec-backends-upcie-cuda-p2p-cq-mirror` for when
-that matters. Example::
-
-   xnvme perf-storage run --iopattern randread --qdepth 128 --iosize 512 \
-       --runtime 10 --cpulist 0 --be upcie-cuda --p2p-cq-mirror 0000:01:00.0
-
-For ``cuda-run`` and ``cuda-verify``, where the GPU issues the I/O, the queue
-pair lives in GPU memory. Adding ``--sq-hostmem`` moves the submission queue
-into host memory, which the controller fetches from faster than from GPU
-memory; see :ref:`sec-backends-upcie-cuda-gpu` for the trade-off.
 
 ``--buf-host-bounce`` keeps the I/O on a host backend and moves each payload
 on to the GPU named by ``--gpu-id`` once it completes, with the runtime's
@@ -194,74 +179,3 @@ is written and compared too, unless the backend takes no metadata buffer.
 Example::
 
    xnvme perf-storage verify --iosize 4096 --count 256 /dev/nvme0n1
-
-``cuda-run`` — GPU benchmark
-============================
-
-.. seealso::
-
-   :ref:`sec-backends-upcie-cuda`
-      Backend setup, system configuration, and memory architecture.
-
-   :ref:`sec-backends-upcie-cuda-gpu-domain`
-      Required with an IOMMU enabled. Without it the run succeeds while every
-      I/O fails.
-
-   :ref:`sec-api-c-gpu`
-      The ``libxnvme_cuda`` API used to create queues and dispatch commands
-      from CUDA kernels.
-
-Requires the ``upcie-cuda`` backend. All queues across all devices are driven
-by a single CUDA kernel: each CUDA block owns one NVMe queue and each thread
-within the block owns one queue slot. The grid has ``ndevs × --nqueues``
-blocks in total.
-
-The slots of a queue form groups of one warp, 32 slots, that take turns: a
-group reaps the queue's next batch of completions and refills the room they
-leave, while the other groups' commands stay in service. Submitting the whole
-depth and then waiting for it would leave the queue empty for one GPU round
-trip per depth's worth of I/O, so a single queue per drive could not reach the
-drive's rate however deep it is. A depth below 32 is a single group.
-
-A slot's previous command may still be in flight when a group reuses it,
-since a group reaps the queue's oldest completions and not necessarily its
-own, so a command identifier advances by the depth on every submission.
-Each thread fences its own entry before the group's barrier: with two
-batches in flight, a single fence by the thread that rings the doorbell let
-the controller fetch entries before they were written and execute what it
-found there, a few per million.
-The stop flag lives in host memory, where reading it is a PCIe round trip
-on the turn's critical path, so the kernel samples it every 32nd turn, and
-it rings the doorbell without a second fence, since every entry was fenced
-before the barrier.
-
-Both ``--qdepth`` and ``--iosize`` must be powers of 2. Supported patterns are
-``read``, ``write``, ``randread``, and ``randwrite``.
-
-.. literalinclude:: xnvmeperf_cuda_run_usage.out
-   :language: bash
-
-Example — sequential read, four queues of depth 32 on two devices::
-
-   xnvme perf-storage cuda-run --iopattern read --nqueues 4 --qdepth 32 --iosize 4096 \
-       --runtime 10 --be upcie-cuda 0000:01:00.0 0000:02:00.0
-
-Example — random write, single queue::
-
-   xnvme perf-storage cuda-run --iopattern randwrite --qdepth 64 --iosize 4096 \
-       --runtime 10 --be upcie-cuda 0000:01:00.0
-
-``cuda-verify`` — GPU data integrity check
-==========================================
-
-Uses the same queue topology as ``cuda-run``. For each queue slot the kernel
-writes a unique LBA-stamped pattern, then reads it back on the host and
-compares against the expected data. This is intended to confirm that
-``cuda-run`` results reflect correct I/O rather than silent data corruption.
-
-.. literalinclude:: xnvmeperf_cuda_verify_usage.out
-   :language: bash
-
-Example::
-
-   xnvme perf-storage cuda-verify --iosize 4096 --qdepth 32 --be upcie-cuda 0000:01:00.0

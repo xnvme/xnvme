@@ -26,10 +26,6 @@ struct xnvme_cmd_ctx;
 enum xnvme_queue_opts {
 	XNVME_QUEUE_IOPOLL = 0x1,      ///< XNVME_QUEUE_IOPOLL: queue. is polled for completions
 	XNVME_QUEUE_SQPOLL = 0x1 << 1, ///< XNVME_QUEUE_SQPOLL: queue. is polled for submissions
-	/// XNVME_QUEUE_P2P_CQ_MIRROR: completions land in GPU memory, mirrored to the host
-	XNVME_QUEUE_P2P_CQ_MIRROR = 0x1 << 2,
-	/// XNVME_QUEUE_SQ_HOSTMEM: a GPU-issued queue submits from host memory
-	XNVME_QUEUE_SQ_HOSTMEM = 0x1 << 3,
 	/// XNVME_QUEUE_REAP: completions are reaped with xnvme_queue_reap(), no callback is called
 	XNVME_QUEUE_REAP = 0x1 << 4,
 };
@@ -349,8 +345,7 @@ xnvme_queue_desc_delete(struct xnvme_dev *dev, const struct xnvme_queue_desc *de
  * phase tag in 'cq' says it is posted, and writes the entry's last 4 bytes, which hold the phase
  * tag, after its first 12. The CPU submits, rings the doorbells and reaps as on any other queue.
  * Each of 'cq' and 'mirror' holds capacity + 1 entries of 16 bytes, starts on a 4096-byte
- * boundary, and is zeroed before the call. This is what ::XNVME_QUEUE_P2P_CQ_MIRROR does on
- * upcie-cuda and upcie-hip, where xNVMe's own kernel copies; that flag is not taken here.
+ * boundary, and is zeroed before the call.
  *
  * Terminate the queue with xnvme_queue_term() before unregistering 'cq' or freeing 'mirror'.
  *
@@ -359,7 +354,7 @@ xnvme_queue_desc_delete(struct xnvme_dev *dev, const struct xnvme_queue_desc *de
  *
  * @param dev Device handle obtained with xnvme_dev_open_uri()
  * @param capacity As for xnvme_queue_init()
- * @param opts As for xnvme_queue_init(), without ::XNVME_QUEUE_P2P_CQ_MIRROR
+ * @param opts As for xnvme_queue_init()
  * @param cq Where the controller writes completions
  * @param mirror Where the CPU reads them
  * @param[out] queue Pointer-pointer to the ::xnvme_queue to initialize

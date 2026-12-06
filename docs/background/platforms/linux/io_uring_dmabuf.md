@@ -12,7 +12,7 @@ regular NVMe block device. A CUDA or HIP allocation is exported as a `dma-buf`
 and registered with `io_uring` as a fixed buffer. The NVMe controller then
 transfers directly to and from the GPU over PCIe peer-to-peer.
 
-Unlike {ref}`sec-backends-upcie-cuda`, this uses the kernel NVMe driver, so the
+Unlike {ref}`sec-backends-upcie`, this uses the kernel NVMe driver, so the
 device is e.g. `/dev/nvme0n1`.
 
 ## Usage

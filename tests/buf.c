@@ -586,7 +586,6 @@ static struct xnvme_cli_sub g_subs[] = {
 			{XNVME_CLI_OPT_URI, XNVME_CLI_POSA},
 			{XNVME_CLI_OPT_NON_POSA_TITLE, XNVME_CLI_SKIP},
 			{XNVME_CLI_OPT_COUNT, XNVME_CLI_LREQ},
-			{XNVME_CLI_OPT_DEVICE_HEAP_SIZE, XNVME_CLI_LOPT},
 			XNVME_CLI_ADMIN_OPTS,
 		},
 	},
@@ -624,8 +623,7 @@ static struct xnvme_cli_sub g_subs[] = {
 		"buf_helpers",
 		"Fill, copy, compare and clear memory from xnvme_buf_alloc()",
 		"Fill, copy, compare and clear memory from xnvme_buf_alloc() with the buffer "
-		"helpers, which call the CUDA or HIP runtime for memory of the heap of a GPU "
-		"backend and use the CPU for other memory",
+		"helpers",
 		test_buf_helpers,
 		{
 			{XNVME_CLI_OPT_POSA_TITLE, XNVME_CLI_SKIP},

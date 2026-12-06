@@ -47,6 +47,3 @@ driver_attachment = "none"
 [hugetlbfs]
 mount_point = "/mnt/huge"
 nr_hugepages = "1024"
-
-[xnvme.build]
-setup_args = "-Dhip_offload_arch=gfx1250"

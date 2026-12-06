@@ -70,7 +70,6 @@ extern "C" {
 #include "libxnvme_pp.h"
 #include "libxnvme_cli.h"
 #include "libxnvme_pi.h"
-#include "libxnvme_cuda.h"
 
 #ifdef __cplusplus
 }

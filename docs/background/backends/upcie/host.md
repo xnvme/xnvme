@@ -71,12 +71,10 @@ controller served by another process is not supported.
 `xnvme_queue_init_mirrored()` gives the other device a smaller part. The CPU
 submits and reaps as on any queue, but the controller writes completions to a
 completion queue in registered memory, such as VRAM beside the payloads, and
-the CPU reads them from a copy in host memory that the other device keeps.
-This is the arrangement `XNVME_QUEUE_P2P_CQ_MIRROR` sets up on
-{ref}`sec-backends-upcie-cuda`, where xNVMe's own kernel copies; here the
-caller's device does. The device copies each entry in order once its phase tag
-says it is posted, and writes the entry's last 4 bytes, which hold the phase
-tag, after its first 12.
+the CPU reads them from a copy in host memory that the other device keeps. The
+other device copies each entry in order once its phase tag says it is posted,
+and writes the entry's last 4 bytes, which hold the phase tag, after its first
+12.
 
 (sec-backends-upcie-host-limitations)=
 

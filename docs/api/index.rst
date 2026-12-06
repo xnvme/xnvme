@@ -54,11 +54,6 @@ practical :ref:`sec-api-c-examples`.
   and convenience functions for general applicability, such as ``XNVME_DEBUG``,
   wall-clock timers, library introspection for version and capabilities, etc.
 
-:ref:`sec-api-c-gpu`
-  Host-side queue management and device-side helpers for submitting NVMe
-  commands directly from CUDA kernels, available with the ``upcie-cuda``
-  backend.
-
 In addition to navigating the **API** documentation via the navigation bars on
 the left and right, the search box is a useful way to quickly look up a function
 from the API. Additionally, the code uses doxygen-compatible descriptions for
@@ -80,7 +75,6 @@ backend. They carry the note *Control plane*:
   ``xnvme_buf_phys_*()`` variants and ``xnvme_buf_vtophys()``
 * ``xnvme_buf_register()``, ``xnvme_buf_register_dmabuf()`` and
   ``xnvme_buf_unregister()``
-* ``xnvme_cuda_queue_create()`` and ``xnvme_cuda_queue_destroy()``
 
 They are not serialised against data-plane use of the same object, which does
 not take that lock. Closing a device while another thread does I/O

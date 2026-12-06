@@ -40,13 +40,7 @@ system_args.tcp_forward = {host = 4200, guest = 22}
 [[devices]]
 uri = "0000:03:00.0"
 nsid = 1
-labels = [ "dev", "pcie", "hip", "nvm" ]
-driver_attachment = "userspace"
-
-[[devices]]
-uri = "0000:03:00.0"
-nsid = 2
-labels = [ "hip", "meta_sep" ]
+labels = [ "dev", "pcie", "nvm" ]
 driver_attachment = "userspace"
 
 # The second controller of the rig 'second-controller', for a buffer or a dma-buf
@@ -54,7 +48,7 @@ driver_attachment = "userspace"
 [[devices]]
 uri = "0000:05:00.0"
 nsid = 1
-labels = [ "hip", "pcie", "second_ctrlr" ]
+labels = [ "pcie", "second_ctrlr" ]
 driver_attachment = "userspace"
 
 # The first controller on the kernel's driver, for io_uring_dmabuf; it has the
@@ -69,6 +63,3 @@ driver_attachment = "kernel"
 [hugetlbfs]
 mount_point = "/mnt/huge"
 nr_hugepages = "1024"
-
-[xnvme.build]
-setup_args = "-Dhip_offload_arch=gfx1250"

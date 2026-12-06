@@ -238,51 +238,28 @@ Under the arrangement this replaced, a server stuck in a poll loop blocked
 nobody, because those were reads of shared memory. That is the price of having
 one place where a policy could be applied and of a record that needs no lock.
 
-### GPU clients
+### Clients with device memory
 
-A GPU client registers its own device memory and the server describes it to
-the controller, so I/O a client submits from the host reaches VRAM under
-either attachment mode. Behind an IOMMU, a dma-buf that `IOMMU_IOAS_MAP_FILE`
+A client registers a dma-buf, for example of GPU memory, with
+`xnvme_buf_register_dmabuf()`, and the server describes it to the controller,
+so I/O a client submits from the host reaches that memory under either
+attachment mode. Behind an IOMMU, a dma-buf that `IOMMU_IOAS_MAP_FILE`
 accepts, such as one a vfio-pci device exports, is mapped with it. One
-exported by CUDA or HIP is not accepted, and its description is installed from
-the physical addresses behind it instead, by the server here and by a process
-that opened the controller for itself. Either way, a dma-buf registered again,
-for another controller, gets the description it already has, so the
-addresses a client resolves through do not change, and it stays mapped until
-its last registration is unregistered. Another dma-buf of the same memory,
-exported again, is mapped with `IOMMU_IOAS_MAP_FILE` at addresses of its own,
-so its registration at the same address through another controller returns
-`-EBUSY`.
-The heap is registered this way when the client opens the controller, and a
-buffer the client allocated itself the same way when it hands it to
-`xnvme_buf_register()`: one registration per buffer and controller, given back
-on `xnvme_buf_unregister()` or with the connection. HIP exports nothing smaller
-than the buffer object a buffer lies in, so there it is one registration per
-object and controller, counted for the buffers in it.
+exported by a GPU runtime is not accepted, and its description is installed
+from the physical addresses behind it instead, by the server here and by a
+process that opened the controller for itself. Either way, a dma-buf
+registered again, for another controller, gets the description it already has,
+so the addresses a client resolves through do not change, and it stays mapped
+until its last registration is unregistered. Another dma-buf of the same
+memory, exported again, is mapped with `IOMMU_IOAS_MAP_FILE` at addresses of
+its own, so its registration at the same address through another controller
+returns `-EBUSY`. There is one registration per dma-buf and controller, given
+back on `xnvme_buf_unregister()` or with the connection.
 
-A host-driven GPU client can also ask for a queue whose completion queue alone
-lies in a region it registered, which is what `XNVME_QUEUE_P2P_CQ_MIRROR` needs,
-and a GPU-issuing client asks the same way for `XNVME_QUEUE_SQ_HOSTMEM`: the
-submission queue and the PRP scratch stay in the server's heap and the
-controller completes beside the client's data. The server resolves the offset
-through the registration as it does for a queue the GPU issues on, and the
-allocation it returns names a completion queue in its heap that the controller
-never writes; the client mirrors into it. `upcie-cuda` names an offset into the heap it
-registered at open; `upcie-hip` keeps its completion queue in uncached memory
-of its own outside that heap, so it registers that region by itself, whole,
-and names offset zero in it. The server resolves a queue's addresses through
-its own copy of the registration's description, not the one in the heap, and
-refuses to unregister memory a queue lies in with `-EBUSY` until the queue is
-freed.
-
-I/O the GPU issues itself needs no server at all: a controller this process
-opened builds the same queue in the same device memory, and only the
-identifier and the admin queue come from somewhere else. It does ask one more
-thing of the platform. The controller's domain is not what decides: it
-translates either way, through the one `vfio-pci` installs for it. The GPU
-stays on its own driver and uses the default domain, and its doorbell writes
-are translated there; where that domain translates, the client installs the
-controller's BAR into it through the `iommu_map_pa` module, served or not,
-since the mapping concerns the GPU's domain and not the controller's owner.
-Without the module the queue is refused; see the GPU IOMMU domain section of
-the CUDA backend page.
+The server also takes a request for a queue whose submission or completion
+queue lies in a region a client registered. It resolves the queue's addresses
+through its own copy of the registration's description, not the one in the
+heap, and returns `-EBUSY` for unregistering memory a queue lies in until the
+queue is freed. The upcie client of xNVMe does not ask for such a queue:
+`xnvme_queue_init_mirrored()` and `xnvme_queue_desc_create()` return
+`-ENOTSUP` on a controller that another process serves.

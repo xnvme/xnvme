@@ -18,16 +18,12 @@
 static int
 sub_htod(struct xnvme_cli *cli)
 {
-	struct xnvme_opts opts = {0};
+	uint32_t gpu_id = cli->args.gpu_id;
 	uint32_t iosize = cli->args.iosize;
 	uint32_t nslots = cli->args.qdepth ? cli->args.qdepth : 1;
 	uint32_t seconds = cli->args.runtime ? cli->args.runtime : 5;
 	double gbps = 0.0;
 	int err;
-
-	xnvme_opts_set_defaults(&opts);
-
-	xnvme_cli_to_opts(cli, &opts);
 
 	if (!iosize || !xnvme_is_pow2(iosize)) {
 		err = -EINVAL;
@@ -36,9 +32,9 @@ sub_htod(struct xnvme_cli *cli)
 	}
 
 	printf("xnvme perf-xfer htod: iosize %u, in-flight %u, runtime %u s, gpu %u\n", iosize,
-	       nslots, seconds, opts.gpu_id);
+	       nslots, seconds, gpu_id);
 
-	err = xnvmeperf_htod_roofline(opts.gpu_id, iosize, nslots, seconds, &gbps);
+	err = xnvmeperf_htod_roofline(gpu_id, iosize, nslots, seconds, &gbps);
 	if (err) {
 		xnvme_cli_perr("Failed: xnvmeperf_htod_roofline()", err);
 		return err;
@@ -51,7 +47,7 @@ sub_htod(struct xnvme_cli *cli)
 static struct xnvme_cli_sub g_subs[] = {
 	{
 		"htod",
-		"Host-to-device copy bandwidth ceiling (requires a GPU backend build)",
+		"Host-to-device copy bandwidth ceiling (requires a build with CUDA or HIP)",
 		"Keep --qdepth pinned copies of --iosize in flight to one GPU for --runtime "
 		"seconds and report the delivered host-to-device GB/s. Takes no NVMe devices.",
 		sub_htod,

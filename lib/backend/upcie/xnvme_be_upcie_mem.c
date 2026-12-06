@@ -110,9 +110,6 @@ xnvme_be_upcie_buf_vtophys(const struct xnvme_dev *XNVME_UNUSED(dev), void *buf,
 /**
  * Register caller memory with a registry-backed dmamem
  *
- * Shared by the GPU backends, which differ only in which dmamem the memory
- * belongs to.
- *
  * @return 0 on success, negative errno on failure.
  */
 int

@@ -641,13 +641,7 @@ static struct xnvme_cli_opt_attr xnvme_cli_opts[] = {
 		.opt = XNVME_CLI_OPT_HOST_HEAP_SIZE,
 		.vtype = XNVME_CLI_OPT_VTYPE_NUM,
 		.name = "host-heap-size",
-		.descr = "For be={upcie,upcie-cuda,upcie-hip}, host DMA heap size in bytes",
-	},
-	{
-		.opt = XNVME_CLI_OPT_DEVICE_HEAP_SIZE,
-		.vtype = XNVME_CLI_OPT_VTYPE_NUM,
-		.name = "device-heap-size",
-		.descr = "For be={upcie-cuda,upcie-hip}, GPU device heap size in bytes",
+		.descr = "For be=upcie, host DMA heap size in bytes",
 	},
 	{
 		.opt = XNVME_CLI_OPT_MAIN_CORE,
@@ -671,7 +665,7 @@ static struct xnvme_cli_opt_attr xnvme_cli_opts[] = {
 		.opt = XNVME_CLI_OPT_GPU_ID,
 		.vtype = XNVME_CLI_OPT_VTYPE_NUM,
 		.name = "gpu-id",
-		.descr = "For be={upcie-cuda,upcie-hip}, GPU ordinal to use",
+		.descr = "GPU ordinal to use",
 	},
 	{
 		.opt = XNVME_CLI_OPT_DMABUF_FD,
@@ -980,18 +974,6 @@ static struct xnvme_cli_opt_attr xnvme_cli_opts[] = {
 		.vtype = XNVME_CLI_OPT_VTYPE_URI,
 		.name = "alt-uri",
 		.descr = "URI of another device; a comma-separated list for several",
-	},
-	{
-		.opt = XNVME_CLI_OPT_P2P_CQ_MIRROR,
-		.vtype = XNVME_CLI_OPT_VTYPE_NUM,
-		.name = "p2p-cq-mirror",
-		.descr = "Complete into GPU memory, beside the data (XNVME_QUEUE_P2P_CQ_MIRROR)",
-	},
-	{
-		.opt = XNVME_CLI_OPT_SQ_HOSTMEM,
-		.vtype = XNVME_CLI_OPT_VTYPE_NUM,
-		.name = "sq-hostmem",
-		.descr = "Submit GPU-issued I/O from host memory (XNVME_QUEUE_SQ_HOSTMEM)",
 	},
 	{
 		.opt = XNVME_CLI_OPT_BUF_HOST_BOUNCE,
@@ -1689,12 +1671,6 @@ xnvme_cli_assign_arg(struct xnvme_cli *cli, struct xnvme_cli_opt_attr *opt_attr,
 	case XNVME_CLI_OPT_DIRECT:
 		args->direct = true;
 		break;
-	case XNVME_CLI_OPT_P2P_CQ_MIRROR:
-		args->p2p_cq_mirror = true;
-		break;
-	case XNVME_CLI_OPT_SQ_HOSTMEM:
-		args->sq_hostmem = true;
-		break;
 	case XNVME_CLI_OPT_BUF_HOST_BOUNCE:
 		args->buf_host_bounce = true;
 		break;
@@ -1769,9 +1745,6 @@ xnvme_cli_assign_arg(struct xnvme_cli *cli, struct xnvme_cli_opt_attr *opt_attr,
 		break;
 	case XNVME_CLI_OPT_HOST_HEAP_SIZE:
 		args->host_heap_size = num;
-		break;
-	case XNVME_CLI_OPT_DEVICE_HEAP_SIZE:
-		args->device_heap_size = num;
 		break;
 	case XNVME_CLI_OPT_MAIN_CORE:
 		args->main_core = arg ? num : 0;
@@ -2652,12 +2625,8 @@ xnvme_cli_to_opts(const struct xnvme_cli *cli, struct xnvme_opts *opts)
 	}
 	opts->host_heap_size = cli->given[XNVME_CLI_OPT_HOST_HEAP_SIZE] ? cli->args.host_heap_size
 									: opts->host_heap_size;
-	opts->device_heap_size = cli->given[XNVME_CLI_OPT_DEVICE_HEAP_SIZE]
-					 ? cli->args.device_heap_size
-					 : opts->device_heap_size;
 	opts->main_core =
 		cli->given[XNVME_CLI_OPT_MAIN_CORE] ? cli->args.main_core : opts->main_core;
-	opts->gpu_id = cli->given[XNVME_CLI_OPT_GPU_ID] ? cli->args.gpu_id : opts->gpu_id;
 
 	return 0;
 }

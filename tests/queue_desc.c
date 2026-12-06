@@ -250,10 +250,6 @@ test_mirror(struct xnvme_cli *cli)
 	memset(cq, 0, 4096);
 	memset(mirror, 0, 4096);
 
-	fails += expect("XNVME_QUEUE_P2P_CQ_MIRROR",
-			xnvme_queue_init_mirrored(dev, MIRROR_QD, XNVME_QUEUE_P2P_CQ_MIRROR, cq,
-						  mirror, &queue),
-			-EINVAL);
 	fails += expect(
 		"a mirror off a page boundary",
 		xnvme_queue_init_mirrored(dev, MIRROR_QD, 0, cq, (char *)mirror + 16, &queue),

@@ -28,7 +28,7 @@ same application code runs unmodified across them:
   CPU-initiated I/O
 - `uPCIe`, a blazingly fast user space PCIe driver on Linux, with P2P data
   movement and support for CPU-initiated, Accelerator-assisted, and
-  Accelerator-initiated I/O; currently compatible with CUDA and HIP (ROCm)
+  Accelerator-initiated I/O
 
 On top of `libxnvme`:
 

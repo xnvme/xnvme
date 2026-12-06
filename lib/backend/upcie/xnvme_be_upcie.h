@@ -15,8 +15,7 @@
 #include <upcie/upcie.h>
 
 /**
- * Default heap size used for the host DMA heap (upcie) and the GPU device heap
- * (upcie-cuda) when xnvme_opts leaves the size unset (0)
+ * Default size of the host DMA heap when xnvme_opts leaves the size unset (0)
  */
 #define XNVME_BE_UPCIE_DEFAULT_HEAP_SIZE (1024ULL * 1024 * 1024)
 
@@ -38,11 +37,8 @@ struct xnvme_queue_upcie {
 	struct nvme_qpair qpair;
 	struct xnvme_be_upcie_qpair_offsets offsets;
 	uint64_t served_gone_ns; ///< When the server was found gone; 0 while it answers
-	void *cq_gpu;            ///< XNVME_QUEUE_P2P_CQ_MIRROR: the CQ the controller writes
 	uint32_t pokes_idle;     ///< Pokes since the last completion
-	int cqmirror_slot;
-	uint64_t cq_reg_offset; ///< 0 when cq_gpu is not registered with the server
-	uint8_t _rvds[120];
+	uint8_t _rvds[140];
 };
 XNVME_STATIC_ASSERT(sizeof(struct xnvme_queue_upcie) == XNVME_BE_QUEUE_STATE_NBYTES,
 		    "Incorrect size")
@@ -257,12 +253,7 @@ int
 xnvme_be_upcie_ctrlr_term(void *handle);
 
 /**
- * The admin, sync and async paths, shared by `upcie`, `upcie-cuda` and `upcie-hip`
- *
- * They translate payloads through the per-device dmamem in
- * xnvme_be_upcie_state, so the same implementation serves host and device
- * memory. The GPU backends wire these into their own xnvme_be_{admin,sync,
- * async} in xnvme_be_upcie_{cuda,hip}.c.
+ * Map and unmap caller memory with a registry-backed dmamem
  */
 int
 xnvme_be_upcie_dmamem_map(struct dmamem *dmem, void *vaddr, size_t nbytes, uint64_t *phys);

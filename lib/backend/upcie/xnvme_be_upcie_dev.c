@@ -634,8 +634,6 @@ xnvme_be_upcie_dev_open(struct xnvme_dev *dev)
 	dev->ident.csi = XNVME_SPEC_BASE_CSI_NVM_COMMAND_SET;
 	dev->ident.nsid = dev->opts.nsid;
 
-	/* Data buffers come off the host heap; the GPU backends override this with
-	 * their device heap once their runtime is up. */
 	state->dmem = g_upcie_rte.mem.dmem;
 
 	return 0;

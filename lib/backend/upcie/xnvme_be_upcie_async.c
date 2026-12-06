@@ -14,17 +14,11 @@
 #include <xnvme_be_state.h>
 
 int
-xnvme_be_upcie_queue_init(struct xnvme_queue *queue, int opts)
+xnvme_be_upcie_queue_init(struct xnvme_queue *queue, int XNVME_UNUSED(opts))
 {
 	struct xnvme_queue_upcie *upcie_queue = (void *)queue;
 	struct xnvme_be_upcie_state *state = &xnvme_be_state(queue->base.dev)->upcie_state;
 	int err;
-
-	if (opts & XNVME_QUEUE_P2P_CQ_MIRROR) {
-		XNVME_DEBUG("FAILED: XNVME_QUEUE_P2P_CQ_MIRROR; only upcie-cuda and upcie-hip "
-			    "have a GPU to put it in");
-		return -ENOTSUP;
-	}
 
 	if (g_upcie_rte.connection.alive) {
 		err = xnvme_be_upcie_cplane_alloc_qpair(state->ctrlr, &upcie_queue->qpair,

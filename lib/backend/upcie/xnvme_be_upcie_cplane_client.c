@@ -815,41 +815,6 @@ xnvme_be_upcie_cplane_alloc_qpair(struct xnvme_be_upcie_ctrlr *ctrlr, struct nvm
 	return cplane_client_qpair_take(ctrlr, &msg.u.alloc_ioqpair.allocation, qpair);
 }
 
-int
-xnvme_be_upcie_cplane_alloc_qpair_at(struct xnvme_be_upcie_ctrlr *ctrlr, uint64_t desc_offset,
-				     uint64_t sq_offset, uint64_t cq_offset, uint16_t depth,
-				     struct nvme_qpair *qpair, uint32_t *qid)
-{
-	struct nvme_cplane_msg msg = {0};
-	int err;
-
-	if (!ctrlr || (!qpair && !qid)) {
-		return -EINVAL;
-	}
-	if (qpair && !ctrlr->bar0) {
-		return -ENOTCONN;
-	}
-
-	msg.op = NVME_CPLANE_OP_ALLOC_IOQPAIR_AT;
-	msg.u.alloc_ioqpair_at.desc_offset = desc_offset;
-	msg.u.alloc_ioqpair_at.sq_offset = sq_offset;
-	msg.u.alloc_ioqpair_at.cq_offset = cq_offset;
-	msg.u.alloc_ioqpair_at.depth = depth;
-
-	err = xnvme_be_upcie_cplane_ask_ctrlr(ctrlr, &msg, NULL, NULL);
-	if (err) {
-		XNVME_DEBUG("FAILED: asking for a queue on registered memory; err(%d)", err);
-		return err;
-	}
-
-	if (qid) {
-		*qid = msg.u.alloc_ioqpair_at.allocation.qid;
-	}
-
-	return qpair ? cplane_client_qpair_take(ctrlr, &msg.u.alloc_ioqpair_at.allocation, qpair)
-		     : 0;
-}
-
 struct nvme_qpair *
 xnvme_be_upcie_ctrlr_ioq(struct xnvme_be_upcie_ctrlr *ctrlr)
 {

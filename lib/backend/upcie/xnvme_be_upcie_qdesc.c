@@ -17,7 +17,6 @@
 
 #define QDESC_DB_NBYTES 4096
 
-/* Plain upcie only: upcie-cuda and upcie-hip translate through their own device heap */
 static int
 _qdesc_dev_check(struct xnvme_dev *dev)
 {
@@ -198,8 +197,7 @@ xnvme_queue_init_mirrored(struct xnvme_dev *dev, uint16_t capacity, int opts, vo
 {
 	int err;
 
-	if (!queue || !cq || !mirror || ((uintptr_t)cq & 0xFFF) || ((uintptr_t)mirror & 0xFFF) ||
-	    (opts & XNVME_QUEUE_P2P_CQ_MIRROR)) {
+	if (!queue || !cq || !mirror || ((uintptr_t)cq & 0xFFF) || ((uintptr_t)mirror & 0xFFF)) {
 		return -EINVAL;
 	}
 

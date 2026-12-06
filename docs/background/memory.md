@@ -45,18 +45,16 @@ The rules are the same on every backend that registers memory:
 | `spdk` over RDMA | Any host memory | {ref}`spdk_mem_register() <sec-backends-spdk-memory>` | 2 MiB |
 | `spdk` over TCP | Any host memory | Nothing | See {ref}`sec-background-memory-io-path` |
 | `upcie` | {ref}`Host memory, depending on the IOMMU <sec-backends-upcie-host-limitations>`; a dma-buf with `xnvme_buf_register_dmabuf()` | {ref}`An IOMMU mapping at an IOVA equal to its address; without an IOMMU, an entry in the heap's address table <sec-backends-upcie-host-limitations>`; a dma-buf, an IOMMU mapping of it; without an IOMMU, a table of its physical addresses from the `dmabuf_import` module; served, the dma-buf registered with the server | Page, or the IOMMU's where larger; without an IOMMU, the heap's hugepage; a dma-buf, 4096 bytes |
-| `upcie-cuda`, `upcie-hip` | GPU memory | {ref}`An entry in the device's address table, and under vfio-pci an IOMMU mapping; served, a dma-buf export registered with the server <sec-backends-upcie-cuda-memory-register>` | GPU page |
 | `driverkit` (macOS) | Nothing, `-ENOSYS` | | |
 
 `xnvme_buf_register_dmabuf()` registers a dma-buf from any exporter under
 addresses the caller names, which the CPU need not be able to access. upcie
-and io_uring_dmabuf take one, and upcie-cuda and upcie-hip take one as clients
-of a homi server; upcie-cuda and upcie-hip without a server, and the other
-backends, return `-ENOSYS`. Only registering the dma-buf again at the same
-address is counted on a registered dma-buf; one at an address inside a
-registered range returns `-EBUSY`. `xnvme_buf_unregister()` unregisters it. On
-upcie, a dma-buf that iommufd's `IOMMU_IOAS_MAP_FILE` returns an error for,
-such as a udmabuf, needs the `dmabuf_import` and `iommu_map_pa` modules.
+and io_uring_dmabuf take one; the other backends return `-ENOSYS`. Only
+registering the dma-buf again at the same address is counted on a registered
+dma-buf; one at an address inside a registered range returns `-EBUSY`.
+`xnvme_buf_unregister()` unregisters it. On upcie, a dma-buf that iommufd's
+`IOMMU_IOAS_MAP_FILE` returns an error for, such as a udmabuf, needs the
+`dmabuf_import` and `iommu_map_pa` modules.
 
 (sec-background-memory-props)=
 
@@ -87,12 +85,10 @@ platforms other than Linux, `cpu_access` is `XNVME_BUF_PROP_UNKNOWN`,
 
 The buffer helpers, `xnvme_buf_fill()`, `xnvme_buf_clear()`,
 `xnvme_buf_memcpy()` and `xnvme_buf_diff()`, reach CUDA or HIP memory through
-its runtime. A backend records the runtime of the memory it allocates with
-`xnvme_buf_alloc()` and of the memory it registers: upcie-cuda and upcie-hip
-for their heaps, io_uring_dmabuf for each allocation it exports, and the upcie
-backends for the memory and dma-bufs registered with them. Memory without a
-record, such as GPU memory that was neither allocated with `xnvme_buf_alloc()`
-nor registered, is reached by the CPU.
+its runtime. A backend records the runtime of the memory it registers:
+io_uring_dmabuf for each allocation it exports, and upcie for the dma-bufs
+registered with it. Memory without a record, such as GPU memory that was not
+registered, is reached by the CPU.
 
 (sec-background-memory-io-path)=
 

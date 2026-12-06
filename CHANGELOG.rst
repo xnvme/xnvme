@@ -18,6 +18,48 @@ Known Issues
 
 See the file named ``ISSUES.rst`` in the root of the repository.
 
+Unreleased
+----------
+
+The ``upcie-cuda`` and ``upcie-hip`` backends are removed, together with the
+API, options and programs that only they used. CUDA and HIP memory stays
+usable through ``xnvme_buf_register_dmabuf()`` on ``upcie`` and through the
+``io_uring_dmabuf`` backend, and the buffer helpers still reach it through
+the CUDA or HIP runtime.
+
+* API changes
+
+  - ``libxnvme_cuda.h`` is removed, with ``xnvme_cuda_queue_create()`` and
+    ``xnvme_cuda_queue_destroy()``
+  - ``XNVME_QUEUE_P2P_CQ_MIRROR`` and ``XNVME_QUEUE_SQ_HOSTMEM`` are removed;
+    ``XNVME_QUEUE_IOPOLL``, ``XNVME_QUEUE_SQPOLL`` and ``XNVME_QUEUE_REAP``
+    keep their values
+  - ``struct xnvme_opts`` no longer has the fields ``device_heap_size`` and
+    ``gpu_id``
+
+* Backends
+
+  - The ``upcie-cuda`` and ``upcie-hip`` backends are removed
+
+* Command line
+
+  - The options ``--device-heap-size``, ``--p2p-cq-mirror`` and
+    ``--sq-hostmem`` are removed. ``--gpu-id`` is now an option of
+    ``xnvme perf-storage run`` and ``xnvme perf-xfer htod`` only, and no
+    longer sets a field of ``struct xnvme_opts``
+  - ``xnvme perf-storage`` no longer has the subcommands ``cuda-run`` and
+    ``cuda-verify``. ``xnvme perf-xfer``, ``--buf-host-bounce`` and the GPU
+    buffers of ``run`` on ``io_uring_dmabuf`` remain, and are built with
+    ``with-cuda`` or ``with-hip``
+  - The examples ``cuda``, ``cuda-mem-map`` and ``hip-mem-map`` are removed
+
+* Library and build
+
+  - The ``hip_offload_arch`` build option is removed. ``with-cuda`` and
+    ``with-hip`` still enable the CUDA and HIP buffer helpers,
+    ``io_uring_dmabuf`` and the GPU modes of ``xnvme perf-storage`` and
+    ``xnvme perf-xfer``, which need the runtime and no device compiler
+
 v0.8.1
 ------
 
