@@ -15,17 +15,25 @@ import sys
 import tempfile
 from pathlib import Path
 
-HEADERS = ["libxnvme_queue_info.h"]
+HEADERS = [
+    "libxnvme_queue_info.h",
+    "xnvme_aisio/xnvme_aisio_target.h",
+    "xnvme_aisio/xnvme_aisio.h",
+]
 
 WARNINGS = ["-Wall", "-Wextra", "-Werror", "-pedantic"]
+
+# C and C++ have no barrier of a group of threads, so a caller of xnvme_aisio_io_group() defines
+# one; this one has it compiled
+BARRIER = ["-DXNVME_AISIO_BARRIER()=(void)0"]
 
 
 def languages(cc, cxx, clang):
     if cc != "-":
-        yield "C11", [cc, "-x", "c", "-std=c11", *WARNINGS]
-        yield "C99", [cc, "-x", "c", "-std=c99", *WARNINGS]
+        yield "C11", [cc, "-x", "c", "-std=c11", *WARNINGS, *BARRIER]
+        yield "C99", [cc, "-x", "c", "-std=c99", *WARNINGS, *BARRIER]
     if cxx != "-":
-        yield "C++11", [cxx, "-x", "c++", "-std=c++11", *WARNINGS]
+        yield "C++11", [cxx, "-x", "c++", "-std=c++11", *WARNINGS, *BARRIER]
     if clang != "-":
         for std in ["CL1.2", "CL3.0"]:
             yield f"OpenCL C {std}", [

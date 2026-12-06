@@ -45,3 +45,8 @@ install_headers('libxnvme_topology.h')
 install_headers('libxnvme_util.h')
 install_headers('libxnvme_ver.h')
 install_headers('libxnvme_znd.h')
+install_headers(
+  'xnvme_aisio/xnvme_aisio.h',
+  'xnvme_aisio/xnvme_aisio_target.h',
+  subdir: 'xnvme_aisio',
+)

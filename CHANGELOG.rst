@@ -27,6 +27,9 @@ usable through ``xnvme_buf_register_dmabuf()`` on ``upcie`` and through the
 ``io_uring_dmabuf`` backend, and the buffer helpers still reach it through
 the CUDA or HIP runtime. GPU-initiated and GPU-assisted I/O move to
 ``libxnvme-cuda``, a library of its own on top of the queues of libxnvme.
+``xnvme_aisio/xnvme_aisio.h`` drives an external queue from code on an
+accelerator; it compiles as C, C++, CUDA, HIP and OpenCL C, without the rest
+of libxnvme.
 
 * API changes
 

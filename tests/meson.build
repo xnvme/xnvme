@@ -163,6 +163,7 @@ endif
 if is_linux and upcie_dep.found()
   tests += {'dmabuf_vfio.c': []}
   tests += {'queue_info.c': []}
+  tests += {'aisio.c': [['check', ['check']]]}
 endif
 
 if is_linux

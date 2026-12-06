@@ -23,6 +23,7 @@
 #include <time.h>
 #include <unistd.h>
 #include <linux/udmabuf.h>
+#include <xnvme_aisio/xnvme_aisio.h>
 
 #define CAPACITY 64
 
@@ -522,38 +523,19 @@ exit:
 #define MIRROR_ROUNDS 8
 
 struct copier {
-	volatile uint32_t *cq;
-	volatile uint32_t *mirror;
-	uint32_t depth;
+	struct xnvme_aisio_mirror mirror;
 	atomic_int stop;
 	uint64_t copied;
 };
 
-/* Each posted entry of the controller's CQ copied to the mirror, its phase tag's word last */
+/* xnvme_aisio_mirror_copy() compiled for the CPU, standing in for a kernel on the device */
 static void *
 copier_run(void *arg)
 {
 	struct copier *c = arg;
-	uint32_t head = 0, phase = 1;
 
 	while (!atomic_load(&c->stop)) {
-		volatile uint32_t *e = c->cq + 4 * head, *m = c->mirror + 4 * head;
-		uint32_t dw3 = e[3];
-
-		if (((dw3 >> 16) & 1) != phase) {
-			continue;
-		}
-		atomic_thread_fence(memory_order_acquire);
-		m[0] = e[0];
-		m[1] = e[1];
-		m[2] = e[2];
-		atomic_thread_fence(memory_order_release);
-		m[3] = dw3;
-		c->copied += 1;
-		if (++head == c->depth) {
-			head = 0;
-			phase ^= 1;
-		}
+		c->copied += xnvme_aisio_mirror_copy(&c->mirror);
 	}
 
 	return NULL;
@@ -593,7 +575,7 @@ _placed_reads(struct xnvme_cli *cli, int mirrored)
 	const struct xnvme_geo *geo = xnvme_dev_get_geo(dev);
 	uint32_t nsid = xnvme_dev_get_nsid(dev);
 	size_t lba = geo->lba_nbytes, nbytes = MIRROR_QD * geo->lba_nbytes;
-	struct copier c = {.depth = MIRROR_QD + 1};
+	struct copier c = {.mirror = {.depth = MIRROR_QD + 1, .phase = 1}};
 	struct xnvme_queue_opts opts = {.capacity = MIRROR_QD};
 	struct xnvme_queue *queue = NULL;
 	void *sq = NULL, *cq = NULL, *mirror = NULL;
@@ -646,8 +628,8 @@ _placed_reads(struct xnvme_cli *cli, int mirrored)
 		goto exit;
 	}
 	if (mirrored) {
-		c.cq = cq;
-		c.mirror = mirror;
+		c.mirror.cq = (uintptr_t)cq;
+		c.mirror.copy = (uintptr_t)mirror;
 		err = pthread_create(&thread, NULL, copier_run, &c);
 		if (err) {
 			xnvme_cli_perr("pthread_create()", -err);
