@@ -25,7 +25,8 @@ The ``upcie-cuda`` and ``upcie-hip`` backends are removed, together with the
 API, options and programs that only they used. CUDA and HIP memory stays
 usable through ``xnvme_buf_register_dmabuf()`` on ``upcie`` and through the
 ``io_uring_dmabuf`` backend, and the buffer helpers still reach it through
-the CUDA or HIP runtime.
+the CUDA or HIP runtime. GPU-initiated and GPU-assisted I/O move to
+``libxnvme-cuda``, a library of its own on top of the queues of libxnvme.
 
 * API changes
 
@@ -38,8 +39,10 @@ the CUDA or HIP runtime.
     move to them
   - ``enum xnvme_queue_opts`` is renamed ``enum xnvme_queue_flags``, since
     the struct takes the name; the constants keep their names and values
-  - ``libxnvme_cuda.h`` is removed, with ``xnvme_cuda_queue_create()`` and
-    ``xnvme_cuda_queue_destroy()``
+  - ``libxnvme_cuda.h`` is removed from libxnvme, with
+    ``xnvme_cuda_queue_create()`` and ``xnvme_cuda_queue_destroy()``.
+    ``libxnvme-cuda`` provides ``xnvme_cuda_queue_create()`` with another
+    signature, without the options, and ``xnvme_cuda_queue_delete()``
   - ``XNVME_QUEUE_P2P_CQ_MIRROR`` and ``XNVME_QUEUE_SQ_HOSTMEM`` are removed;
     ``XNVME_QUEUE_IOPOLL``, ``XNVME_QUEUE_SQPOLL`` and ``XNVME_QUEUE_REAP``
     keep their values
@@ -60,10 +63,20 @@ the CUDA or HIP runtime.
     ``cuda-verify``. ``xnvme perf-xfer``, ``--buf-host-bounce`` and the GPU
     buffers of ``run`` on ``io_uring_dmabuf`` remain, and are built with
     ``with-cuda`` or ``with-hip``
-  - The examples ``cuda``, ``cuda-mem-map`` and ``hip-mem-map`` are removed
+  - The examples ``cuda``, ``cuda-mem-map`` and ``hip-mem-map`` are removed.
+    The examples ``cuda-initiated`` and ``cuda-assisted`` show the two modes
+    of ``libxnvme-cuda``
 
 * Library and build
 
+  - ``libxnvme-cuda`` and its header ``xnvme_cuda.h`` are added, built with
+    ``with-cuda`` where ``nvcc`` is found, with the pkg-config name
+    ``xnvme-cuda``. ``xnvme_cuda_queue_create()`` places a queue pair in VRAM
+    with ``xnvme_queue_desc_create()`` for a CUDA kernel to drive, with the
+    device functions of ``xnvme_cuda.h``. ``xnvme_cuda_mirror_create()`` fills
+    ``cq`` and ``cq_mirror`` of ``struct xnvme_queue_opts`` for a queue whose
+    completions the controller writes to VRAM and a resident kernel copies to
+    host memory. Both run on ``upcie`` for a controller the process opened
   - The ``hip_offload_arch`` build option is removed. ``with-cuda`` and
     ``with-hip`` still enable the CUDA and HIP buffer helpers,
     ``io_uring_dmabuf`` and the GPU modes of ``xnvme perf-storage`` and

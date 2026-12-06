@@ -392,6 +392,9 @@ subdir('include')
 # Library source
 subdir('lib')
 
+# GPU-support libraries
+subdir('gpu')
+
 # Tests, tools, and code examples
 # NOTE: to update the man-pages, run the Makefile target 'make gen-man-pages'
 if get_option('tests')

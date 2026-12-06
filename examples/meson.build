@@ -28,3 +28,21 @@ foreach example_source : examples_source
     install_dir: xnvme_libexecdir,
   )
 endforeach
+
+if xnvme_cuda_dep.found()
+  foreach example : ['xnvme_cuda_initiated.cu', 'xnvme_cuda_assisted.c']
+    executable(
+      'xnvme-example-' + fs.stem(example).replace('xnvme_', '').replace('_', '-'),
+      'gpu' / example,
+      include_directories: [conf_inc, xnvme_inc],
+      link_with: xnvmelib,
+      dependencies: [xnvme_cuda_dep],
+      cuda_args: ['-arch=all-major'],
+      link_args: link_args_hardening,
+      pie: get_option('hardening'),
+      install_rpath: xnvmelib_rpath,
+      install: true,
+      install_dir: xnvme_libexecdir,
+    )
+  endforeach
+endif

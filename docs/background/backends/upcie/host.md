@@ -77,6 +77,18 @@ from `cq_mirror`, a copy in host memory that the other device keeps. The other
 device copies each entry in order once its phase tag says it is posted, and
 writes the entry's last 4 bytes, which hold the phase tag, after its first 12.
 
+`libxnvme-cuda`, built with `with-cuda` where `nvcc` is found, does both for
+an NVIDIA GPU. `xnvme_cuda_queue_create()` places a queue pair in VRAM with
+`xnvme_queue_desc_create()` and gives a `struct xnvme_cuda_queue` for a kernel
+to drive with the device functions of `xnvme_cuda.h`, for example
+`xnvme_cuda_cmd_io()`. CUDA cannot import the doorbell dma-buf, so the library
+maps BAR0 from sysfs, which takes `CAP_SYS_ADMIN`, and, where the GPU's IOMMU
+domain translates, maps the doorbell page into that domain with the
+`iommu_map_pa` module. `xnvme_cuda_mirror_create()` fills `cq` and `cq_mirror`
+of `struct xnvme_queue_opts` and keeps the copy with a resident kernel. The
+examples `xnvme example cuda-initiated` and `xnvme example cuda-assisted` show
+the two.
+
 (sec-backends-upcie-host-limitations)=
 
 ## Limitations
