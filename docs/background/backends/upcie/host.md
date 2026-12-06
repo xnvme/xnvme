@@ -91,6 +91,18 @@ client of a server has the server create an external pair, with both queues in
 one dma-buf registered through that server; the doorbells are then given as
 the client's mapping of BAR0 alone.
 
+`libxnvme-cuda`, built with `with-cuda` where `nvcc` is found, does both for
+an NVIDIA GPU. `xnvme_cuda_queue_create()` places a queue pair in VRAM with
+`xnvme_queue_create()` and `external`, and gives a `struct xnvme_cuda_queue`
+for a kernel to drive with the device functions of `xnvme_cuda.h`, for example
+`xnvme_cuda_cmd_io()`. CUDA cannot import the doorbell dma-buf, so the library
+maps BAR0 from sysfs, which takes `CAP_SYS_ADMIN`, and, where the GPU's IOMMU
+domain translates, maps the doorbell page into that domain with the
+`iommu_map_pa` module. `xnvme_cuda_mirror_create()` fills `cq` and `cq_mirror`
+of `struct xnvme_queue_opts` and keeps the copy with a resident kernel. The
+examples `xnvme example cuda-initiated` and `xnvme example cuda-assisted` show
+the two.
+
 (sec-backends-upcie-host-limitations)=
 
 ## Limitations

@@ -18,6 +18,23 @@ Known Issues
 
 See the file named ``ISSUES.rst`` in the root of the repository.
 
+Unreleased
+----------
+
+* Library and build
+
+  - ``libxnvme-cuda`` and its header ``xnvme_cuda.h`` are added, built with
+    ``with-cuda`` where ``nvcc`` is found, with the pkg-config name
+    ``xnvme-cuda``. ``xnvme_cuda_queue_create()`` places an external queue
+    pair in VRAM with ``xnvme_queue_create()`` for a CUDA kernel to drive,
+    with the device functions of ``xnvme_cuda.h``.
+    ``xnvme_cuda_mirror_create()`` fills ``cq`` and ``cq_mirror`` of ``struct
+    xnvme_queue_opts`` for a queue whose completions the controller writes to
+    VRAM and a resident kernel copies to host memory. Both run on ``upcie``
+    for a controller the process opened. ``libxnvme-cuda`` is not built where
+    the ``upcie-cuda`` backend is, since ``libxnvme_cuda.h`` declares
+    ``xnvme_cuda_queue_create()`` and ``struct xnvme_cuda_queue`` otherwise
+
 v0.8.1
 ------
 
