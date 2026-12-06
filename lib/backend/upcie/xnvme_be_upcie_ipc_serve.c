@@ -643,6 +643,41 @@ _reset(void *XNVME_UNUSED(arg), uint32_t XNVME_UNUSED(dev_index))
 	return -ENOSYS;
 }
 
+/*
+ * Export a range of a controller's doorbells, as nvme_server_region_export() does: from SQ0TDBL to
+ * the end of the page holding the last doorbell of the queues the controller allocated. The
+ * range holds every client's doorbells, since the dma-buf outlives the queues the client holds.
+ */
+static int
+_region_export(void *XNVME_UNUSED(arg), struct upcie_server_conn *XNVME_UNUSED(conn),
+	       uint32_t dev_index, uint32_t index, uint64_t offset, uint64_t nbytes, int *fd)
+{
+	struct nvme_controller *ctrl;
+	uint32_t qid_max;
+	uint64_t end;
+	int err;
+
+	if (dev_index >= g_upcie_ipc_nctrlrs) {
+		return -ENODEV;
+	}
+	ctrl = g_upcie_ipc_ctrlrs[dev_index].ctrl;
+	qid_max = XNVME_MAX(ctrl->base.nsqa, ctrl->base.ncqa);
+	end = (nvme_reg_cqhdbl(ctrl->base.cap, qid_max) + 4 + 4095) & ~(uint64_t)4095;
+	if ((index != VFIO_PCI_BAR0_REGION_INDEX) || (offset < NVME_REG_SQ0TDBL) ||
+	    (offset > end) || (nbytes > end - offset)) {
+		return -EACCES;
+	}
+
+	err = upcie_device_region_export(&ctrl->dev, index, offset, nbytes);
+	if (err < 0) {
+		XNVME_DEBUG("FAILED: upcie_device_region_export(); err(%d)", err);
+		return err;
+	}
+	*fd = err;
+
+	return 0;
+}
+
 static int
 _status(void *XNVME_UNUSED(arg), void *buf, size_t nbytes)
 {
@@ -728,6 +763,7 @@ xnvme_be_upcie_ipc_serve_start(struct xnvme_dev **devs, int ndevs, uint32_t homi
 		.released = _released,
 		.stop = _stop,
 		.reset = _reset,
+		.region_export = _region_export,
 		.status = _status,
 		.status_nbytes = (uint32_t)(sizeof(struct nvme_ipc_status) +
 					    (size_t)ndevs * sizeof(struct nvme_ipc_status_ctrlr)),
