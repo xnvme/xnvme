@@ -19,7 +19,7 @@ def _ipc_sock(homi_id):
 
 
 _CLIENT_PY = r"""
-import fcntl, mmap, os, socket, struct, sys, time
+import ctypes, fcntl, mmap, os, socket, struct, sys, time
 
 ipc_path, cplane_path, case = sys.argv[1], sys.argv[2], sys.argv[3]
 
@@ -77,8 +77,10 @@ def nvme(s, op, body=b"", dev=0):
     return err, rep[8:]
 
 
-def qpair_alloc(s, depth, dev=0):
-    err, rep = nvme(s, NVME_QPAIR_ALLOC, bytes(32) + struct.pack("<H6x", depth), dev)
+def qpair_alloc(s, depth, dev=0, sq=(0, 0), cq=(0, 0), flags=0):
+    # Each of sq and cq a (region, offset); region 0 is NVME_IPC_QUEUE_IN_HEAP
+    body = bytes(32) + struct.pack("<QQQQHHI", *sq, *cq, depth, 0, flags)
+    err, rep = nvme(s, NVME_QPAIR_ALLOC, body, dev)
     if err:
         return err, None
     sq, cq, prp, qid, qdepth, _ = struct.unpack_from("<QQQIHH", rep)
@@ -115,9 +117,12 @@ def attach(s, dev=0):
     }, fds
 
 
-def heap_alloc(s, nbytes, align=0):
+def heap_alloc(s, nbytes, align=0, region=False):
     err, rep, _ = ask(s, OP_HEAP_ALLOC, struct.pack("<QQQQ", nbytes, align, 0, 0))
-    return err, (struct.unpack_from("<Q", rep, 16)[0] if not err else None)
+    if err:
+        return err, None
+    offset, handle = struct.unpack_from("<QQ", rep, 16)
+    return 0, ((offset, handle) if region else offset)
 
 
 def heap_free(s, offset):
@@ -360,6 +365,55 @@ elif case == "qpair":
     assert status(s)["nqpairs"][0] == before, "STATUS still counts the queue pairs"
     print(f"qpairs {taken[0]['qid']} {taken[1]['qid']}")
 
+elif case == "placed":
+    s = connect()
+    err, att, fds = attach(s)
+    assert not err, f"ATTACH: error({err})"
+    heap = mmap.mmap(fds[0], os.fstat(fds[0]).st_size)
+    err, rep = nvme(s, NVME_CTRLR)
+    assert not err, f"CTRLR: error({err})"
+    dstrd = (struct.unpack_from("<Q", rep)[0] >> 32) & 0xF
+
+    taken = {}
+    for name in ("sq", "cq", "data"):
+        err, taken[name] = heap_alloc(s, 4096, 4096, region=True)
+        assert not err, f"HEAP_ALLOC of the {name}: error({err})"
+        heap[taken[name][0] : taken[name][0] + 4096] = bytes(4096)
+    sq_off, sq_region = taken["sq"]
+    cq_off, cq_region = taken["cq"]
+
+    assert qpair_alloc(s, 64, sq=(0, 4096))[0] == EINVAL, "a heap SQ at an offset"
+    assert qpair_alloc(s, 64, flags=1)[0] == EINVAL, "flags not zero"
+    err, qp = qpair_alloc(s, 64, sq=(sq_region, 0), cq=(cq_region, 0))
+    assert not err, f"QPAIR_ALLOC placed: error({err})"
+    qid = qp["qid"]
+
+    # Read LBA 0 of namespace 1 through the placed queues, ringing the doorbells in BAR0
+    info = struct.pack("<IIIIQQ", 32, 0, 0, 0, 0, 0)
+    err, rep, rfds = ask(s, OP_REGION_INFO, info)
+    assert not err and rfds, f"REGION_INFO of BAR0: error({err})"
+    _, _, _, _, size, offset = struct.unpack_from("<IIIIQQ", rep)
+    bar0 = mmap.mmap(rfds[0], size, offset=offset)
+    iova = heap_iova(heap, att["desc_offset"], taken["data"][0])
+    sqe = struct.pack("<BBHIQQQQIIIIII", 0x02, 0, 1, 1, 0, 0, iova, 0, 0, 0, 0, 0, 0, 0)
+    heap[sq_off : sq_off + 64] = sqe
+    stride = 4 << dstrd
+    ctypes.c_uint32.from_buffer(bar0, 0x1000 + 2 * qid * stride).value = 1
+    for _ in range(500):
+        sts = struct.unpack_from("<H", heap, cq_off + 14)[0]
+        if sts & 1:
+            break
+        time.sleep(0.01)
+    else:
+        raise SystemExit(f"qid({qid}): no completion in the placed CQ")
+    ctypes.c_uint32.from_buffer(bar0, 0x1000 + (2 * qid + 1) * stride).value = 1
+    assert not (sts >> 1), f"the read completed with status({sts >> 1:#x})"
+
+    assert not qpair_free(s, qid), f"QPAIR_FREE({qid})"
+    for name in ("sq", "cq", "data"):
+        assert not heap_free(s, taken[name][0]), f"HEAP_FREE of the {name}"
+    print(f"placed qid {qid}")
+
 elif case == "release":
     s = connect()
     err, _, _ = attach(s)
@@ -532,6 +586,21 @@ def test_upcie_ipc_nvme_qpair_alloc_and_free(cijoe, device, be_opts, cli_args):
     homi_id = _served(cijoe, be_opts)
 
     assert "qpairs" in _run_client(cijoe, homi_id, "qpair")
+
+
+@xnvme_parametrize(labels=["pcie"], opts=["be"])
+def test_upcie_ipc_nvme_qpair_placed_in_heap_allocations(
+    cijoe, device, be_opts, cli_args
+):
+    """
+    QPAIR_ALLOC places the SQ and the CQ each in a heap allocation the client
+    names by region handle, and the controller fetches from and completes into
+    them; it refuses a heap queue at an offset and flags that are not zero
+    """
+
+    homi_id = _served(cijoe, be_opts)
+
+    assert "placed qid" in _run_client(cijoe, homi_id, "placed")
 
 
 @xnvme_parametrize(labels=["pcie"], opts=["be"])
