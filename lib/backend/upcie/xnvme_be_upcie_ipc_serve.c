@@ -79,7 +79,6 @@ struct ipc_cmd {
 		struct nvme_ipc_hdr nvme;
 		struct nvme_ipc_admin_cmd admin;
 		struct nvme_ipc_qpair_alloc alloc;
-		struct nvme_ipc_qpair_alloc_at at;
 		struct nvme_ipc_qpair_free free;
 	} msg;
 	struct nvme_server_qpair_hold hold;
@@ -286,8 +285,7 @@ _op_admin_cmd(struct ipc_ctrlr *c, uint32_t dev_index, struct nvme_ipc_admin_cmd
 static int
 _op_qpair_create(struct ipc_cmd *cmd, struct ipc_ctrlr *c)
 {
-	const int placed = (cmd->msg.nvme.op == NVME_IPC_OP_QPAIR_ALLOC_AT);
-	struct nvme_ioqpair *out = placed ? &cmd->msg.at.qpair : &cmd->msg.alloc.qpair;
+	struct nvme_ioqpair *out = &cmd->msg.alloc.qpair;
 	struct nvme_server_qpair_hold *hold = &cmd->hold;
 	size_t sq_offset = 0, cq_offset = 0, prp_offset = 0;
 	struct nvme_qpair qp = {0};
@@ -334,7 +332,7 @@ _op_qpair_create(struct ipc_cmd *cmd, struct ipc_ctrlr *c)
 	out->depth = qp.depth;
 	out->_rsvd = 0;
 
-	return placed ? (int)sizeof(cmd->msg.at) : (int)sizeof(cmd->msg.alloc);
+	return (int)sizeof(cmd->msg.alloc);
 }
 
 /*
@@ -397,7 +395,6 @@ _cmd_work(void *arg, struct xnvme_dev *XNVME_UNUSED(dev))
 		ret = _op_admin_cmd(c, dev_index, &cmd->msg.admin);
 		break;
 	case NVME_IPC_OP_QPAIR_ALLOC:
-	case NVME_IPC_OP_QPAIR_ALLOC_AT:
 		ret = _op_qpair_create(cmd, c);
 		break;
 	case NVME_IPC_OP_QPAIR_FREE:
@@ -464,16 +461,13 @@ _handle(void *XNVME_UNUSED(arg), struct upcie_server_conn *conn, struct upcie_ip
 		}
 		break;
 	case NVME_IPC_OP_QPAIR_ALLOC:
-	case NVME_IPC_OP_QPAIR_ALLOC_AT: {
-		const int placed = (hdr->op == NVME_IPC_OP_QPAIR_ALLOC_AT);
-
-		err = nvme_server_qpair_hold(&g_upcie_ipc_ns, conn, msg->dev_index, msg, placed,
+		err = nvme_server_qpair_hold(&g_upcie_ipc_ns, conn, msg->dev_index, msg,
 					     &cmd->hold);
 		if (err) {
 			return err;
 		}
-		nbytes = placed ? sizeof(cmd->msg.at) : sizeof(cmd->msg.alloc);
-	} break;
+		nbytes = sizeof(cmd->msg.alloc);
+		break;
 	case NVME_IPC_OP_QPAIR_FREE:
 		nbytes = sizeof(cmd->msg.free);
 		if (msg->nbytes < nbytes) {
