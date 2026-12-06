@@ -51,7 +51,9 @@ of uPCIe's device server protocol. That socket serves the same controllers, in
 the same order, from the same heap. It answers version negotiation,
 attachment, region information, heap allocations, DMA mappings and status, and
 the commands of uPCIe's NVMe domain: the controller's base, admin commands and
-I/O queue pairs. An xNVMe client still connects to the first socket.
+I/O queue pairs. A region export of BAR0 gives a dma-buf of the doorbells, from
+`SQ0TDBL` to the end of the page holding the last allocated queue's, for a
+program that drives its queues from a device other than the CPU. An xNVMe client still connects to the first socket.
 
 Every message carries the version its sender speaks, and a peer speaking
 another one is refused and then let go. Refusing is not enough on its own:
