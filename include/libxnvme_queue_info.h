@@ -86,6 +86,9 @@ enum xnvme_mem_kind {
  * as xNVMe holds the memory; a party that keeps the memory longer duplicates it. 'owner' encodes
  * the PCI address as domain << 16 | bus << 8 | device << 3 | function.
  *
+ * xnvme_buf_register_dmabuf() takes the description of a dma-buf in the same struct, and memory
+ * in a dma-buf is described as it was registered.
+ *
  * @struct xnvme_mem_info
  */
 struct xnvme_mem_info {

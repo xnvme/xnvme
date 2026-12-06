@@ -291,6 +291,23 @@ _pools_put(void)
 	}
 }
 
+/* The PCI address of the GPU of the current context, as struct xnvme_mem_info encodes it */
+static int
+_gpu_owner(uint32_t *owner)
+{
+	unsigned int domain, bus, device, function;
+	char bdf[32] = {0};
+	CUdevice cu_dev;
+
+	if (cuCtxGetDevice(&cu_dev) || cuDeviceGetPCIBusId(bdf, sizeof(bdf), cu_dev) ||
+	    (sscanf(bdf, "%x:%x:%x.%x", &domain, &bus, &device, &function) != 4)) {
+		return -ENODEV;
+	}
+	*owner = (domain << 16) | (bus << 8) | (device << 3) | function;
+
+	return 0;
+}
+
 static struct devreg *
 _devreg_get(struct xnvme_dev *dev)
 {
@@ -311,7 +328,16 @@ _devreg_get(struct xnvme_dev *dev)
 		return NULL;
 	}
 
-	err = xnvme_buf_register_dmabuf(dev, g.pool_fd, (void *)g.pool);
+	{
+		struct xnvme_mem_info mem = {};
+
+		mem.kind = XNVME_MEM_KIND_DEVICE;
+		mem.va = (uint64_t)g.pool;
+		mem.nbytes = (uint64_t)NSLOTS * SLOT_NBYTES;
+		mem.dmabuf_fd = g.pool_fd;
+		err = _gpu_owner(&mem.owner);
+		err = err ? err : xnvme_buf_register_dmabuf(dev, &mem);
+	}
 	if (err) {
 		DBG("FAILED: xnvme_buf_register_dmabuf(pool); err(%d)", err);
 		errno = -err;

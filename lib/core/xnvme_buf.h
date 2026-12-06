@@ -94,9 +94,9 @@ struct xnvme_buf_reg {
 	uint64_t priv;  ///< For the backend, such as a handle to unregister by
 	uint64_t ident; ///< For a dma-buf, the inode number of its file; 0 for other memory
 	uint32_t refs;
-	uint32_t kind; ///< For the backend, the ::xnvme_mem_kind of the range; 0 when not known
-
 	enum xnvme_buf_xfer xfer; ///< How the buffer helpers move data in the range
+	uint32_t mem_kind;        ///< For a dma-buf, the ::xnvme_mem_kind it was registered as
+	uint32_t mem_owner;       ///< For a dma-buf, the owner it was registered with
 	struct xnvme_buf_reg *next;
 };
 

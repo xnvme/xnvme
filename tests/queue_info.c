@@ -133,7 +133,16 @@ mem_udmabuf(struct xnvme_dev *dev, struct mem *mem)
 	}
 	close(udev);
 
-	err = xnvme_buf_register_dmabuf(dev, mem->fd, mem->vaddr);
+	{
+		struct xnvme_mem_info desc = {
+			.kind = XNVME_MEM_KIND_HOST,
+			.va = (uint64_t)(uintptr_t)mem->vaddr,
+			.nbytes = UDMABUF_NBYTES,
+			.dmabuf_fd = mem->fd,
+		};
+
+		err = xnvme_buf_register_dmabuf(dev, &desc);
+	}
 	if (err) {
 		xnvme_cli_pinf("INFO: a udmabuf is not registered here; err(%d), queues in a "
 			       "dma-buf not checked",

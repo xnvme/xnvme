@@ -166,7 +166,9 @@ _add(const struct xnvme_dev *dev, void *vaddr, size_t nbytes, uint64_t offset,
 }
 
 static int
-xnvme_be_upcie_hip_buf_register_dmabuf(const struct xnvme_dev *dev, int fd, void *vaddr)
+xnvme_be_upcie_hip_buf_register_dmabuf(const struct xnvme_dev *dev, int fd, void *vaddr,
+				       enum xnvme_mem_kind XNVME_UNUSED(kind),
+				       uint32_t XNVME_UNUSED(owner))
 {
 	const struct xnvme_be_upcie_state *state = &xnvme_be_state(dev)->upcie_state;
 	size_t nbytes;
