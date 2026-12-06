@@ -45,7 +45,8 @@ the CUDA or HIP runtime. GPU-initiated and GPU-assisted I/O move to
     external queue it also describes the queue memory and the page of
     doorbells in a ``struct xnvme_mem_info`` each, laid out as uPCIe's
     ``struct upcie_mem_info``, with the dma-buf another device imports them
-    from
+    from. The three structs and their enums are in ``libxnvme_queue_info.h``,
+    which compiles on its own as C, C++, CUDA, HIP and OpenCL C
   - ``enum xnvme_queue_opts`` is renamed ``enum xnvme_queue_flags``, since
     the struct takes the name; the constants keep their names and values
   - ``libxnvme_cuda.h`` is removed from libxnvme, with

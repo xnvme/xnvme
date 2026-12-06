@@ -241,6 +241,25 @@ test(
   args: [files('sub_headers.py'), meson.project_source_root() / 'include'],
 )
 
+# OpenCL C only on Linux, where clang ships the OpenCL headers in every
+# distribution CI builds on
+cc = meson.get_compiler('c')
+if cc.get_argument_syntax() == 'gcc'
+  cxx = find_program('c++', 'g++', 'clang++', required: false)
+  clang = find_program('clang', required: false)
+  test(
+    'tests - the standalone headers compile on their own',
+    python3,
+    args: [
+      files('standalone_headers.py'),
+      cc.cmd_array()[-1],
+      cxx.found() ? cxx.full_path() : '-',
+      (is_linux and clang.found()) ? clang.full_path() : '-',
+      meson.project_source_root() / 'include',
+    ],
+  )
+endif
+
 test(
   'tests - printers are declared in libxnvme_pp.h only',
   python3,
