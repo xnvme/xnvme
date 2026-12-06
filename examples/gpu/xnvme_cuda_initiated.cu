@@ -6,9 +6,9 @@
  * Read from a CUDA kernel that submits on a queue pair in VRAM, into VRAM
  *
  * The kernel reads ROUNDS x QDEPTH logical blocks from LBA 0, a block per thread and round,
- * through a queue from xnvme_cuda_queue_create(). The host prepares the commands, since the
- * device addresses of the payloads come from xnvme_buf_vtophys(), and compares the data with
- * what synchronous reads from the CPU return.
+ * through a queue from xnvme_cuda_queue_create(), building each command with the functions of
+ * xnvme_aisio/xnvme_aisio.h. The host gives the kernel the bus address of each payload, from
+ * xnvme_buf_vtophys(), and compares the data with what synchronous reads from the CPU return.
  *
  * Usage: xnvme-example-cuda-initiated <pci-id>
  */
@@ -25,16 +25,21 @@
 #define QDEPTH 64
 #define ROUNDS 8
 #define VRAM_NBYTES (2 * 1024 * 1024)
+#define TIMEOUT_NS (10ULL * 1000 * 1000 * 1000)
 
 // [kernel]
 __global__ static void
-read_kernel(struct xnvme_cuda_queue *qp, union xnvme_cmd_sqe *cmds, int *errors)
+read_kernel(struct xnvme_aisio_queue *queue, const uint64_t *prps, uint32_t nsid, int *errors)
 {
-	size_t tid = threadIdx.x;
+	uint32_t tid = threadIdx.x;
 
-	for (int round = 0; round < ROUNDS; ++round) {
-		union xnvme_cmd_sqe cmd = cmds[round * QDEPTH + tid];
-		int err = xnvme_cuda_cmd_io(qp, &cmd, tid, QDEPTH);
+	for (uint32_t round = 0; round < ROUNDS; ++round) {
+		uint64_t slba = round * QDEPTH + tid;
+		struct xnvme_aisio_sqe sqe;
+		int err;
+
+		xnvme_aisio_sqe_rw(&sqe, XNVME_AISIO_OPC_READ, 0, nsid, slba, 1, prps[slba], 0);
+		err = xnvme_aisio_io_group(queue, &sqe, tid, QDEPTH, TIMEOUT_NS);
 
 		if (err && !errors[tid]) {
 			errors[tid] = err;
@@ -77,8 +82,8 @@ main(int argc, char **argv)
 {
 	struct xnvme_opts opts = {};
 	struct xnvme_dev *dev = NULL;
-	struct xnvme_cuda_queue *queue = NULL;
-	union xnvme_cmd_sqe *cmds = NULL, *d_cmds = NULL;
+	struct xnvme_aisio_queue *queue = NULL;
+	uint64_t *prps = NULL, *d_prps = NULL;
 	int *errors = NULL, *d_errors = NULL;
 	char *got = NULL, *want = NULL;
 	CUdeviceptr vram = 0;
@@ -136,33 +141,25 @@ main(int argc, char **argv)
 	}
 	// [payload]
 
-	cmds = (union xnvme_cmd_sqe *)calloc(ROUNDS * QDEPTH, sizeof(*cmds));
+	prps = (uint64_t *)calloc(ROUNDS * QDEPTH, sizeof(*prps));
 	errors = (int *)calloc(QDEPTH, sizeof(int));
 	got = (char *)malloc(nbytes);
 	want = (char *)xnvme_buf_alloc(dev, nbytes);
-	if (!cmds || !errors || !got || !want) {
+	if (!prps || !errors || !got || !want) {
 		err = -ENOMEM;
 		goto exit;
 	}
 	for (uint64_t i = 0; i < ROUNDS * QDEPTH; ++i) {
-		struct xnvme_cmd_prep_nvm_read_args rd = {};
-		uint64_t phys = 0;
-
-		rd.nsid = xnvme_dev_get_nsid(dev);
-		rd.slba = i;
-
-		err = xnvme_cmd_prep_nvm_read(&cmds[i], &rd);
-		err = err ? err : xnvme_buf_vtophys(dev, (char *)vram + i * lba, &phys);
+		err = xnvme_buf_vtophys(dev, (char *)vram + i * lba, &prps[i]);
 		if (err) {
-			xnvme_cli_perr("preparing the reads", err);
+			xnvme_cli_perr("xnvme_buf_vtophys()", err);
 			goto exit;
 		}
-		cmds[i].common.dptr.prp1_prp2.prp1 = phys;
 	}
 
-	if (cudaMalloc((void **)&d_cmds, ROUNDS * QDEPTH * sizeof(*cmds)) ||
+	if (cudaMalloc((void **)&d_prps, ROUNDS * QDEPTH * sizeof(*prps)) ||
 	    cudaMalloc((void **)&d_errors, QDEPTH * sizeof(int)) ||
-	    cudaMemcpy(d_cmds, cmds, ROUNDS * QDEPTH * sizeof(*cmds), cudaMemcpyHostToDevice) ||
+	    cudaMemcpy(d_prps, prps, ROUNDS * QDEPTH * sizeof(*prps), cudaMemcpyHostToDevice) ||
 	    cudaMemset(d_errors, 0, QDEPTH * sizeof(int)) ||
 	    cudaMemset((void *)vram, 0xa5, nbytes)) {
 		fprintf(stderr, "FAILED: preparing device memory\n");
@@ -176,7 +173,7 @@ main(int argc, char **argv)
 		xnvme_cli_perr("xnvme_cuda_queue_create()", err);
 		goto exit;
 	}
-	read_kernel<<<1, QDEPTH>>>(queue, d_cmds, d_errors);
+	read_kernel<<<1, QDEPTH>>>(queue, d_prps, xnvme_dev_get_nsid(dev), d_errors);
 	if (cudaDeviceSynchronize() != cudaSuccess) {
 		fprintf(stderr, "FAILED: the kernel: %s\n",
 			cudaGetErrorString(cudaGetLastError()));
@@ -233,11 +230,11 @@ exit:
 		cuMemFree(vram);
 	}
 	cudaFree(d_errors);
-	cudaFree(d_cmds);
+	cudaFree(d_prps);
 	xnvme_buf_free(dev, want);
 	free(got);
 	free(errors);
-	free(cmds);
+	free(prps);
 	xnvme_dev_close(dev);
 
 	return err ? 1 : 0;
