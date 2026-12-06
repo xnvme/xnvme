@@ -336,6 +336,7 @@ struct xnvme_be_async g_xnvme_be_upcie_async = {
 	.reap = xnvme_be_upcie_queue_reap,
 	.wait = xnvme_be_nosys_queue_wait,
 	.init = xnvme_be_upcie_queue_init,
+	.init_placed = xnvme_be_upcie_queue_init_placed,
 	.term = xnvme_be_upcie_queue_term,
 	.get_completion_fd = xnvme_be_nosys_queue_get_completion_fd,
 #else

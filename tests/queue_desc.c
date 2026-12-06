@@ -225,16 +225,22 @@ read_lba(struct xnvme_cmd_ctx *ctx, uint32_t nsid, uint64_t slba, void *buf, siz
 	return err ? err : xnvme_cmd_pass(ctx, buf, nbytes, NULL, 0);
 }
 
+/*
+ * Read through a queue from xnvme_queue_create() whose completion queue lies in memory of the
+ * test's; with 'mirrored', a thread copies each completion to the CPU's copy, otherwise the
+ * submission queue is placed as well and the CPU reads the completion queue itself
+ */
 static int
-test_mirror(struct xnvme_cli *cli)
+_placed_reads(struct xnvme_cli *cli, int mirrored)
 {
 	struct xnvme_dev *dev = cli->args.dev;
 	const struct xnvme_geo *geo = xnvme_dev_get_geo(dev);
 	uint32_t nsid = xnvme_dev_get_nsid(dev);
 	size_t lba = geo->lba_nbytes, nbytes = MIRROR_QD * geo->lba_nbytes;
 	struct copier c = {.depth = MIRROR_QD + 1};
+	struct xnvme_queue_opts opts = {.capacity = MIRROR_QD};
 	struct xnvme_queue *queue = NULL;
-	void *cq = NULL, *mirror = NULL;
+	void *sq = NULL, *cq = NULL, *mirror = NULL;
 	char *got = NULL, *want = NULL;
 	pthread_t thread;
 	int started = 0, fails = 0, err;
@@ -242,33 +248,58 @@ test_mirror(struct xnvme_cli *cli)
 	cq = xnvme_buf_alloc(dev, 4096);
 	got = xnvme_buf_alloc(dev, nbytes);
 	want = xnvme_buf_alloc(dev, nbytes);
-	if (!cq || !got || !want || posix_memalign(&mirror, 4096, 4096)) {
+	if (!cq || !got || !want) {
 		xnvme_cli_pinf("FAILED: allocating the queues and buffers");
 		err = -ENOMEM;
 		goto exit;
 	}
 	memset(cq, 0, 4096);
-	memset(mirror, 0, 4096);
+	opts.cq = cq;
 
-	fails += expect(
-		"a mirror off a page boundary",
-		xnvme_queue_init_mirrored(dev, MIRROR_QD, 0, cq, (char *)mirror + 16, &queue),
-		-EINVAL);
+	if (mirrored) {
+		if (posix_memalign(&mirror, 4096, 4096)) {
+			xnvme_cli_pinf("FAILED: allocating the mirror");
+			err = -ENOMEM;
+			goto exit;
+		}
+		memset(mirror, 0, 4096);
 
-	err = xnvme_queue_init_mirrored(dev, MIRROR_QD, 0, cq, mirror, &queue);
+		opts.cq_mirror = (char *)mirror + 16;
+		fails += expect("a mirror off a page boundary",
+				xnvme_queue_create(dev, &opts, &queue), -EINVAL);
+		opts.cq = NULL;
+		opts.cq_mirror = mirror;
+		fails += expect("a mirror without a completion queue",
+				xnvme_queue_create(dev, &opts, &queue), -EINVAL);
+		opts.cq = cq;
+	} else {
+		/* MIRROR_QD + 1 entries of 64 bytes take more than a page */
+		sq = xnvme_buf_alloc(dev, 8192);
+		if (!sq) {
+			xnvme_cli_pinf("FAILED: allocating the submission queue");
+			err = -ENOMEM;
+			goto exit;
+		}
+		memset(sq, 0, 8192);
+		opts.sq = sq;
+	}
+
+	err = xnvme_queue_create(dev, &opts, &queue);
 	if (err) {
-		xnvme_cli_perr("xnvme_queue_init_mirrored()", err);
+		xnvme_cli_perr("xnvme_queue_create()", err);
 		goto exit;
 	}
-	c.cq = cq;
-	c.mirror = mirror;
-	err = pthread_create(&thread, NULL, copier_run, &c);
-	if (err) {
-		xnvme_cli_perr("pthread_create()", -err);
-		err = -err;
-		goto exit;
+	if (mirrored) {
+		c.cq = cq;
+		c.mirror = mirror;
+		err = pthread_create(&thread, NULL, copier_run, &c);
+		if (err) {
+			xnvme_cli_perr("pthread_create()", -err);
+			err = -err;
+			goto exit;
+		}
+		started = 1;
 	}
-	started = 1;
 
 	for (uint64_t round = 0; round < MIRROR_ROUNDS && !err; ++round) {
 		uint64_t completed = 0, slba0 = (round * MIRROR_QD) % (geo->nsect - MIRROR_QD);
@@ -308,9 +339,11 @@ test_mirror(struct xnvme_cli *cli)
 			fails += 1;
 		}
 	}
-	if (!err) {
+	if (!err && mirrored) {
 		xnvme_cli_pinf("%d rounds of %d reads; the thread copied %" PRIu64 " completions",
 			       MIRROR_ROUNDS, MIRROR_QD, c.copied);
+	} else if (!err) {
+		xnvme_cli_pinf("%d rounds of %d reads", MIRROR_ROUNDS, MIRROR_QD);
 	}
 	err = err ? err : (fails ? -EIO : 0);
 
@@ -319,16 +352,29 @@ exit:
 		atomic_store(&c.stop, 1);
 		pthread_join(thread, NULL);
 	}
-	if (queue && xnvme_queue_term(queue) && !err) {
-		xnvme_cli_pinf("FAILED: xnvme_queue_term()");
+	if (queue && xnvme_queue_delete(queue) && !err) {
+		xnvme_cli_pinf("FAILED: xnvme_queue_delete()");
 		err = -EIO;
 	}
 	free(mirror);
+	xnvme_buf_free(dev, sq);
 	xnvme_buf_free(dev, want);
 	xnvme_buf_free(dev, got);
 	xnvme_buf_free(dev, cq);
 
 	return err;
+}
+
+static int
+test_mirror(struct xnvme_cli *cli)
+{
+	return _placed_reads(cli, 1);
+}
+
+static int
+test_placed(struct xnvme_cli *cli)
+{
+	return _placed_reads(cli, 0);
 }
 
 //
@@ -351,10 +397,24 @@ static struct xnvme_cli_sub g_subs[] = {
 	{
 		"mirror",
 		"Read through a queue whose completions a thread copies to the CPU's copy",
-		"Read through a queue from xnvme_queue_init_mirrored(), a thread of the test "
-		"copying "
-		"each completion from where the controller writes it, and compare with sync reads",
+		"Read through a queue from xnvme_queue_create() with 'cq_mirror', a thread of the "
+		"test copying each completion from where the controller writes it, and compare "
+		"with sync reads",
 		test_mirror,
+		{
+			{XNVME_CLI_OPT_POSA_TITLE, XNVME_CLI_SKIP},
+			{XNVME_CLI_OPT_URI, XNVME_CLI_POSA},
+
+			XNVME_CLI_SYNC_OPTS,
+		},
+	},
+	{
+		"placed",
+		"Read through a queue whose submission and completion queues the test placed",
+		"Read through a queue from xnvme_queue_create() with 'sq' and 'cq' in memory of "
+		"the "
+		"test's, and compare with sync reads",
+		test_placed,
 		{
 			{XNVME_CLI_OPT_POSA_TITLE, XNVME_CLI_SKIP},
 			{XNVME_CLI_OPT_URI, XNVME_CLI_POSA},

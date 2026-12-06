@@ -316,6 +316,9 @@
 		# libxnvme_queue.h
 		xnvme_queue;
 		xnvme_queue_opts;
+		xnvme_queue_flags;
+		xnvme_queue_create;
+		xnvme_queue_delete;
 		xnvme_queue_init;
 		xnvme_queue_get_capacity;
 		xnvme_queue_get_outstanding;
@@ -332,7 +335,6 @@
 		xnvme_queue_desc_doorbells;
 		xnvme_queue_desc_create;
 		xnvme_queue_desc_delete;
-		xnvme_queue_init_mirrored;
 
 		# libxnvme_scan.h
 		xnvme_scan_cb;

@@ -68,13 +68,14 @@ stopped. The doorbells come from vfio-pci, so the controller must be attached
 through a vfio-pci cdev on a kernel that exports a BAR as a dma-buf; a
 controller served by another process is not supported.
 
-`xnvme_queue_init_mirrored()` gives the other device a smaller part. The CPU
-submits and reaps as on any queue, but the controller writes completions to a
-completion queue in registered memory, such as VRAM beside the payloads, and
-the CPU reads them from a copy in host memory that the other device keeps. The
-other device copies each entry in order once its phase tag says it is posted,
-and writes the entry's last 4 bytes, which hold the phase tag, after its first
-12.
+`xnvme_queue_create()` places a queue the CPU drives. The `sq` and `cq` of
+`struct xnvme_queue_opts` name registered memory for the submission and
+completion queue, and the CPU submits and reaps as on any queue. With
+`cq_mirror` the other device gets a smaller part: the controller writes
+completions to `cq`, such as VRAM beside the payloads, and the CPU reads them
+from `cq_mirror`, a copy in host memory that the other device keeps. The other
+device copies each entry in order once its phase tag says it is posted, and
+writes the entry's last 4 bytes, which hold the phase tag, after its first 12.
 
 (sec-backends-upcie-host-limitations)=
 

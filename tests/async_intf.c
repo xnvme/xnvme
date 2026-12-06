@@ -123,8 +123,9 @@ cb_count(struct xnvme_cmd_ctx *ctx, void *cb_arg)
 	xnvme_queue_put_cmd_ctx(ctx->async.queue, ctx);
 }
 
+/* With 'create', the queues come from xnvme_queue_create() and go with xnvme_queue_delete() */
 static int
-test_init_io_term(struct xnvme_cli *cli)
+_init_io_term(struct xnvme_cli *cli, int create)
 {
 	struct xnvme_dev *dev = cli->args.dev;
 	const struct xnvme_geo *geo = xnvme_dev_get_geo(dev);
@@ -155,9 +156,16 @@ test_init_io_term(struct xnvme_cli *cli)
 		struct xnvme_queue *queue = NULL;
 		uint64_t completed = 0;
 
-		err = xnvme_queue_init(dev, qd, opts, &queue);
+		if (create) {
+			struct xnvme_queue_opts qopts = {.capacity = (uint32_t)qd};
+
+			err = xnvme_queue_create(dev, &qopts, &queue);
+		} else {
+			err = xnvme_queue_init(dev, qd, opts, &queue);
+		}
 		if (err) {
-			xnvme_cli_perr("xnvme_queue_init()", err);
+			xnvme_cli_perr(create ? "xnvme_queue_create()" : "xnvme_queue_init()",
+				       err);
 			goto exit;
 		}
 		xnvme_queue_set_cb(queue, cb_count, &completed);
@@ -197,8 +205,8 @@ test_init_io_term(struct xnvme_cli *cli)
 				    round, completed, qd);
 			err = -EIO;
 		}
-		if (xnvme_queue_term(queue)) {
-			XNVME_DEBUG("FAILED: xnvme_queue_term, round(%" PRIu64 ")", round);
+		if (create ? xnvme_queue_delete(queue) : xnvme_queue_term(queue)) {
+			XNVME_DEBUG("FAILED: deleting the queue, round(%" PRIu64 ")", round);
 			err = err ? err : -EIO;
 		}
 		if (err) {
@@ -210,6 +218,18 @@ exit:
 	xnvme_buf_free(dev, buf);
 
 	return err;
+}
+
+static int
+test_init_io_term(struct xnvme_cli *cli)
+{
+	return _init_io_term(cli, 0);
+}
+
+static int
+test_create_io_delete(struct xnvme_cli *cli)
+{
+	return _init_io_term(cli, 1);
 }
 
 /**
@@ -1198,6 +1218,23 @@ static struct xnvme_cli_sub g_subs[] = {
 		"Create a queue, read 'qdepth' LBAs through it and tear it down, 'count' times",
 		"Create a queue, read 'qdepth' LBAs through it and tear it down, 'count' times",
 		test_init_io_term,
+		{
+			{XNVME_CLI_OPT_POSA_TITLE, XNVME_CLI_SKIP},
+			{XNVME_CLI_OPT_URI, XNVME_CLI_POSA},
+
+			{XNVME_CLI_OPT_NON_POSA_TITLE, XNVME_CLI_SKIP},
+			{XNVME_CLI_OPT_COUNT, XNVME_CLI_LREQ},
+			{XNVME_CLI_OPT_QDEPTH, XNVME_CLI_LREQ},
+
+			XNVME_CLI_ASYNC_OPTS,
+		},
+	},
+	{
+		"create_io_delete",
+		"As init_io_term, with xnvme_queue_create() and xnvme_queue_delete()",
+		"As init_io_term, with the queues from xnvme_queue_create() and deleted with "
+		"xnvme_queue_delete()",
+		test_create_io_delete,
 		{
 			{XNVME_CLI_OPT_POSA_TITLE, XNVME_CLI_SKIP},
 			{XNVME_CLI_OPT_URI, XNVME_CLI_POSA},

@@ -29,6 +29,15 @@ the CUDA or HIP runtime.
 
 * API changes
 
+  - ``xnvme_queue_create()`` and ``xnvme_queue_delete()`` are added. The
+    queue is described by ``struct xnvme_queue_opts``: its capacity, the
+    fields ``reap``, ``iopoll`` and ``sqpoll``, and on ``upcie`` the
+    submission queue, completion queue and a CPU-readable copy of the
+    completion queue in memory the caller registered.
+    ``xnvme_queue_init()`` and ``xnvme_queue_term()`` remain while callers
+    move to them
+  - ``enum xnvme_queue_opts`` is renamed ``enum xnvme_queue_flags``, since
+    the struct takes the name; the constants keep their names and values
   - ``libxnvme_cuda.h`` is removed, with ``xnvme_cuda_queue_create()`` and
     ``xnvme_cuda_queue_destroy()``
   - ``XNVME_QUEUE_P2P_CQ_MIRROR`` and ``XNVME_QUEUE_SQ_HOSTMEM`` are removed;

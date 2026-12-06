@@ -164,69 +164,58 @@ xnvme_queue_desc_delete(struct xnvme_dev *dev, const struct xnvme_queue_desc *de
 	return err;
 }
 
-static int
-_queue_init_mirrored(struct xnvme_queue *queue, void *cq, void *mirror)
+int
+xnvme_be_upcie_queue_init_placed(struct xnvme_queue *queue, const struct xnvme_queue_opts *opts)
 {
 	struct xnvme_queue_upcie *upcie_queue = (void *)queue;
 	struct xnvme_be_upcie_state *state = &xnvme_be_state(queue->base.dev)->upcie_state;
 	uint16_t depth = queue->base.capacity + 1;
-	uint64_t cq_iova;
+	uint64_t sq_iova = 0, cq_iova = 0;
 	int err;
 
-	err = xnvme_be_upcie_mem_iova_contiguous(cq, (size_t)depth * 16, &cq_iova);
+	err = _qdesc_dev_check(queue->base.dev);
 	if (err) {
-		XNVME_DEBUG("FAILED: the completion queue; err(%d)", err);
 		return err;
 	}
+	if (((uintptr_t)opts->sq & 0xFFF) || ((uintptr_t)opts->cq & 0xFFF) ||
+	    ((uintptr_t)opts->cq_mirror & 0xFFF)) {
+		XNVME_DEBUG("FAILED: a queue off a 4096-byte boundary");
+		return -EINVAL;
+	}
+	if (opts->sq) {
+		err = xnvme_be_upcie_mem_iova_contiguous(opts->sq, (size_t)depth * 64, &sq_iova);
+		if (err) {
+			XNVME_DEBUG("FAILED: the submission queue; err(%d)", err);
+			return err;
+		}
+	}
+	if (opts->cq) {
+		err = xnvme_be_upcie_mem_iova_contiguous(opts->cq, (size_t)depth * 16, &cq_iova);
+		if (err) {
+			XNVME_DEBUG("FAILED: the completion queue; err(%d)", err);
+			return err;
+		}
+	}
+
 	err = xnvme_be_upcie_qpair_create(state->ctrlr->ctrl, &upcie_queue->qpair, depth,
 					  &upcie_queue->offsets.sq, &upcie_queue->offsets.cq,
-					  &upcie_queue->offsets.prp, 0, cq_iova);
+					  &upcie_queue->offsets.prp, sq_iova, cq_iova);
 	if (err) {
 		XNVME_DEBUG("FAILED: creating a queue of %u; err(%d)", depth, err);
 		return err;
 	}
-	/* The heap's CQ stays allocated, for the delete to hand back, and is never written */
-	upcie_queue->qpair.cq = mirror;
+	/* The heap's queues stay allocated, for the delete to hand back, and are never used */
+	if (opts->sq) {
+		upcie_queue->qpair.sq = opts->sq;
+	}
+	if (opts->cq) {
+		upcie_queue->qpair.cq = opts->cq_mirror ? opts->cq_mirror : opts->cq;
+	}
 
 	return 0;
 }
 
-int
-xnvme_queue_init_mirrored(struct xnvme_dev *dev, uint16_t capacity, int opts, void *cq,
-			  void *mirror, struct xnvme_queue **queue)
-{
-	int err;
-
-	if (!queue || !cq || !mirror || ((uintptr_t)cq & 0xFFF) || ((uintptr_t)mirror & 0xFFF)) {
-		return -EINVAL;
-	}
-
-	xnvme_lock();
-	err = _qdesc_dev_check(dev);
-	if (!err) {
-		err = xnvme_queue_alloc(dev, capacity, opts, queue);
-	}
-	if (!err) {
-		err = _queue_init_mirrored(*queue, cq, mirror);
-		if (err) {
-			free(*queue);
-			*queue = NULL;
-		}
-	}
-	xnvme_unlock();
-
-	return err;
-}
-
 #else
-
-int
-xnvme_queue_init_mirrored(struct xnvme_dev *XNVME_UNUSED(dev), uint16_t XNVME_UNUSED(capacity),
-			  int XNVME_UNUSED(opts), void *XNVME_UNUSED(cq),
-			  void *XNVME_UNUSED(mirror), struct xnvme_queue **XNVME_UNUSED(queue))
-{
-	return -ENOSYS;
-}
 
 int
 xnvme_queue_desc_doorbells(struct xnvme_dev *XNVME_UNUSED(dev), size_t *XNVME_UNUSED(nbytes))

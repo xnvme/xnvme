@@ -15,7 +15,7 @@
 
 #define XNVME_BE_QUEUE_STATE_NBYTES 256
 
-#define XNVME_BE_ASYNC_NBYTES 72
+#define XNVME_BE_ASYNC_NBYTES 80
 #define XNVME_BE_SYNC_NBYTES  24
 #define XNVME_BE_ADMIN_NBYTES 24
 #define XNVME_BE_DEV_NBYTES   40
@@ -60,6 +60,10 @@ struct xnvme_be_async {
 
 	// Do initialization of the underlying backend's io path
 	int (*init)(struct xnvme_queue *, int);
+
+	// As init, for a queue whose submission or completion queue the caller placed, see
+	// struct xnvme_queue_opts; NULL where the backend cannot place a queue
+	int (*init_placed)(struct xnvme_queue *, const struct xnvme_queue_opts *);
 
 	// Close resources allocated for the underlying backend's io path
 	int (*term)(struct xnvme_queue *);

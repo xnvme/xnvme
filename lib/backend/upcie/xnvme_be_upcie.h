@@ -342,6 +342,13 @@ xnvme_be_upcie_buf_regs_term(void);
 
 int
 xnvme_be_upcie_queue_init(struct xnvme_queue *queue, int opts);
+
+/**
+ * Create the queue pair of a queue whose submission or completion queue the caller placed, see
+ * struct xnvme_queue_opts; the heap's queues are allocated as well and stay unused
+ */
+int
+xnvme_be_upcie_queue_init_placed(struct xnvme_queue *queue, const struct xnvme_queue_opts *opts);
 int
 xnvme_be_upcie_queue_term(struct xnvme_queue *queue);
 int
