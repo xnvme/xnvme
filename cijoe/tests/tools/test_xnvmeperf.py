@@ -231,7 +231,8 @@ def test_run_dmabuf_fd_not_a_dmabuf(cijoe, device, be_opts, cli_args, fd):
     # Descriptor 999 is not open; the shell of the Windows job has no /dev/null to redirect
     err, state = cijoe.run(
         f"xnvme perf-storage run --iopattern read --qdepth 32 --iosize 4096 --runtime 1"
-        f" --cpumask 0x1 --be {be_opts['be']} --dmabuf-fd {fd} {device['uri']}"
+        f" --cpumask 0x1 --be {be_opts['be']} --dmabuf-fd {fd} --dmabuf-kind host"
+        f" {device['uri']}"
     )
     assert err, f"ran with --dmabuf-fd {fd}"
     assert "--dmabuf-fd" in state.output()
@@ -239,16 +240,84 @@ def test_run_dmabuf_fd_not_a_dmabuf(cijoe, device, be_opts, cli_args, fd):
         assert "INT_MAX" in state.output()
 
 
+# Each case: the arguments describing a dma-buf, and what the error message names. The
+# descriptors are not open: the description is checked before the dma-buf.
+_DMABUF_DESC_ERRORS = {
+    "no-kind": ("--dmabuf-fd 999", "--dmabuf-kind"),
+    "kind-without-fd": ("--dmabuf-kind host", "describe --dmabuf-fd"),
+    "owner-without-fd": ("--dmabuf-owner 0000:81:00.0", "describe --dmabuf-fd"),
+    "unknown-kind": ("--dmabuf-fd 999 --dmabuf-kind gpu", "'host' or 'device'"),
+    "device-without-owner": (
+        "--dmabuf-fd 999 --dmabuf-kind device",
+        "needs --dmabuf-owner",
+    ),
+    "host-with-owner": (
+        "--dmabuf-fd 999 --dmabuf-kind host --dmabuf-owner 0000:81:00.0",
+        "is for --dmabuf-kind 'device'",
+    ),
+    "owner-short": (
+        "--dmabuf-fd 999 --dmabuf-kind device --dmabuf-owner 81:00.0",
+        "dddd:bb:dd.f",
+    ),
+    "owner-device-out-of-range": (
+        "--dmabuf-fd 999 --dmabuf-kind device --dmabuf-owner 0000:81:20.0",
+        "dddd:bb:dd.f",
+    ),
+    "owner-zero": (
+        "--dmabuf-fd 999 --dmabuf-kind device --dmabuf-owner 0000:00:00.0",
+        "dddd:bb:dd.f",
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    "command", ["perf-storage run", "perf-buf register", "perf-buf lookup"]
+)
+@pytest.mark.parametrize("case", list(_DMABUF_DESC_ERRORS))
+@xnvme_parametrize(labels=["nvm"], opts=["be"])
+def test_dmabuf_desc_errors(cijoe, device, be_opts, cli_args, command, case):
+    """--dmabuf-kind and --dmabuf-owner that do not describe --dmabuf-fd: the command fails"""
+
+    if get_osname() != "linux":
+        pytest.skip(reason="Other platforms return -ENOTSUP for --dmabuf-fd first")
+    if command == "perf-storage run" and be_opts["be"] == "io_uring_dmabuf":
+        pytest.skip(
+            reason="io_uring_dmabuf's payloads are its own; --dmabuf-fd fails first"
+        )
+
+    args, expected = _DMABUF_DESC_ERRORS[case]
+    if command == "perf-storage run":
+        args = (
+            "--iopattern read --qdepth 32 --iosize 4096 --runtime 1 --cpumask 0x1"
+            f" {args}"
+        )
+    elif "--dmabuf-fd" not in args:
+        args = f"--mib 2 {args}"
+    err, state = cijoe.run(
+        f"xnvme {command} {device['uri']} --be {be_opts['be']} {args}"
+    )
+    assert err, f"ran with {args}"
+    assert expected in state.output(), state.output()
+
+
 # Each case: the arguments, the size of a regular file inherited as descriptor 3 (0 for none),
 # and what the error message names.
 _DMABUF_FD_ERRORS = {
     "host-bounce": (
-        "--iosize 4096 --dmabuf-fd 999 --buf-host-bounce",
+        "--iosize 4096 --dmabuf-fd 999 --dmabuf-kind host --buf-host-bounce",
         0,
         "--buf-host-bounce",
     ),
-    "not-whole-pages": ("--iosize 4096 --dmabuf-fd 3", 4097, "whole pages"),
-    "smaller-than-a-slice": ("--iosize 8192 --dmabuf-fd 3", 4096, "whole pages"),
+    "not-whole-pages": (
+        "--iosize 4096 --dmabuf-fd 3 --dmabuf-kind host",
+        4097,
+        "whole pages",
+    ),
+    "smaller-than-a-slice": (
+        "--iosize 8192 --dmabuf-fd 3 --dmabuf-kind host",
+        4096,
+        "whole pages",
+    ),
 }
 
 
@@ -336,7 +405,8 @@ def _run_dmabuf_fd(cijoe, device, be_opts, iopattern, iosize):
         f"echo {script} | base64 -d > /tmp/xnvme-perf-udmabuf.py"
         f" && python3 /tmp/xnvme-perf-udmabuf.py xnvme perf-storage run"
         f" --iopattern {iopattern} --qdepth 32 --iosize {iosize} --runtime 3 --cpumask 0x1"
-        f" --nqueues 4 --be {be_opts['be']} {homi_arg} --dmabuf-fd @FD@ {device['uri']}"
+        f" --nqueues 4 --be {be_opts['be']} {homi_arg} --dmabuf-fd @FD@ --dmabuf-kind host"
+        f" {device['uri']}"
     )
     assert not err, state.output()
     assert "payloads in dma-buf" in state.output()
@@ -375,7 +445,7 @@ def test_perf_buf_register_count_zero(cijoe, device, be_opts, cli_args, count):
 
     err, state = cijoe.run(
         f"xnvme perf-buf register {device['uri']} --be {be_opts['be']}"
-        f" --dmabuf-fd 999 --count {count}"
+        f" --dmabuf-fd 999 --dmabuf-kind host --count {count}"
     )
     assert err, f"timed --count {count} registrations"
     assert "--count" in state.output()
@@ -401,7 +471,7 @@ def test_perf_buf_register(cijoe, device, be_opts, cli_args):
     err, state = cijoe.run(
         f"echo {script} | base64 -d > /tmp/xnvme-perf-udmabuf.py"
         f" && python3 /tmp/xnvme-perf-udmabuf.py xnvme perf-buf register {device['uri']}"
-        f" --be {be_opts['be']} {homi_arg} --dmabuf-fd @FD@ --count 16"
+        f" --be {be_opts['be']} {homi_arg} --dmabuf-fd @FD@ --dmabuf-kind host --count 16"
     )
     assert not err, state.output()
 
@@ -428,13 +498,13 @@ def _check_times(result, names, count, output):
     "args",
     [
         "--count 2",
-        "--mib 2 --dmabuf-fd 999",
+        "--mib 2 --dmabuf-fd 999 --dmabuf-kind host",
         "--mib 2,,4",
         "--mib 0",
         "--mib 2,x",
         "--mib 3 --huge 2M",
         "--mib 2 --huge 4M",
-        "--huge 2M --dmabuf-fd 999",
+        "--huge 2M --dmabuf-fd 999 --dmabuf-kind host",
     ],
 )
 @xnvme_parametrize(labels=["nvm"], opts=["be"])
@@ -563,10 +633,10 @@ def _check_lookups(result, output):
     [
         "--count 2",
         "--count 0 --mib 2",
-        "--mib 2 --dmabuf-fd 999",
+        "--mib 2 --dmabuf-fd 999 --dmabuf-kind host",
         "--mib 0",
         "--mib 3 --huge 2M",
-        "--huge 2M --dmabuf-fd 999",
+        "--huge 2M --dmabuf-fd 999 --dmabuf-kind host",
     ],
 )
 @xnvme_parametrize(labels=["nvm"], opts=["be"])
@@ -639,7 +709,7 @@ def test_perf_buf_lookup_dmabuf(cijoe, device, be_opts, cli_args):
     err, state = cijoe.run(
         f"echo {script} | base64 -d > /tmp/xnvme-perf-udmabuf.py"
         f" && python3 /tmp/xnvme-perf-udmabuf.py xnvme perf-buf lookup {device['uri']}"
-        f" --be {be_opts['be']} {homi_arg} --dmabuf-fd @FD@ --count 16"
+        f" --be {be_opts['be']} {homi_arg} --dmabuf-fd @FD@ --dmabuf-kind host --count 16"
     )
     assert not err, state.output()
 

@@ -106,19 +106,27 @@ devices::
 
 ``--dmabuf-fd`` puts the payloads in a dma-buf that the process inherited as
 that descriptor, from any exporter: a GPU's memory exported by a program that
-allocates it, a vfio-pci BAR, or host memory through ``/dev/udmabuf``. Each job
-registers the dma-buf with its device using ``xnvme_buf_register_dmabuf()``,
-named by addresses reserved with ``PROT_NONE``, and takes a slice of it as its
-payload, ``--iosize`` rounded up to whole pages. When there are more jobs than
-slices, jobs share slices. Neither the library nor the CPU accesses the memory,
-so ``run`` does not fill it first. The dma-buf must be whole pages and at least
-one slice. On the upcie interface, a dma-buf that iommufd's
+allocates it, a vfio-pci BAR, or host memory through ``/dev/udmabuf``. Each
+job registers the dma-buf with its device using
+``xnvme_buf_register_dmabuf()``, named by addresses reserved with
+``PROT_NONE`` and described as ``--dmabuf-kind`` and ``--dmabuf-owner`` say,
+and takes a slice of it as its payload, ``--iosize`` rounded up to whole
+pages. When there are more jobs than slices, jobs share slices. Neither the
+library nor the CPU accesses the memory, so ``run`` does not fill it first.
+The dma-buf must be whole pages and at least one slice. ``--dmabuf-kind`` is
+required with ``--dmabuf-fd``: ``host`` for host memory, such as a udmabuf, or
+``device`` for the memory of a device, with ``--dmabuf-owner`` its PCI
+address, for example ``0000:81:00.0`` for a GPU.
+``xnvme_buf_register_dmabuf()`` returns ``-EINVAL`` for a kind that is not the
+exporter's, where it knows the exporter: udmabuf exports host memory and
+vfio-pci a device's. On the upcie interface, a dma-buf that iommufd's
 ``IOMMU_IOAS_MAP_FILE`` returns an error for, such as a udmabuf, needs the
 ``dmabuf_import`` and ``iommu_map_pa`` modules. The program that exports the
 dma-buf starts the run, for example with the dma-buf as descriptor 3::
 
    xnvme perf-storage run --iopattern randread --qdepth 32 --iosize 4096 \
-       --runtime 10 --cpumask 0x1 --be upcie --dmabuf-fd 3 0000:01:00.0
+       --runtime 10 --cpumask 0x1 --be upcie --dmabuf-fd 3 --dmabuf-kind device \
+       --dmabuf-owner 0000:81:00.0 0000:01:00.0
 
 ``xnvme perf-buf register`` times the registration that such a run does
 before its first I/O: it registers the dma-buf of ``--dmabuf-fd`` with the
@@ -129,7 +137,8 @@ cost of the first call alone is not in those. It registers the whole dma-buf,
 so the exporter decides the size. With ``--homi-id`` the registrations go
 through the server::
 
-   xnvme perf-buf register 0000:01:00.0 --be upcie --dmabuf-fd 3 --count 100
+   xnvme perf-buf register 0000:01:00.0 --be upcie --dmabuf-fd 3 --dmabuf-kind host \
+       --count 100
 
 Without ``--dmabuf-fd``, ``register`` times ``xnvme_buf_register()`` of host
 memory of each size of ``--mib``, sizes in MiB separated by commas. The memory

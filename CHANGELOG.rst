@@ -47,6 +47,10 @@ the CUDA or HIP runtime. GPU-initiated and GPU-assisted I/O move to
     ``struct upcie_mem_info``, with the dma-buf another device imports them
     from. The three structs and their enums are in ``libxnvme_queue_info.h``,
     which compiles on its own as C, C++, CUDA, HIP and OpenCL C
+  - ``xnvme_buf_register_dmabuf()`` takes the dma-buf as a ``struct
+    xnvme_mem_info``: its descriptor, address and size, whether it holds host
+    memory or the memory of a device, and the PCI address of that device,
+    which the description of a queue in the dma-buf gives
   - ``enum xnvme_queue_opts`` is renamed ``enum xnvme_queue_flags``, since
     the struct takes the name; the constants keep their names and values
   - ``libxnvme_cuda.h`` is removed from libxnvme, with

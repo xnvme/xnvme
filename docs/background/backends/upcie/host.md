@@ -70,22 +70,20 @@ the completion queue, and the offsets of the two doorbells. `sq`, `cq` and
 xnvme_mem_info` each, laid out as uPCIe's `struct upcie_mem_info`: whether the
 memory is host memory, device memory or registers, its address, its length,
 and the dma-buf it can be imported from, so that a device can turn down a
-queue it cannot reach. The queue memory is `DEVICE` with the dma-buf it was
-registered from when it lies in memory registered with
-`xnvme_buf_register_dmabuf()`, and `HOST` otherwise.
-`xnvme_buf_register_dmabuf()` is not told which device exported the dma-buf,
-so `owner` is 0, and a dma-buf of host memory, such as one from udmabuf, is
-described as `DEVICE` too. The doorbells are `MMIO` at this process's mapping
-of BAR0, which a program on the CPU writes, with a dma-buf of the page that
-vfio-pci exports, which another device imports; the CPU cannot map that
-dma-buf. xNVMe neither reads nor writes the queues, and returns `-EPERM` for a
-command, a poke, a drain or a reap on such a queue. The caller zeroes the
-completion queue before the call, and deletes the queue with
-`xnvme_queue_delete()` once the other device has stopped. The doorbell dma-buf
-comes from vfio-pci, so it is there only when the controller is attached
-through a vfio-pci cdev on a kernel that exports a BAR as a dma-buf; otherwise
-`dmabuf_fd` is -1. A controller served by another process supports no external
-queues.
+queue it cannot reach. Queue memory in a dma-buf is described with the
+dma-buf, and with the kind and owner that the caller gave in the `struct
+xnvme_mem_info` it registered the dma-buf with through
+`xnvme_buf_register_dmabuf()`. Other queue memory is `HOST`. The doorbells are
+`MMIO` at this process's mapping of BAR0, which a program on the CPU writes,
+with a dma-buf of the page that vfio-pci exports, which another device
+imports; the CPU cannot map that dma-buf. xNVMe neither reads nor writes the
+queues, and returns `-EPERM` for a command, a poke, a drain or a reap on such
+a queue. The caller zeroes the completion queue before the call, and deletes
+the queue with `xnvme_queue_delete()` once the other device has stopped. The
+doorbell dma-buf comes from vfio-pci, so it is there only when the controller
+is attached through a vfio-pci cdev on a kernel that exports a BAR as a
+dma-buf; otherwise `dmabuf_fd` is -1. A controller served by another process
+supports no external queues.
 
 `xnvme_queue_create()` places a queue the CPU drives. The `sq` and `cq` of
 `struct xnvme_queue_opts` name registered memory for the submission and

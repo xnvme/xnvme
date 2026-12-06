@@ -213,13 +213,15 @@ exit:
 
 /**
  * An external queue whose completion queue lies in a registered udmabuf: the description gives
- * the dma-buf and the queue's offset in it, and a read goes through it. Returns 0 without
+ * host memory, the dma-buf and the queue's offset in it, and a read goes through it. A description
+ * of the udmabuf as anything but all of it in host memory returns -EINVAL. Returns 0 without
  * checking where udmabuf or its registration is not available.
  */
 static int
 check_dmabuf_cq(struct xnvme_dev *dev, void *sq)
 {
 	struct udmabuf_create create = {0};
+	struct xnvme_mem_info mem, bad;
 	struct xnvme_queue_info info = {0};
 	struct xnvme_queue *queue = NULL;
 	int memfd = -1, fd = -1, udev, err, fails = 0;
@@ -243,7 +245,15 @@ check_dmabuf_cq(struct xnvme_dev *dev, void *sq)
 		fails += 1;
 		goto exit;
 	}
-	err = xnvme_buf_register_dmabuf(dev, fd, vaddr);
+	cq = (char *)vaddr + UDMABUF_CQ_OFFSET;
+
+	mem = (struct xnvme_mem_info){
+		.kind = XNVME_MEM_KIND_HOST,
+		.va = (uintptr_t)vaddr,
+		.nbytes = UDMABUF_NBYTES,
+		.dmabuf_fd = fd,
+	};
+	err = xnvme_buf_register_dmabuf(dev, &mem);
 	if ((err == -ENOTSUP) || (err == -ENOSYS)) {
 		xnvme_cli_pinf("INFO: a udmabuf is not registered here; err(%d), not checked",
 			       err);
@@ -254,7 +264,6 @@ check_dmabuf_cq(struct xnvme_dev *dev, void *sq)
 		goto exit;
 	}
 
-	cq = (char *)vaddr + UDMABUF_CQ_OFFSET;
 	memset(cq, 0, 4096);
 	err = external(dev, sq, cq, &queue, &info);
 	if (err) {
@@ -262,11 +271,14 @@ check_dmabuf_cq(struct xnvme_dev *dev, void *sq)
 		fails += 1;
 	} else {
 		fails += info_check(&info, CAPACITY, 1);
-		if ((info.cq.kind != XNVME_MEM_KIND_DEVICE) || (info.cq.va != (uintptr_t)cq) ||
+		if ((info.cq.kind != XNVME_MEM_KIND_HOST) || info.cq.owner ||
+		    (info.cq.va != (uintptr_t)cq) ||
 		    (info.cq.dmabuf_offset != UDMABUF_CQ_OFFSET) || (info.cq.dmabuf_fd < 0) ||
 		    (lseek(info.cq.dmabuf_fd, 0, SEEK_END) != UDMABUF_NBYTES)) {
-			xnvme_cli_pinf("FAILED: cq kind(%u) dmabuf_offset(%llu) dmabuf_fd(%d)",
-				       info.cq.kind, (unsigned long long)info.cq.dmabuf_offset,
+			xnvme_cli_pinf("FAILED: cq kind(%u) owner(0x%x) dmabuf_offset(%llu) "
+				       "dmabuf_fd(%d)",
+				       info.cq.kind, info.cq.owner,
+				       (unsigned long long)info.cq.dmabuf_offset,
 				       info.cq.dmabuf_fd);
 			fails += 1;
 		}
@@ -274,6 +286,34 @@ check_dmabuf_cq(struct xnvme_dev *dev, void *sq)
 				drive_read(dev, &info), 0);
 		fails += expect("deleting it", xnvme_queue_delete(queue), 0);
 	}
+
+	fails += expect("registering it again", xnvme_buf_register_dmabuf(dev, &mem), 0);
+	fails += expect("unregistering the second registration", xnvme_buf_unregister(dev, vaddr),
+			0);
+
+	bad = mem;
+	bad.kind = XNVME_MEM_KIND_DEVICE;
+	fails += expect("a udmabuf as device memory", xnvme_buf_register_dmabuf(dev, &bad),
+			-EINVAL);
+	bad = mem;
+	bad.owner = 0x10000;
+	fails +=
+		expect("host memory with an owner", xnvme_buf_register_dmabuf(dev, &bad), -EINVAL);
+	bad = mem;
+	bad.kind = XNVME_MEM_KIND_MMIO;
+	fails += expect("a kind other than HOST and DEVICE", xnvme_buf_register_dmabuf(dev, &bad),
+			-EINVAL);
+	bad = mem;
+	bad.nbytes = UDMABUF_NBYTES / 2;
+	fails += expect("a part of the dma-buf", xnvme_buf_register_dmabuf(dev, &bad), -EINVAL);
+	bad = mem;
+	bad.dmabuf_offset = 4096;
+	fails += expect("an offset into the dma-buf", xnvme_buf_register_dmabuf(dev, &bad),
+			-EINVAL);
+	bad = mem;
+	bad.rsvd[2] = 1;
+	fails += expect("a reserved field set", xnvme_buf_register_dmabuf(dev, &bad), -EINVAL);
+
 	fails += expect("unregistering the udmabuf", xnvme_buf_unregister(dev, vaddr), 0);
 
 exit:
@@ -382,10 +422,29 @@ test_create(struct xnvme_cli *cli)
 	} else {
 		off_t size = lseek(first.doorbells.dmabuf_fd, 0, SEEK_END);
 
+		void *range = mmap(NULL, 4096, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+
 		if (size != (off_t)first.doorbells.nbytes) {
 			xnvme_cli_pinf("FAILED: the doorbell dma-buf has %lld bytes",
 				       (long long)size);
 			fails += 1;
+		}
+		/* vfio-pci exports the memory of a device, never host memory */
+		if (range != MAP_FAILED) {
+			struct xnvme_mem_info mem = {
+				.kind = XNVME_MEM_KIND_HOST,
+				.va = (uintptr_t)range,
+				.nbytes = (uint64_t)size,
+				.dmabuf_fd = first.doorbells.dmabuf_fd,
+			};
+
+			err = xnvme_buf_register_dmabuf(dev, &mem);
+			fails += expect("a vfio-pci dma-buf registered as host memory", err,
+					-EINVAL);
+			if (!err) {
+				xnvme_buf_unregister(dev, range);
+			}
+			munmap(range, 4096);
 		}
 	}
 

@@ -30,6 +30,22 @@ min_u64(uint64_t a, uint64_t b)
 }
 
 /** The complement of expected into buf, so a read into buf that transfers nothing differs */
+/* Register a dma-buf of udmabuf, which holds host memory, at 'vaddr' */
+static int
+register_udmabuf(struct xnvme_dev *dev, int fd, void *vaddr)
+{
+	struct xnvme_mem_info mem = {
+		.kind = XNVME_MEM_KIND_HOST,
+		.va = (uintptr_t)vaddr,
+		.dmabuf_fd = fd,
+	};
+	off_t size = lseek(fd, 0, SEEK_END);
+
+	mem.nbytes = size < 0 ? 0 : (uint64_t)size;
+
+	return xnvme_buf_register_dmabuf(dev, &mem);
+}
+
 static void
 fill_complement(void *buf, const char *expected, size_t nbytes)
 {
@@ -130,7 +146,7 @@ check_inside(struct xnvme_dev *dev, char *vaddr)
 	int memfd = -1, fd, err;
 
 	fd = udmabuf_create(4096, &memfd, &mapped);
-	err = fd < 0 ? fd : xnvme_buf_register_dmabuf(dev, fd, vaddr + 4096);
+	err = fd < 0 ? fd : register_udmabuf(dev, fd, vaddr + 4096);
 	if ((fd >= 0) && !err) {
 		xnvme_buf_unregister(dev, vaddr + 4096);
 		xnvme_cli_pinf("FAILED: registered a dma-buf inside a registered one");
@@ -172,7 +188,7 @@ check_below(struct xnvme_dev *dev)
 	memset(host, 0, 8192);
 
 	fd = udmabuf_create(4096, &memfd, &mapped);
-	err = fd < 0 ? fd : xnvme_buf_register_dmabuf(dev, fd, host + 4096);
+	err = fd < 0 ? fd : register_udmabuf(dev, fd, host + 4096);
 	if (err) {
 		xnvme_cli_perr("xnvme_buf_register_dmabuf()", err);
 		goto exit;
@@ -215,7 +231,7 @@ check_memfd(struct xnvme_dev *dev, int memfd, char *vaddr)
 {
 	int err;
 
-	err = xnvme_buf_register_dmabuf(dev, memfd, vaddr + NBYTES);
+	err = register_udmabuf(dev, memfd, vaddr + NBYTES);
 	if (!err) {
 		xnvme_buf_unregister(dev, vaddr + NBYTES);
 		xnvme_cli_pinf("FAILED: registered a memfd as a dma-buf");
@@ -322,7 +338,7 @@ test_rw(struct xnvme_cli *cli)
 		goto exit;
 	}
 
-	err = xnvme_buf_register_dmabuf(dev, fd, vaddr);
+	err = register_udmabuf(dev, fd, vaddr);
 	if (err) {
 		xnvme_cli_perr("xnvme_buf_register_dmabuf()", err);
 		goto exit;
@@ -400,7 +416,7 @@ test_rw(struct xnvme_cli *cli)
 		// The namespace behind --alt-uri is only read, so it is compared with itself
 		hbuf2 = xnvme_buf_alloc(dev2, NBYTES);
 		err = hbuf2 ? nvm_rw(dev2, 0, hbuf2, NBYTES) : -ENOMEM;
-		err = err ? err : xnvme_buf_register_dmabuf(dev2, fd, vaddr);
+		err = err ? err : register_udmabuf(dev2, fd, vaddr);
 		if (!err) {
 			fill_complement(vaddr, hbuf2, NBYTES);
 			err = nvm_rw(dev2, 0, vaddr, NBYTES);
@@ -458,7 +474,7 @@ check_inside_alt(struct xnvme_cli *cli, int fd, char *vaddr)
 		return err;
 	}
 
-	err = xnvme_buf_register_dmabuf(dev2, fd, vaddr);
+	err = register_udmabuf(dev2, fd, vaddr);
 	if (err) {
 		xnvme_cli_perr("xnvme_buf_register_dmabuf(--alt-uri)", err);
 	} else {
@@ -485,7 +501,7 @@ test_inside(struct xnvme_cli *cli)
 		err = fd;
 		goto exit;
 	}
-	err = xnvme_buf_register_dmabuf(dev, fd, vaddr);
+	err = register_udmabuf(dev, fd, vaddr);
 	if (err) {
 		xnvme_cli_perr("xnvme_buf_register_dmabuf()", err);
 		goto exit;
@@ -655,7 +671,7 @@ test_untranslated(struct xnvme_cli *cli)
 	memset(host, 0, 8192);
 
 	fd = udmabuf_create(4096, &memfd, &mapped);
-	err = fd < 0 ? fd : xnvme_buf_register_dmabuf(dev, fd, host + 4096);
+	err = fd < 0 ? fd : register_udmabuf(dev, fd, host + 4096);
 	if (err) {
 		xnvme_cli_perr("xnvme_buf_register_dmabuf()", err);
 		goto exit;
@@ -721,7 +737,7 @@ test_overlap(struct xnvme_cli *cli)
 		goto exit;
 	}
 
-	err = xnvme_buf_register_dmabuf(dev, fd, vaddr);
+	err = register_udmabuf(dev, fd, vaddr);
 	if (err) {
 		xnvme_cli_perr("xnvme_buf_register_dmabuf()", err);
 		goto exit;
@@ -749,7 +765,7 @@ test_overlap(struct xnvme_cli *cli)
 		xnvme_cli_perr("xnvme_buf_register()", err);
 		goto exit;
 	}
-	err = xnvme_buf_register_dmabuf(dev, fd, vaddr);
+	err = register_udmabuf(dev, fd, vaddr);
 	if (err != -EBUSY) {
 		xnvme_cli_pinf(
 			"FAILED: a dma-buf over registered host memory; err(%d), want -EBUSY",
@@ -805,7 +821,7 @@ test_reserved(struct xnvme_cli *cli)
 		goto exit;
 	}
 
-	err = xnvme_buf_register_dmabuf(dev, fd, reserved);
+	err = register_udmabuf(dev, fd, reserved);
 	if (err) {
 		xnvme_cli_perr("xnvme_buf_register_dmabuf(PROT_NONE)", err);
 		goto exit;
@@ -911,7 +927,7 @@ test_many(struct xnvme_cli *cli)
 			err = fd[i];
 			goto exit;
 		}
-		err = xnvme_buf_register_dmabuf(dev, fd[i], vaddr[i]);
+		err = register_udmabuf(dev, fd[i], vaddr[i]);
 		if (err) {
 			xnvme_cli_perr("xnvme_buf_register_dmabuf()", err);
 			goto exit;

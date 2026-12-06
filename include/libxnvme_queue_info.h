@@ -88,9 +88,8 @@ enum xnvme_mem_kind {
  * memory longer duplicates it. 'owner' encodes the PCI address as uPCIe's struct pci_addr does,
  * domain << 16 | bus << 8 | device << 3 | function.
  *
- * xNVMe describes memory registered with xnvme_buf_register_dmabuf() as DEVICE with an 'owner'
- * of 0, since the registration does not say which device exported the dma-buf; a dma-buf of host
- * memory, such as one from udmabuf, is described as DEVICE too.
+ * xnvme_buf_register_dmabuf() takes the description of a dma-buf in the same struct, and memory
+ * in a dma-buf is described as it was registered.
  *
  * @struct xnvme_mem_info
  */

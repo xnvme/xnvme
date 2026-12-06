@@ -865,8 +865,8 @@ xnvme_be_upcie_mem_describe(void *vaddr, size_t nbytes, struct xnvme_mem_info *i
 	info->nbytes = nbytes;
 	info->dmabuf_fd = -1;
 	if (g_dmabuf_dmem_alive && !xnvme_buf_reg_find(&g_dmabuf_dmem, vaddr, nbytes, &reg)) {
-		/* xnvme_buf_register_dmabuf() is not told which device exported the dma-buf */
-		info->kind = XNVME_MEM_KIND_DEVICE;
+		info->kind = reg->mem_kind;
+		info->owner = reg->mem_owner;
 		info->dmabuf_offset = (uint64_t)((char *)vaddr - (char *)reg->vaddr);
 		info->dmabuf_fd = reg->priv ? (int32_t)(reg->priv - 1) : -1;
 	}
@@ -1074,7 +1074,8 @@ xnvme_be_upcie_dmabufs_term(struct xnvme_be_upcie_ctrlr *ctrlr)
 }
 
 static int
-xnvme_be_upcie_buf_register_dmabuf(const struct xnvme_dev *dev, int fd, void *vaddr)
+xnvme_be_upcie_buf_register_dmabuf(const struct xnvme_dev *dev, int fd, void *vaddr,
+				   enum xnvme_mem_kind kind, uint32_t owner)
 {
 	struct xnvme_buf_reg *reg;
 	size_t nbytes;
@@ -1101,6 +1102,12 @@ xnvme_be_upcie_buf_register_dmabuf(const struct xnvme_dev *dev, int fd, void *va
 		return -EBUSY;
 	}
 	err = xnvme_be_upcie_dmabuf_check_base(&g_dmabuf_dmem, vaddr, nbytes);
+	if (!err && !xnvme_buf_reg_find(&g_dmabuf_dmem, vaddr, nbytes, &reg) &&
+	    ((reg->mem_kind != (uint32_t)kind) || (reg->mem_owner != owner))) {
+		XNVME_DEBUG("FAILED: registered as kind(%u) owner(0x%x) already", reg->mem_kind,
+			    reg->mem_owner);
+		return -EINVAL;
+	}
 	err = err ? err : xnvme_be_upcie_buf_reg_ref(&g_dmabuf_dmem, 0, 0, vaddr, nbytes);
 	if (err != -ENOENT) {
 		if (err || _dmabuf_reaches(dev, vaddr)) {
@@ -1129,6 +1136,11 @@ xnvme_be_upcie_buf_register_dmabuf(const struct xnvme_dev *dev, int fd, void *va
 	if (err) {
 		close(held);
 		_dmabuf_unmap(vaddr);
+		return err;
+	}
+	if (!xnvme_buf_reg_find(&g_dmabuf_dmem, vaddr, nbytes, &reg)) {
+		reg->mem_kind = kind;
+		reg->mem_owner = owner;
 	}
 
 	return err;

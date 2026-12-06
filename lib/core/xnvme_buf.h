@@ -94,6 +94,8 @@ struct xnvme_buf_reg {
 	uint64_t priv; ///< For the backend, such as a handle to unregister by
 	uint32_t refs;
 	enum xnvme_buf_xfer xfer; ///< How the buffer helpers move data in the range
+	uint32_t mem_kind;        ///< For a dma-buf, the ::xnvme_mem_kind it was registered as
+	uint32_t mem_owner;       ///< For a dma-buf, the owner it was registered with
 	struct xnvme_buf_reg *next;
 };
 

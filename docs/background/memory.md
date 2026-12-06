@@ -48,8 +48,13 @@ The rules are the same on every backend that registers memory:
 | `driverkit` (macOS) | Nothing, `-ENOSYS` | | |
 
 `xnvme_buf_register_dmabuf()` registers a dma-buf from any exporter under
-addresses the caller names, which the CPU need not be able to access. upcie
-and io_uring_dmabuf take one; the other backends return `-ENOSYS`. Only
+addresses the caller names, which the CPU need not be able to access. The
+caller describes the dma-buf in a `struct xnvme_mem_info`: the descriptor, the
+address, the size of the whole dma-buf, since registering a part of one is not
+supported, whether it holds host memory or the memory of a device, and for a
+device its PCI address. A description the exporter contradicts returns
+`-EINVAL`: udmabuf exports host memory, and vfio-pci the memory of a device.
+upcie and io_uring_dmabuf take one; the other backends return `-ENOSYS`. Only
 registering the dma-buf again at the same address is counted on a registered
 dma-buf; one at an address inside a registered range returns `-EBUSY`.
 `xnvme_buf_unregister()` unregisters it. On upcie, a dma-buf that iommufd's

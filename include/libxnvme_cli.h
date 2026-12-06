@@ -133,10 +133,12 @@ struct xnvme_cli_args {
 	const char *core_mask;
 	const char *iova_mode;
 
-	uint32_t gpu_id;  ///< GPU ordinal for the tools that use a GPU runtime
-	int dmabuf_fd;    ///< A dma-buf the process inherited, for the payloads; see given[]
-	const char *mib;  ///< Sizes in MiB, separated by commas
-	const char *huge; ///< Size of the hugetlb pages of host memory: 2M or 1G
+	uint32_t gpu_id; ///< GPU ordinal for the tools that use a GPU runtime
+	int dmabuf_fd;   ///< A dma-buf the process inherited, for the payloads; see given[]
+	const char *dmabuf_kind;  ///< What --dmabuf-fd holds: host or device memory
+	const char *dmabuf_owner; ///< The PCI address of the device whose memory it holds
+	const char *mib;          ///< Sizes in MiB, separated by commas
+	const char *huge;         ///< Size of the hugetlb pages of host memory: 2M or 1G
 
 	struct xnvme_opts_css css; ///< SPDK controller-setup: do command-set-selection
 
@@ -408,7 +410,11 @@ enum xnvme_cli_opt {
 
 	XNVME_CLI_OPT_HUGE = 148, ///< XNVME_CLI_OPT_HUGE
 
-	XNVME_CLI_OPT_END = 149, ///< XNVME_CLI_OPT_END
+	XNVME_CLI_OPT_DMABUF_KIND = 149, ///< XNVME_CLI_OPT_DMABUF_KIND
+
+	XNVME_CLI_OPT_DMABUF_OWNER = 150, ///< XNVME_CLI_OPT_DMABUF_OWNER
+
+	XNVME_CLI_OPT_END = 151, ///< XNVME_CLI_OPT_END
 };
 
 /**

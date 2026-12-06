@@ -362,33 +362,113 @@ xnvme_buf_register(const struct xnvme_dev *dev, void *vaddr, size_t nbytes)
 	return err;
 }
 
-int
-xnvme_buf_register_dmabuf(const struct xnvme_dev *dev, int fd, void *vaddr)
+#ifdef XNVME_PLATFORM_LINUX_ENABLED
+/*
+ * The kind of memory an exporter's dma-bufs hold, by the name /proc/self/fdinfo gives the
+ * exporter; only exporters whose memory is of one kind. Every DRM driver exports as "drm", and
+ * the NVIDIA driver as "nv_dmabuf", for memory in VRAM and in system memory alike.
+ */
+static const struct {
+	const char *exp_name;
+	enum xnvme_mem_kind kind;
+} g_exporters[] = {
+	{"udmabuf", XNVME_MEM_KIND_HOST},
+	{"vfio_pci_core", XNVME_MEM_KIND_DEVICE},
+};
+
+/* The kind of memory the exporter of the dma-buf 'fd' holds, or NONE when not known */
+static enum xnvme_mem_kind
+_dmabuf_exporter_kind(int fd)
 {
+	enum xnvme_mem_kind kind = XNVME_MEM_KIND_NONE;
+	char path[64], line[128];
+	FILE *fdinfo;
+
+	snprintf(path, sizeof(path), "/proc/self/fdinfo/%d", fd);
+	fdinfo = fopen(path, "r");
+	if (!fdinfo) {
+		return kind;
+	}
+	while (fgets(line, sizeof(line), fdinfo)) {
+		char name[64];
+
+		if (sscanf(line, "exp_name: %63s", name) != 1) {
+			continue;
+		}
+		for (size_t i = 0; i < sizeof(g_exporters) / sizeof(*g_exporters); ++i) {
+			if (!strcmp(name, g_exporters[i].exp_name)) {
+				kind = g_exporters[i].kind;
+			}
+		}
+		break;
+	}
+	fclose(fdinfo);
+
+	return kind;
+}
+#endif
+
+int
+xnvme_buf_register_dmabuf(const struct xnvme_dev *dev, const struct xnvme_mem_info *mem)
+{
+	void *vaddr;
 	int err;
 
-	if (!dev || (fd < 0) || !vaddr) {
+	if (!dev || !mem || !mem->va || !mem->nbytes || (mem->dmabuf_fd < 0) ||
+	    mem->dmabuf_offset || mem->rsvd[0] || mem->rsvd[1] || mem->rsvd[2]) {
 		return -EINVAL;
 	}
+	switch (mem->kind) {
+	case XNVME_MEM_KIND_HOST:
+		if (mem->owner) {
+			XNVME_DEBUG("FAILED: owner(0x%x) of host memory", mem->owner);
+			return -EINVAL;
+		}
+		break;
+	case XNVME_MEM_KIND_DEVICE:
+		break;
+	default:
+		XNVME_DEBUG("FAILED: kind(%u) is neither HOST nor DEVICE", mem->kind);
+		return -EINVAL;
+	}
+	if ((uint64_t)(uintptr_t)mem->va != mem->va) {
+		return -EINVAL;
+	}
+	vaddr = (void *)(uintptr_t)mem->va;
 	if (!dev->be.mem.buf_register_dmabuf) {
 		return -ENOSYS;
 	}
 #ifdef XNVME_PLATFORM_LINUX_ENABLED
 	{
+		enum xnvme_mem_kind exporter;
 		struct statfs fs;
+		off_t size;
 
-		if (fstatfs(fd, &fs)) {
+		if (fstatfs(mem->dmabuf_fd, &fs)) {
 			return -errno;
 		}
 		if (fs.f_type != DMA_BUF_MAGIC) {
-			XNVME_DEBUG("FAILED: fd(%d) is not a dma-buf", fd);
+			XNVME_DEBUG("FAILED: fd(%d) is not a dma-buf", mem->dmabuf_fd);
+			return -EINVAL;
+		}
+		size = lseek(mem->dmabuf_fd, 0, SEEK_END);
+		if ((size < 0) || ((uint64_t)size != mem->nbytes)) {
+			XNVME_DEBUG("FAILED: nbytes(%" PRIu64 ") but the dma-buf has %lld bytes",
+				    mem->nbytes, (long long)size);
+			return -EINVAL;
+		}
+		exporter = _dmabuf_exporter_kind(mem->dmabuf_fd);
+		if (exporter && ((uint32_t)exporter != mem->kind)) {
+			XNVME_DEBUG("FAILED: kind(%u) but the exporter's memory is of kind(%d)",
+				    mem->kind, exporter);
 			return -EINVAL;
 		}
 	}
 #endif
 
 	xnvme_lock();
-	err = dev->be.mem.buf_register_dmabuf(dev, fd, vaddr);
+	err = dev->be.mem.buf_register_dmabuf(dev, mem->dmabuf_fd, vaddr,
+					      (enum xnvme_mem_kind)mem->kind, mem->owner);
 	xnvme_unlock();
 
 	return err;

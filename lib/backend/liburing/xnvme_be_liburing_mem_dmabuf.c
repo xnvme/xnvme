@@ -52,7 +52,8 @@ buf_register(const struct xnvme_dev *dev, void *vaddr, size_t nbytes)
 }
 
 static int
-buf_register_dmabuf(const struct xnvme_dev *dev, int fd, void *vaddr)
+buf_register_dmabuf(const struct xnvme_dev *dev, int fd, void *vaddr,
+		    enum xnvme_mem_kind XNVME_UNUSED(kind), uint32_t XNVME_UNUSED(owner))
 {
 	off_t size;
 	size_t nbytes;

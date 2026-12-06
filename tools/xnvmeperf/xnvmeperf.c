@@ -536,6 +536,90 @@ dmabuf_slice_nbytes(const struct xnvmeperf_args *args)
 	return ((uint64_t)args->iosize + 4095) & ~(uint64_t)4095;
 }
 
+/* The PCI address 'bdf', in the form dddd:bb:dd.f, encoded as struct xnvme_mem_info encodes it */
+static int
+parse_bdf(const char *bdf, uint32_t *owner)
+{
+	unsigned int domain, bus, dev, fn;
+	int end = 0;
+
+	if ((strlen(bdf) != 12) || (strspn(bdf, "0123456789abcdefABCDEF:.") != 12) ||
+	    (sscanf(bdf, "%4x:%2x:%2x.%1x%n", &domain, &bus, &dev, &fn, &end) != 4) ||
+	    (end != 12) || (dev > 0x1f) || (fn > 7)) {
+		return -EINVAL;
+	}
+	*owner = domain << 16 | bus << 8 | dev << 3 | fn;
+
+	return 0;
+}
+
+int
+xnvmeperf_dmabuf_describe(const struct xnvme_cli *cli, struct xnvme_mem_info *mem)
+{
+	const char *kind = cli->args.dmabuf_kind;
+	const char *owner = cli->args.dmabuf_owner;
+
+	*mem = (struct xnvme_mem_info){.dmabuf_fd = -1};
+
+	if (!cli->given[XNVME_CLI_OPT_DMABUF_FD]) {
+		if (cli->given[XNVME_CLI_OPT_DMABUF_KIND] ||
+		    cli->given[XNVME_CLI_OPT_DMABUF_OWNER]) {
+			xnvme_cli_perr(
+				"Error: --dmabuf-kind and --dmabuf-owner describe --dmabuf-fd",
+				-EINVAL);
+			return -EINVAL;
+		}
+		return 0;
+	}
+	if (!cli->given[XNVME_CLI_OPT_DMABUF_KIND] || !kind) {
+		xnvme_cli_perr("Error: --dmabuf-fd needs --dmabuf-kind 'host' or 'device'",
+			       -EINVAL);
+		return -EINVAL;
+	}
+
+	if (!strcmp(kind, "host")) {
+		if (cli->given[XNVME_CLI_OPT_DMABUF_OWNER]) {
+			xnvme_cli_perr("Error: --dmabuf-owner is for --dmabuf-kind 'device'",
+				       -EINVAL);
+			return -EINVAL;
+		}
+		mem->kind = XNVME_MEM_KIND_HOST;
+	} else if (!strcmp(kind, "device")) {
+		if (!cli->given[XNVME_CLI_OPT_DMABUF_OWNER] || !owner) {
+			xnvme_cli_perr(
+				"Error: --dmabuf-kind 'device' needs --dmabuf-owner, the PCI "
+				"address of the device",
+				-EINVAL);
+			return -EINVAL;
+		}
+		if (parse_bdf(owner, &mem->owner) || !mem->owner) {
+			xnvme_cli_perr("Error: --dmabuf-owner is a PCI address dddd:bb:dd.f of a "
+				       "device, not 0000:00:00.0",
+				       -EINVAL);
+			return -EINVAL;
+		}
+		mem->kind = XNVME_MEM_KIND_DEVICE;
+	} else {
+		xnvme_cli_perr("Error: --dmabuf-kind is 'host' or 'device'", -EINVAL);
+		return -EINVAL;
+	}
+	mem->dmabuf_fd = cli->args.dmabuf_fd;
+
+	return 0;
+}
+
+int
+xnvmeperf_register_dmabuf(struct xnvme_dev *dev, const struct xnvme_mem_info *desc, void *vaddr)
+{
+	struct xnvme_mem_info mem = *desc;
+	off_t size = lseek(desc->dmabuf_fd, 0, SEEK_END);
+
+	mem.va = (uintptr_t)vaddr;
+	mem.nbytes = size < 0 ? 0 : (uint64_t)size;
+
+	return xnvme_buf_register_dmabuf(dev, &mem);
+}
+
 static void *
 io_buf_alloc(struct xnvme_dev *dev, const struct xnvmeperf_args *args)
 {
@@ -547,7 +631,7 @@ io_buf_alloc(struct xnvme_dev *dev, const struct xnvmeperf_args *args)
 		uint64_t slice = g_dmabuf_slices++ % nslices;
 
 		// Each job registers the whole dma-buf; the library counts the registrations
-		err = xnvme_buf_register_dmabuf(dev, args->dmabuf_fd, args->dmabuf_va);
+		err = xnvmeperf_register_dmabuf(dev, &args->dmabuf, args->dmabuf_va);
 		if (err) {
 			xnvme_cli_perr("Failed: xnvme_buf_register_dmabuf()", err);
 			errno = -err;
@@ -863,7 +947,7 @@ print_run_args(struct xnvmeperf_args *args, const char *pattern)
 	}
 	if (args->dmabuf_va) {
 		printf("- payloads in dma-buf: fd %d, %zu bytes, slices of %" PRIu64 " bytes\n",
-		       args->dmabuf_fd, args->dmabuf_nbytes, dmabuf_slice_nbytes(args));
+		       args->dmabuf.dmabuf_fd, args->dmabuf_nbytes, dmabuf_slice_nbytes(args));
 	}
 	printf("- io size: %u\n", args->iosize);
 	printf("- runtime: %u\n", args->time);
@@ -1653,7 +1737,10 @@ parse_run_args(struct xnvme_cli *cli, struct xnvmeperf_args *args)
 	args->gpu_buf = !strcmp(args->opts.be, "io_uring_dmabuf");
 	args->gpu_id = cli->args.gpu_id;
 
-	args->dmabuf_fd = -1;
+	err = xnvmeperf_dmabuf_describe(cli, &args->dmabuf);
+	if (err) {
+		return err;
+	}
 	if (cli->given[XNVME_CLI_OPT_DMABUF_FD]) {
 #ifdef __linux__
 		off_t nbytes;
@@ -1665,8 +1752,7 @@ parse_run_args(struct xnvme_cli *cli, struct xnvmeperf_args *args)
 				       err);
 			return err;
 		}
-		args->dmabuf_fd = cli->args.dmabuf_fd;
-		nbytes = lseek(args->dmabuf_fd, 0, SEEK_END);
+		nbytes = lseek(args->dmabuf.dmabuf_fd, 0, SEEK_END);
 		if (nbytes <= 0) {
 			err = nbytes < 0 ? -errno : -EINVAL;
 			xnvme_cli_perr("Error: --dmabuf-fd is no dma-buf this process holds", err);
@@ -1844,7 +1930,9 @@ static struct xnvme_cli_sub g_subs[] = {
 		"With --be 'io_uring_dmabuf' the IO buffers are allocated on the GPU given by "
 		"--gpu-id and exported as a dma-buf for the kernel to DMA into. With "
 		"--dmabuf-fd they are slices of a dma-buf the process inherited, from any "
-		"exporter, which the CPU never reads or writes.",
+		"exporter, which the CPU never reads or writes; --dmabuf-kind says whether it "
+		"holds "
+		"host or device memory, and --dmabuf-owner the PCI address of the device.",
 		sub_run,
 		{
 			{XNVME_CLI_OPT_POSA_TITLE, XNVME_CLI_SKIP},
@@ -1868,6 +1956,8 @@ static struct xnvme_cli_sub g_subs[] = {
 			{XNVME_CLI_OPT_REPORT_FREQ, XNVME_CLI_LOPT},
 			{XNVME_CLI_OPT_BUF_HOST_BOUNCE, XNVME_CLI_LFLG},
 			{XNVME_CLI_OPT_DMABUF_FD, XNVME_CLI_LOPT},
+			{XNVME_CLI_OPT_DMABUF_KIND, XNVME_CLI_LOPT},
+			{XNVME_CLI_OPT_DMABUF_OWNER, XNVME_CLI_LOPT},
 			{XNVME_CLI_OPT_COMPLETION, XNVME_CLI_LOPT},
 		},
 	},

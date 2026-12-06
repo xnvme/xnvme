@@ -674,6 +674,18 @@ static struct xnvme_cli_opt_attr xnvme_cli_opts[] = {
 		.descr = "A dma-buf the process inherited as this fd",
 	},
 	{
+		.opt = XNVME_CLI_OPT_DMABUF_KIND,
+		.vtype = XNVME_CLI_OPT_VTYPE_STR,
+		.name = "dmabuf-kind",
+		.descr = "What --dmabuf-fd holds: 'host' or 'device' memory",
+	},
+	{
+		.opt = XNVME_CLI_OPT_DMABUF_OWNER,
+		.vtype = XNVME_CLI_OPT_VTYPE_STR,
+		.name = "dmabuf-owner",
+		.descr = "PCI address of the device whose memory --dmabuf-fd holds",
+	},
+	{
 		.opt = XNVME_CLI_OPT_MIB,
 		.vtype = XNVME_CLI_OPT_VTYPE_STR,
 		.name = "mib",
@@ -1766,6 +1778,12 @@ xnvme_cli_assign_arg(struct xnvme_cli *cli, struct xnvme_cli_opt_attr *opt_attr,
 			return -1;
 		}
 		args->dmabuf_fd = (int)num;
+		break;
+	case XNVME_CLI_OPT_DMABUF_KIND:
+		args->dmabuf_kind = arg;
+		break;
+	case XNVME_CLI_OPT_DMABUF_OWNER:
+		args->dmabuf_owner = arg;
 		break;
 	case XNVME_CLI_OPT_MIB:
 		args->mib = arg;

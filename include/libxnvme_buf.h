@@ -174,11 +174,21 @@ int
 xnvme_buf_register(const struct xnvme_dev *dev, void *vaddr, size_t nbytes);
 
 /**
- * Register a dma-buf for use as command payload with the given device
+ * Register a dma-buf for use as command payload with the given device, described by 'mem'
  *
- * The caller chooses vaddr. The registered range starts at vaddr and has the size of the dma-buf.
+ * The caller fills 'mem' as ::xnvme_mem_info describes memory: 'dmabuf_fd' is the dma-buf,
+ * 'va' the address the caller chooses for its first byte, 'nbytes' its size, 'kind' what memory
+ * it holds, ::XNVME_MEM_KIND_HOST or ::XNVME_MEM_KIND_DEVICE, and 'owner' for DEVICE the PCI
+ * address of the device the memory lies on, or 0 when not known. A queue whose memory lies in the
+ * dma-buf describes that memory with the same 'kind' and 'owner', so that a device given the
+ * queue decides from the description whether it reaches the memory. The whole dma-buf is
+ * registered: 'nbytes' is its size and 'dmabuf_offset' is 0, since registering a part of a dma-buf
+ * is not supported. Where the exporter of the dma-buf exports one kind of memory only, a 'kind'
+ * that is not that kind returns `-EINVAL`: udmabuf exports host memory, and vfio-pci exports the
+ * memory of a device.
+ *
  * A command with a payload address in the range transfers to or from the dma-buf at the offset of
- * the payload address from vaddr. A backend translates the payload address when building the
+ * the payload address from 'va'. A backend translates the payload address when building the
  * command. Neither registering nor building a command accesses the range with the CPU, so the
  * range need not be mapped, and may be mapped PROT_NONE or be GPU memory. While the dma-buf is
  * registered, keep other memory from being mapped in the range, for example by reserving the
@@ -187,31 +197,32 @@ xnvme_buf_register(const struct xnvme_dev *dev, void *vaddr, size_t nbytes);
  * that lies within the range; the other commands return `-EINVAL` for a payload that overlaps
  * the range.
  *
- * The caller may close fd once this function returns. Registering the dma-buf again at vaddr
- * increments the reference count of the registration, as xnvme_buf_register() does. To register
- * the dma-buf with another device, pass fd or a duplicate of fd. On upcie, a different dma-buf of
- * the same memory can be mapped at another device address, and registering that dma-buf at vaddr
- * then returns `-EBUSY`.
+ * The caller may close 'dmabuf_fd' once this function returns. Registering the dma-buf again at
+ * 'va', with the same 'kind' and 'owner', increments the reference count of the registration, as
+ * xnvme_buf_register() does. To register the dma-buf with another device, pass the descriptor or
+ * a duplicate of it. On upcie, a different dma-buf of the same memory can be mapped at another
+ * device address, and registering that dma-buf at 'va' then returns `-EBUSY`.
  *
- * @note Unregister the dma-buf with xnvme_buf_unregister(), passing vaddr
- * @note vaddr and the size of the dma-buf must be multiples of 4096 on upcie
+ * @note Unregister the dma-buf with xnvme_buf_unregister(), passing 'va'
+ * @note 'va' and the size of the dma-buf must be multiples of 4096 on upcie
  * @note Control plane: serialised with the other control-plane calls, not with I/O on the
  * same device, queue or buffer; see Thread Safety in the API documentation
  *
  * @param dev Device handle obtained with xnvme_dev_open_uri()
- * @param fd File descriptor of a dma-buf
- * @param vaddr The address the caller chooses for the first byte of the dma-buf
+ * @param mem The dma-buf and the memory it holds
  *
  * @return On success, 0 is returned. On error, negative `errno` is returned; `-ENOSYS` when the
- * device does not register dma-bufs, `-EINVAL` when fd is not a dma-buf, and `-EBUSY` when vaddr
- * lies inside a registered range, the dma-buf partly overlaps one, the dma-buf overlaps registered
- * host memory, or, on upcie, a different dma-buf of the same memory is registered at vaddr
- * through another device.
+ * device does not register dma-bufs; `-EINVAL` when 'dmabuf_fd' is not a dma-buf, 'nbytes' is not
+ * its size, 'dmabuf_offset' or 'rsvd' is not zero, 'kind' is neither HOST nor DEVICE, HOST is
+ * given an 'owner', the exporter contradicts 'kind', or a registration of the dma-buf at 'va' has
+ * another 'kind' or 'owner'; and `-EBUSY` when 'va' lies inside a registered range, the dma-buf
+ * partly overlaps one, the dma-buf overlaps registered host memory, or, on upcie, a different
+ * dma-buf of the same memory is registered at 'va' through another device.
  *
  * @errno
  */
 int
-xnvme_buf_register_dmabuf(const struct xnvme_dev *dev, int fd, void *vaddr);
+xnvme_buf_register_dmabuf(const struct xnvme_dev *dev, const struct xnvme_mem_info *mem);
 
 /**
  * Unregister memory registered with xnvme_buf_register() or xnvme_buf_register_dmabuf()
