@@ -46,13 +46,20 @@ returns `-EBUSY`, as does host memory registered over a `dma-buf`. See
 {ref}`sec-background-memory` for what registering does on the other backends.
 
 A `dma-buf` from another exporter, such as `udmabuf` or a DMA heap, is
-registered with `xnvme_buf_register_dmabuf()`, given the address the caller
-chooses for its first byte. `xnvme_cmd_pass()` on a queue translates a payload
-address in the registered range to the buffer index and offset of the
-`dma-buf`.
+registered with `xnvme_buf_register_dmabuf()`, described by the address the
+caller chooses for its first byte, its size and the memory it holds.
+`xnvme_cmd_pass()` on a queue translates a payload address in the registered
+range to the buffer index and offset of the `dma-buf`.
 
 ```c
-xnvme_buf_register_dmabuf(dev, fd, buf);
+struct xnvme_mem_info mem = {
+	.kind = XNVME_MEM_KIND_HOST, // a udmabuf; XNVME_MEM_KIND_DEVICE for a GPU's
+	.va = (uintptr_t)buf,
+	.nbytes = nbytes, // the size of the whole dma-buf
+	.dmabuf_fd = fd,
+};
+
+xnvme_buf_register_dmabuf(dev, &mem);
 ```
 
 ## Limitations

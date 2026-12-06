@@ -32,6 +32,22 @@ struct exporter {
 	uint64_t region_size;
 };
 
+/* Register a dma-buf of vfio-pci, which holds memory of the exporting device, at 'vaddr' */
+static int
+register_vfio_dmabuf(struct xnvme_dev *dev, int fd, void *vaddr)
+{
+	struct xnvme_mem_info mem = {
+		.kind = XNVME_MEM_KIND_DEVICE,
+		.va = (uintptr_t)vaddr,
+		.dmabuf_fd = fd,
+	};
+	off_t size = lseek(fd, 0, SEEK_END);
+
+	mem.nbytes = size < 0 ? 0 : (uint64_t)size;
+
+	return xnvme_buf_register_dmabuf(dev, &mem);
+}
+
 static int
 exporter_open(const char *bdf, struct exporter *exp)
 {
@@ -206,7 +222,7 @@ test_rw(struct xnvme_cli *cli)
 		goto exit;
 	}
 
-	err = xnvme_buf_register_dmabuf(dev, fd, vaddr);
+	err = register_vfio_dmabuf(dev, fd, vaddr);
 	if (err) {
 		xnvme_cli_perr("xnvme_buf_register_dmabuf()", err);
 		goto exit;
@@ -268,7 +284,7 @@ test_rw(struct xnvme_cli *cli)
 
 	// The BAR exported again is another dma-buf, though of the same memory
 	fd2 = vfio_device_bar_export_dmabuf(exp.cdev.fd, exp.region, 0, nbytes);
-	err = fd2 < 0 ? fd2 : xnvme_buf_register_dmabuf(dev, fd2, vaddr);
+	err = fd2 < 0 ? fd2 : register_vfio_dmabuf(dev, fd2, vaddr);
 	if (fd2 >= 0) {
 		close(fd2);
 	}
@@ -282,7 +298,7 @@ test_rw(struct xnvme_cli *cli)
 		xnvme_cli_perr("xnvme_buf_register_dmabuf() of the BAR exported again", err);
 		goto exit;
 	}
-	err = xnvme_buf_register_dmabuf(dev, fd, vaddr);
+	err = register_vfio_dmabuf(dev, fd, vaddr);
 	if (err) {
 		xnvme_cli_perr("xnvme_buf_register_dmabuf(), again", err);
 		goto exit;
@@ -305,7 +321,7 @@ test_rw(struct xnvme_cli *cli)
 		goto exit;
 	}
 
-	if (!xnvme_buf_register_dmabuf(dev, fd, vaddr + 1)) {
+	if (!register_vfio_dmabuf(dev, fd, vaddr + 1)) {
 		xnvme_cli_pinf("FAILED: registered a dma-buf at a misaligned address");
 		xnvme_buf_unregister(dev, vaddr + 1);
 		err = -EIO;
@@ -382,13 +398,13 @@ test_close(struct xnvme_cli *cli)
 		xnvme_cli_perr("xnvme_dev_open_uri(--alt-uri)", err);
 		goto exit;
 	}
-	err = xnvme_buf_register_dmabuf(dev2, fd, vaddr);
+	err = register_vfio_dmabuf(dev2, fd, vaddr);
 	if (err) {
 		xnvme_cli_perr("xnvme_buf_register_dmabuf(--alt-uri)", err);
 		goto exit;
 	}
 	fd2 = vfio_device_bar_export_dmabuf(exp.cdev.fd, exp.region, 0, nbytes);
-	err = fd2 < 0 ? fd2 : xnvme_buf_register_dmabuf(dev, fd2, vaddr);
+	err = fd2 < 0 ? fd2 : register_vfio_dmabuf(dev, fd2, vaddr);
 	if (fd2 >= 0) {
 		close(fd2);
 	}
@@ -404,7 +420,7 @@ test_close(struct xnvme_cli *cli)
 		xnvme_buf_unregister(dev2, vaddr);
 		goto exit;
 	}
-	err = xnvme_buf_register_dmabuf(dev, fd, vaddr);
+	err = register_vfio_dmabuf(dev, fd, vaddr);
 	if (err) {
 		xnvme_cli_perr("xnvme_buf_register_dmabuf()", err);
 		xnvme_buf_unregister(dev2, vaddr);

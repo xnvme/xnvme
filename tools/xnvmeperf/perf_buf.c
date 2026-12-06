@@ -22,6 +22,8 @@
 #include <xnvme_util.h>
 #include <xnvme_vcs.h>
 
+#include "xnvmeperf.h"
+
 #ifdef __linux__
 #ifndef MAP_HUGE_SHIFT
 #define MAP_HUGE_SHIFT 26
@@ -131,23 +133,22 @@ get_sizes(struct xnvme_cli *cli, size_t *nbytes)
 }
 
 /**
- * Register memory with dev and unregister it, timing each call: the dma-buf fd named by vaddr,
- * or, when fd is negative, the nbytes of host memory at vaddr
+ * Register memory with dev and unregister it, timing each call: the dma-buf desc describes,
+ * named by vaddr, or, when desc is NULL, the nbytes of host memory at vaddr
  */
 static int
-register_once(struct xnvme_dev *dev, int fd, void *vaddr, size_t nbytes, double *reg_usecs,
-	      double *unreg_usecs)
+register_once(struct xnvme_dev *dev, const struct xnvme_mem_info *desc, void *vaddr, size_t nbytes,
+	      double *reg_usecs, double *unreg_usecs)
 {
 	struct timespec t0;
 	int err;
 
 	clock_gettime(CLOCK_MONOTONIC, &t0);
-	err = (fd < 0) ? xnvme_buf_register(dev, vaddr, nbytes)
-		       : xnvme_buf_register_dmabuf(dev, fd, vaddr);
+	err = desc ? xnvmeperf_register_dmabuf(dev, desc, vaddr)
+		   : xnvme_buf_register(dev, vaddr, nbytes);
 	*reg_usecs = usecs_since(&t0);
 	if (err) {
-		xnvme_cli_perr((fd < 0) ? "xnvme_buf_register()" : "xnvme_buf_register_dmabuf()",
-			       err);
+		xnvme_cli_perr(desc ? "xnvme_buf_register_dmabuf()" : "xnvme_buf_register()", err);
 		return err;
 	}
 
@@ -168,12 +169,17 @@ register_dmabuf(struct xnvme_cli *cli, uint32_t count)
 	struct xnvme_opts opts = {0};
 	struct xnvme_dev *dev = NULL;
 	double *usecs[2] = {NULL, NULL};
+	struct xnvme_mem_info desc;
 	double first[2];
 	void *vaddr = MAP_FAILED;
 	off_t nbytes;
 	int err = 0;
 
-	nbytes = lseek(cli->args.dmabuf_fd, 0, SEEK_END);
+	err = xnvmeperf_dmabuf_describe(cli, &desc);
+	if (err) {
+		return err;
+	}
+	nbytes = lseek(desc.dmabuf_fd, 0, SEEK_END);
 	if (nbytes <= 0) {
 		err = nbytes < 0 ? -errno : -EINVAL;
 		xnvme_cli_perr("Error: --dmabuf-fd is no dma-buf this process holds", err);
@@ -198,13 +204,12 @@ register_dmabuf(struct xnvme_cli *cli, uint32_t count)
 		goto exit;
 	}
 
-	err = register_once(dev, cli->args.dmabuf_fd, vaddr, 0, &first[0], &first[1]);
+	err = register_once(dev, &desc, vaddr, 0, &first[0], &first[1]);
 	if (err) {
 		goto exit;
 	}
 	for (uint32_t i = 0; i < count; ++i) {
-		err = register_once(dev, cli->args.dmabuf_fd, vaddr, 0, &usecs[0][i],
-				    &usecs[1][i]);
+		err = register_once(dev, &desc, vaddr, 0, &usecs[0][i], &usecs[1][i]);
 		if (err) {
 			goto exit;
 		}
@@ -325,7 +330,7 @@ time_host(struct xnvme_dev *dev, size_t nbytes, int huge_shift, bool untouched, 
 			}
 		}
 
-		err = register_once(dev, -1, vaddr, nbytes, reg, unreg);
+		err = register_once(dev, NULL, vaddr, nbytes, reg, unreg);
 		if (err) {
 			break;
 		}
@@ -414,6 +419,11 @@ exit:
 static int
 check_memory(struct xnvme_cli *cli)
 {
+	struct xnvme_mem_info desc;
+
+	if (xnvmeperf_dmabuf_describe(cli, &desc)) {
+		return -EINVAL;
+	}
 	if (!cli->given[XNVME_CLI_OPT_DMABUF_FD] == !cli->given[XNVME_CLI_OPT_MIB]) {
 		xnvme_cli_perr("Error: give either --dmabuf-fd or --mib", -EINVAL);
 		return -EINVAL;
@@ -611,10 +621,16 @@ static int
 lookup_dmabuf(struct xnvme_cli *cli, struct xnvme_dev *dev, uint32_t count, double *nsecs,
 	      struct lookup_times *times)
 {
-	off_t nbytes = lseek(cli->args.dmabuf_fd, 0, SEEK_END);
+	struct xnvme_mem_info desc;
+	off_t nbytes;
 	void *vaddr;
 	int err;
 
+	err = xnvmeperf_dmabuf_describe(cli, &desc);
+	if (err) {
+		return err;
+	}
+	nbytes = lseek(desc.dmabuf_fd, 0, SEEK_END);
 	if (nbytes <= 0) {
 		err = nbytes < 0 ? -errno : -EINVAL;
 		xnvme_cli_perr("Error: --dmabuf-fd is no dma-buf this process holds", err);
@@ -628,7 +644,7 @@ lookup_dmabuf(struct xnvme_cli *cli, struct xnvme_dev *dev, uint32_t count, doub
 		return err;
 	}
 
-	err = xnvme_buf_register_dmabuf(dev, cli->args.dmabuf_fd, vaddr);
+	err = xnvmeperf_register_dmabuf(dev, &desc, vaddr);
 	if (err) {
 		xnvme_cli_perr("xnvme_buf_register_dmabuf()", err);
 	} else {
@@ -790,8 +806,9 @@ static struct xnvme_cli_sub g_subs[] = {
 		"unregistering apart, and the minimum, median and maximum of the --count after "
 		"them, so that a cost only the first call pays does not count in those. The "
 		"memory is the dma-buf the process inherited as --dmabuf-fd, named by addresses "
-		"reserved with PROT_NONE, which nothing reads or writes; its size is the "
-		"exporter's. Or it is host memory of each size of --mib, of base pages or of the "
+		"reserved with PROT_NONE, which nothing reads or writes, and described by "
+		"--dmabuf-kind and --dmabuf-owner; its size is the exporter's. Or it is host "
+		"memory of each size of --mib, of base pages or of the "
 		"hugetlb pages of --huge, timed twice: written before the first registration, so "
 		"that its pages are faulted in, and untouched, mapped afresh for each "
 		"registration and never written. With --homi-id the registrations go through the "
@@ -802,6 +819,8 @@ static struct xnvme_cli_sub g_subs[] = {
 			{XNVME_CLI_OPT_URI, XNVME_CLI_POSA},
 			{XNVME_CLI_OPT_NON_POSA_TITLE, XNVME_CLI_SKIP},
 			{XNVME_CLI_OPT_DMABUF_FD, XNVME_CLI_LOPT},
+			{XNVME_CLI_OPT_DMABUF_KIND, XNVME_CLI_LOPT},
+			{XNVME_CLI_OPT_DMABUF_OWNER, XNVME_CLI_LOPT},
 			{XNVME_CLI_OPT_MIB, XNVME_CLI_LOPT},
 			{XNVME_CLI_OPT_HUGE, XNVME_CLI_LOPT},
 			{XNVME_CLI_OPT_COUNT, XNVME_CLI_LOPT},
@@ -838,7 +857,8 @@ static struct xnvme_cli_sub g_subs[] = {
 		"lookup over the batches. The lookups go through the pages of the memory in turn: "
 		"first a buffer of 2 MiB from xnvme_buf_alloc(), then the registered memory, "
 		"either the dma-buf the process inherited as --dmabuf-fd, named by addresses "
-		"reserved with PROT_NONE, or host memory of each size of --mib, of base pages or "
+		"reserved with PROT_NONE and described by --dmabuf-kind and --dmabuf-owner, or "
+		"host memory of each size of --mib, of base pages or "
 		"of the hugetlb pages of --huge, registered with xnvme_buf_register(). A lookup "
 		"includes taking the lock of the control plane, which a command does not. "
 		"Backends that translate no addresses return -ENOSYS.",
@@ -848,6 +868,8 @@ static struct xnvme_cli_sub g_subs[] = {
 			{XNVME_CLI_OPT_URI, XNVME_CLI_POSA},
 			{XNVME_CLI_OPT_NON_POSA_TITLE, XNVME_CLI_SKIP},
 			{XNVME_CLI_OPT_DMABUF_FD, XNVME_CLI_LOPT},
+			{XNVME_CLI_OPT_DMABUF_KIND, XNVME_CLI_LOPT},
+			{XNVME_CLI_OPT_DMABUF_OWNER, XNVME_CLI_LOPT},
 			{XNVME_CLI_OPT_MIB, XNVME_CLI_LOPT},
 			{XNVME_CLI_OPT_HUGE, XNVME_CLI_LOPT},
 			{XNVME_CLI_OPT_COUNT, XNVME_CLI_LOPT},
