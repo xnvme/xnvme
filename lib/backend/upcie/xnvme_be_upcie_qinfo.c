@@ -99,8 +99,8 @@ _init_external(struct xnvme_queue *queue, const struct xnvme_queue_opts *opts, u
 			XNVME_DEBUG("FAILED: the queues lie in no one dma-buf registration");
 			return err ? err : -ENOTSUP;
 		}
-		err = xnvme_be_upcie_cplane_alloc_qpair_at(ctrlr, sq_desc, sq_offset, cq_offset,
-							   (uint16_t)depth, NULL, &qid);
+		err = xnvme_be_upcie_cplane_alloc_qpair_reg(ctrlr, sq_desc, sq_offset, cq_offset,
+							    (uint16_t)depth, NULL, &qid);
 	} else {
 		err = xnvme_be_upcie_ctrlr_qpair_create_at(dev, sq_iova, cq_iova, (uint16_t)depth,
 							   &qid);
@@ -221,9 +221,9 @@ _init_placed_served(struct xnvme_queue *queue, const struct xnvme_queue_opts *op
 	if (err) {
 		return err;
 	}
-	err = xnvme_be_upcie_cplane_alloc_qpair_at(state->ctrlr, desc_offset,
-						   NVME_CPLANE_QUEUE_IN_HEAP, cq_offset, depth,
-						   &upcie_queue->qpair, NULL);
+	err = xnvme_be_upcie_cplane_alloc_qpair_reg(state->ctrlr, desc_offset,
+						    NVME_CPLANE_QUEUE_IN_HEAP, cq_offset, depth,
+						    &upcie_queue->qpair, NULL);
 	if (err) {
 		XNVME_DEBUG("FAILED: creating a placed queue of %u; err(%d)", depth, err);
 		return err;

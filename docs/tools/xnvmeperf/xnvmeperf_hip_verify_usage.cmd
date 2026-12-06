@@ -1,1 +1,0 @@
-xnvme perf-storage hip-verify --help

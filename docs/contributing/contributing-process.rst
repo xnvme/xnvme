@@ -99,8 +99,8 @@ The gates
    * - ``gate:rdma``
      - The verification over NVMe/RDMA, in a guest with an emulated RDMA NIC
    * - ``gate:gpu``
-     - The upcie-hip and io_uring_dmabuf backends, in a guest with an emulated
-       GPU
+     - The io_uring_dmabuf backend and dma-bufs registered on upcie, in a
+       guest with an emulated GPU
    * - ``gate:perf``
      - The benchmarks on the lab machines, which fail on a regression beyond
        their noise. They also run weekly

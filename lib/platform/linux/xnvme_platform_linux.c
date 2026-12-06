@@ -382,12 +382,6 @@ struct xnvme_platform g_xnvme_platform_linux = {
 #ifdef XNVME_BE_UPCIE_ENABLED
 			&g_xnvme_be_upcie,
 #endif
-#ifdef XNVME_BE_UPCIE_CUDA_ENABLED
-			&g_xnvme_be_upcie_cuda,
-#endif
-#ifdef XNVME_BE_UPCIE_HIP_ENABLED
-			&g_xnvme_be_upcie_hip,
-#endif
 #ifdef XNVME_BE_SPDK_ENABLED
 			&g_xnvme_be_spdk,
 #endif

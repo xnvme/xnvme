@@ -34,8 +34,6 @@
 'gate:gpu':
 - changed-files:
   - any-glob-to-any-file:
-    - 'lib/backend/upcie/*cuda*'
-    - 'lib/backend/upcie/*hip*'
     - 'lib/backend/liburing/*dmabuf*'
     - '**/*cuda*'
     - '**/*hip*'

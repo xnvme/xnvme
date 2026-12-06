@@ -100,10 +100,7 @@ struct xnvme_cli_args {
 	uint32_t dev_id;
 	uint32_t max_io_bytes;
 	bool direct;
-	bool p2p_cq_mirror;
-	bool sq_hostmem;
 	bool buf_host_bounce;
-	bool doorbell_relay;
 	uint32_t limit;
 
 	uint64_t count;
@@ -133,13 +130,12 @@ struct xnvme_cli_args {
 	uint64_t shm_id;
 	uint64_t homi_id;
 	uint64_t host_heap_size;
-	uint64_t device_heap_size;
 	uint32_t main_core;
 	const char *core_mask;
 	const char *iova_mode;
 
-	uint32_t gpu_id;          ///< upcie-cuda/upcie-hip: GPU ordinal to use
-	int dmabuf_fd;            ///< A dma-buf the process inherited, for the payloads; see given[]
+	uint32_t gpu_id; ///< GPU ordinal for the tools that use a GPU runtime
+	int dmabuf_fd;   ///< A dma-buf the process inherited, for the payloads; see given[]
 	const char *dmabuf_kind;  ///< What --dmabuf-fd holds: host or device memory
 	const char *dmabuf_owner; ///< The PCI address of the device whose memory it holds
 	const char *mib;          ///< Sizes in MiB, separated by commas
@@ -389,8 +385,7 @@ enum xnvme_cli_opt {
 
 	XNVME_CLI_OPT_CPULIST = 132, ///< XNVME_CLI_OPT_CPULIST
 
-	XNVME_CLI_OPT_HOST_HEAP_SIZE   = 133, ///< XNVME_CLI_OPT_HOST_HEAP_SIZE
-	XNVME_CLI_OPT_DEVICE_HEAP_SIZE = 134, ///< XNVME_CLI_OPT_DEVICE_HEAP_SIZE
+	XNVME_CLI_OPT_HOST_HEAP_SIZE = 133, ///< XNVME_CLI_OPT_HOST_HEAP_SIZE
 
 	XNVME_CLI_OPT_DEV_ID = 135, ///< XNVME_CLI_OPT_DEV_ID
 
@@ -403,10 +398,6 @@ enum xnvme_cli_opt {
 	XNVME_CLI_OPT_NO_CUSE = 139, ///< XNVME_CLI_OPT_NO_CUSE
 
 	XNVME_CLI_OPT_ALT_URI = 140, ///< XNVME_CLI_OPT_ALT_URI
-
-	XNVME_CLI_OPT_P2P_CQ_MIRROR = 141, ///< XNVME_CLI_OPT_P2P_CQ_MIRROR
-
-	XNVME_CLI_OPT_SQ_HOSTMEM = 142, ///< XNVME_CLI_OPT_SQ_HOSTMEM
 
 	XNVME_CLI_OPT_BUF_HOST_BOUNCE = 143, ///< XNVME_CLI_OPT_BUF_HOST_BOUNCE
 
@@ -422,13 +413,11 @@ enum xnvme_cli_opt {
 
 	XNVME_CLI_OPT_HUGE = 149, ///< XNVME_CLI_OPT_HUGE
 
-	XNVME_CLI_OPT_DOORBELL_RELAY = 150, ///< XNVME_CLI_OPT_DOORBELL_RELAY
+	XNVME_CLI_OPT_DMABUF_KIND = 150, ///< XNVME_CLI_OPT_DMABUF_KIND
 
-	XNVME_CLI_OPT_DMABUF_KIND = 151, ///< XNVME_CLI_OPT_DMABUF_KIND
+	XNVME_CLI_OPT_DMABUF_OWNER = 151, ///< XNVME_CLI_OPT_DMABUF_OWNER
 
-	XNVME_CLI_OPT_DMABUF_OWNER = 152, ///< XNVME_CLI_OPT_DMABUF_OWNER
-
-	XNVME_CLI_OPT_END = 153, ///< XNVME_CLI_OPT_END
+	XNVME_CLI_OPT_END = 152, ///< XNVME_CLI_OPT_END
 };
 
 /**

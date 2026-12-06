@@ -16,7 +16,7 @@ test_init_term(struct xnvme_cli *cli)
 	struct xnvme_dev *dev = cli->args.dev;
 	uint64_t count = cli->args.count;
 	uint64_t qd = cli->args.qdepth;
-	int opts = cli->args.p2p_cq_mirror ? XNVME_QUEUE_P2P_CQ_MIRROR : 0;
+	int opts = 0;
 	int err = 0;
 
 	struct xnvme_queue *queue[XNVME_TESTS_NQUEUE_MAX] = {0};
@@ -33,7 +33,6 @@ test_init_term(struct xnvme_cli *cli)
 	xnvme_cli_pinf("count: %" PRIu64, count);
 	xnvme_cli_pinf("qdepth: %" PRIu64, qd);
 	xnvme_cli_pinf("clear: %d", cli->args.clear);
-	xnvme_cli_pinf("p2p_cq_mirror: %d", cli->args.p2p_cq_mirror);
 
 	if (!cli->args.clear) {
 		// Ask how many queues are supported
@@ -134,7 +133,7 @@ _init_io_term(struct xnvme_cli *cli, int create)
 	uint32_t nsid = xnvme_dev_get_nsid(dev);
 	uint64_t count = cli->args.count;
 	uint64_t qd = cli->args.qdepth;
-	int opts = cli->args.p2p_cq_mirror ? XNVME_QUEUE_P2P_CQ_MIRROR : 0;
+	int opts = 0;
 	size_t buf_nbytes = qd * geo->lba_nbytes;
 	void *buf;
 	int err = 0;
@@ -146,7 +145,6 @@ _init_io_term(struct xnvme_cli *cli, int create)
 
 	xnvme_cli_pinf("count: %" PRIu64, count);
 	xnvme_cli_pinf("qdepth: %" PRIu64, qd);
-	xnvme_cli_pinf("p2p_cq_mirror: %d", cli->args.p2p_cq_mirror);
 
 	buf = xnvme_buf_alloc(dev, buf_nbytes);
 	if (!buf) {
@@ -582,7 +580,7 @@ reap_rounds(struct xnvme_cli *cli, uint64_t nflush)
 	const struct xnvme_geo *geo = xnvme_dev_get_geo(dev);
 	uint32_t nsid = xnvme_dev_get_nsid(dev);
 	uint64_t qd = cli->args.qdepth;
-	int opts = XNVME_QUEUE_REAP | (cli->args.p2p_cq_mirror ? XNVME_QUEUE_P2P_CQ_MIRROR : 0);
+	int opts = XNVME_QUEUE_REAP;
 	struct xnvme_cmd_ctx *completions[XNVME_TESTS_QDEPTH_MAX];
 	struct record records[XNVME_TESTS_QDEPTH_MAX] = {0};
 	struct xnvme_queue *queue = NULL;
@@ -598,7 +596,6 @@ reap_rounds(struct xnvme_cli *cli, uint64_t nflush)
 
 	xnvme_cli_pinf("qdepth: %" PRIu64, qd);
 	xnvme_cli_pinf("nflush: %" PRIu64, nflush);
-	xnvme_cli_pinf("p2p_cq_mirror: %d", cli->args.p2p_cq_mirror);
 
 	buf = xnvme_buf_alloc(dev, qd * geo->lba_nbytes);
 	if (!buf) {
@@ -926,7 +923,7 @@ test_cb(struct xnvme_cli *cli)
 	const struct xnvme_geo *geo = xnvme_dev_get_geo(dev);
 	uint32_t nsid = xnvme_dev_get_nsid(dev);
 	uint64_t qd = cli->args.qdepth;
-	int opts = cli->args.p2p_cq_mirror ? XNVME_QUEUE_P2P_CQ_MIRROR : 0;
+	int opts = 0;
 	struct xnvme_queue *queue = NULL;
 	uint64_t completed = 0;
 	char *buf = NULL;
@@ -938,7 +935,6 @@ test_cb(struct xnvme_cli *cli)
 	}
 
 	xnvme_cli_pinf("qdepth: %" PRIu64, qd);
-	xnvme_cli_pinf("p2p_cq_mirror: %d", cli->args.p2p_cq_mirror);
 
 	buf = xnvme_buf_alloc(dev, qd * geo->lba_nbytes);
 	if (!buf) {
@@ -1307,7 +1303,6 @@ static struct xnvme_cli_sub g_subs[] = {
 			{XNVME_CLI_OPT_COUNT, XNVME_CLI_LREQ},
 			{XNVME_CLI_OPT_QDEPTH, XNVME_CLI_LREQ},
 			{XNVME_CLI_OPT_CLEAR, XNVME_CLI_LFLG},
-			{XNVME_CLI_OPT_P2P_CQ_MIRROR, XNVME_CLI_LFLG},
 
 			XNVME_CLI_ASYNC_OPTS,
 		},
@@ -1324,7 +1319,6 @@ static struct xnvme_cli_sub g_subs[] = {
 			{XNVME_CLI_OPT_NON_POSA_TITLE, XNVME_CLI_SKIP},
 			{XNVME_CLI_OPT_COUNT, XNVME_CLI_LREQ},
 			{XNVME_CLI_OPT_QDEPTH, XNVME_CLI_LREQ},
-			{XNVME_CLI_OPT_P2P_CQ_MIRROR, XNVME_CLI_LFLG},
 
 			XNVME_CLI_ASYNC_OPTS,
 		},
@@ -1399,7 +1393,6 @@ static struct xnvme_cli_sub g_subs[] = {
 
 			{XNVME_CLI_OPT_NON_POSA_TITLE, XNVME_CLI_SKIP},
 			{XNVME_CLI_OPT_QDEPTH, XNVME_CLI_LREQ},
-			{XNVME_CLI_OPT_P2P_CQ_MIRROR, XNVME_CLI_LFLG},
 
 			XNVME_CLI_ASYNC_OPTS,
 		},
@@ -1415,7 +1408,6 @@ static struct xnvme_cli_sub g_subs[] = {
 
 			{XNVME_CLI_OPT_NON_POSA_TITLE, XNVME_CLI_SKIP},
 			{XNVME_CLI_OPT_QDEPTH, XNVME_CLI_LREQ},
-			{XNVME_CLI_OPT_P2P_CQ_MIRROR, XNVME_CLI_LFLG},
 
 			XNVME_CLI_ASYNC_OPTS,
 		},
@@ -1461,7 +1453,6 @@ static struct xnvme_cli_sub g_subs[] = {
 
 			{XNVME_CLI_OPT_NON_POSA_TITLE, XNVME_CLI_SKIP},
 			{XNVME_CLI_OPT_QDEPTH, XNVME_CLI_LREQ},
-			{XNVME_CLI_OPT_P2P_CQ_MIRROR, XNVME_CLI_LFLG},
 
 			XNVME_CLI_ASYNC_OPTS,
 		},

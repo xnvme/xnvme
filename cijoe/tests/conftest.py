@@ -216,16 +216,12 @@ def xnvme_setup(labels=[], opts=[]):
 
     parametrization = []
 
-    # The GPU backends drive PCIe controllers like the others; their label
-    # says where the data buffers live. Leaving them out here made every
-    # combination declaring one unreachable, so the tests written for them
-    # could only ever skip.
     combinations = xnvme_be_opts(
         opts,
         (
             ["file"]
             if "file" in labels
-            else ["bdev", "cdev", "pcie", "fabrics", "rdma", "cuda", "hip", "dmabuf"]
+            else ["bdev", "cdev", "pcie", "fabrics", "rdma", "dmabuf"]
         ),
     )
 
@@ -394,7 +390,7 @@ def device(cijoe, request):
                 if be_opts.get("homi"):
                     HomiServer.start(
                         cijoe,
-                        HomiServer.serve_be(be_opts["be"]),
+                        be_opts["be"],
                         be_opts.get("label"),
                     )
                 else:
@@ -471,8 +467,7 @@ class HomiServer:
 
     A single server holds every device carrying the labels of the backend-configuration
     under test, so it can serve whichever device a testcase asks for, as well as
-    testcases enumerating and opening all of them. Labels vary per backend; the GPU
-    backends use 'cuda'/'hip' where the host backend uses 'pcie'.
+    testcases enumerating and opening all of them.
 
     Tracks the backend and labels the running server was started with (similar to
     XnvmeDriver.IS_KERNEL_ATTACHED), so it is only restarted when those change.
@@ -481,19 +476,6 @@ class HomiServer:
     RUNNING = None
     CIJOE = None
     TIMEOUT = 60
-
-    # The GPU backends are client spellings of uPCIe, and homi refuses them;
-    # a server holds controllers and serves them, where a client's buffers
-    # live is the client's business. Every other client needs a server of its
-    # own backend: an SPDK client is a DPDK secondary and finds nothing to
-    # attach to behind a uPCIe server.
-    SERVE_BE = {"upcie-cuda": "upcie", "upcie-hip": "upcie"}
-
-    @staticmethod
-    def serve_be(be):
-        """The backend a server has to run to serve a client of 'be'"""
-
-        return HomiServer.SERVE_BE.get(be, be)
 
     # Emitted by homi once it serves, or holds, every device it was given
     READY_MARKER = "HOMI started successfully"

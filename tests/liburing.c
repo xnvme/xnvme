@@ -24,9 +24,7 @@ test_ring_flags(struct xnvme_cli *cli)
 	const char *id = dev->be.async.id;
 	const int opts[] = {
 		0x0,
-		XNVME_QUEUE_P2P_CQ_MIRROR,
-		XNVME_QUEUE_SQ_HOSTMEM,
-		XNVME_QUEUE_P2P_CQ_MIRROR | XNVME_QUEUE_SQ_HOSTMEM,
+		XNVME_QUEUE_REAP,
 	};
 	unsigned int expected;
 	int nerr = 0;

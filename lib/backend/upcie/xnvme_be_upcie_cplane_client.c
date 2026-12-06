@@ -816,9 +816,9 @@ xnvme_be_upcie_cplane_alloc_qpair(struct xnvme_be_upcie_ctrlr *ctrlr, struct nvm
 }
 
 int
-xnvme_be_upcie_cplane_alloc_qpair_at(struct xnvme_be_upcie_ctrlr *ctrlr, uint64_t desc_offset,
-				     uint64_t sq_offset, uint64_t cq_offset, uint16_t depth,
-				     struct nvme_qpair *qpair, uint32_t *qid)
+xnvme_be_upcie_cplane_alloc_qpair_reg(struct xnvme_be_upcie_ctrlr *ctrlr, uint64_t desc_offset,
+				      uint64_t sq_offset, uint64_t cq_offset, uint16_t depth,
+				      struct nvme_qpair *qpair, uint32_t *qid)
 {
 	struct nvme_cplane_msg msg = {0};
 	int err;

@@ -81,12 +81,10 @@ C: API
   I/O is not covered
 
   - ``xnvme_dev_open_uri()``, ``xnvme_dev_close()``, ``xnvme_enumerate()``,
-    ``xnvme_hip_queue_create()``, ``xnvme_hip_queue_destroy()``,
     ``xnvme_queue_init()``, ``xnvme_queue_term()``, ``xnvme_buf_alloc()``,
     ``xnvme_buf_realloc()``, ``xnvme_buf_free()``, their ``xnvme_buf_phys_*()``
     variants, ``xnvme_buf_vtophys()``, ``xnvme_buf_register()``,
-    ``xnvme_buf_register_dmabuf()``, ``xnvme_buf_unregister()``,
-    ``xnvme_cuda_queue_create()`` and ``xnvme_cuda_queue_destroy()``; one
+    ``xnvme_buf_register_dmabuf()`` and ``xnvme_buf_unregister()``; one
     process-wide lock serialises them (``lib/util/xnvme_lock.c``)
   - A queue, and the command contexts drawn from it, belongs to one thread at a
     time, and so do a device's synchronous and admin command paths
@@ -95,8 +93,8 @@ C: API
     first call from several threads at once
   - Backend code that reaches the same process-wide state from threads of its
     own takes the same lock, ``xnvme_lock()``. A thread that a holder of the
-    lock stops and joins, such as the doorbell relay of ``upcie-hip``, cannot
-    take it; it reads only what the holder publishes through atomics
+    lock stops and joins cannot take it; it reads only what the holder
+    publishes through atomics
 
 * Be minimal with definitions in the public API
 
@@ -252,8 +250,8 @@ include path.
 
   - Example: ``g_xnvme_be_liburing_async_ucmd``, in
     ``lib/backend/liburing/xnvme_be_liburing_async_ucmd.c``
-  - Example: ``g_xnvme_be_upcie_dev_cuda``, in
-    ``lib/backend/upcie/xnvme_be_upcie_dev_cuda.c``
+  - Example: ``g_xnvme_be_liburing_dev_dmabuf``, in
+    ``lib/backend/liburing/xnvme_be_liburing_dev_dmabuf.c``
 
 * ``xnvme_be_<dir>_<topic>.c`` holds, and defines no ``struct
   xnvme_be_<interface>``:
@@ -266,7 +264,7 @@ include path.
     ``xnvme_be_upcie_cplane_serve_conn.c`` and ``xnvme_be_upcie_cplane_share.c``
     of the cplane server
   - the functions of the public API a backend implements, such as
-    ``xnvme_cuda_queue_create()`` in ``xnvme_be_upcie_cuda_gpu.c``
+    ``xnvme_queue_desc_create()`` in ``xnvme_be_upcie_qdesc.c``
 
   Code that only one file uses, and that is shorter than that, is ``static``
   in that file
@@ -287,11 +285,11 @@ include path.
 * A function is ``static`` unless another file needs it, and is then named
   ``xnvme_be_<dir>_<function>()`` and declared in ``xnvme_be_<dir>.h``, such
   as ``xnvme_be_posix_sync_cmd_io()``. The exception is a function of the
-  public API that a backend implements, such as ``xnvme_cuda_queue_create()``
+  public API that a backend implements, such as ``xnvme_queue_desc_create()``
 * A config is named after the name ``--be`` selects it by, with ``-`` as
   ``_``. One whose parts all come from one directory lives in
   ``lib/backend/<dir>/xnvme_be_<dir>_configs.c`` as ``g_xnvme_be_<name>``,
-  such as ``g_xnvme_be_spdk`` and ``g_xnvme_be_upcie_cuda``. One that combines
+  such as ``g_xnvme_be_spdk`` and ``g_xnvme_be_upcie``. One that combines
   directories lives with the platform that offers it, in
   ``lib/platform/<os>/xnvme_platform_<os>_configs.c``, as
   ``g_xnvme_platform_<os>_<name>``, such as

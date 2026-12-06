@@ -20,11 +20,8 @@ struct xnvme_be_upcie_iova_range {
  * Per-device state embedded in xnvme_dev.be.state.
  *
  * The first field (ctrlr) is the cref handle written by the platform. The
- * second says where data buffers for this device live: the host heap for
- * `upcie`, the GPU heap for `upcie-cuda` and `upcie-hip`, assigned by the
- * backend's dev_open. That is what lets the admin, sync and async paths be
- * shared across the three, since they differ only in which dmamem a payload
- * translates through.
+ * second says where data buffers for this device live, the host heap, assigned
+ * by the backend's dev_open.
  */
 struct xnvme_be_upcie_state {
 	struct xnvme_be_upcie_ctrlr *ctrlr;

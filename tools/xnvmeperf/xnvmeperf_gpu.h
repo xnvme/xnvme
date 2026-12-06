@@ -13,7 +13,7 @@
 
 struct xnvmeperf_gpu;
 
-#if defined(XNVME_BE_UPCIE_CUDA_ENABLED) || defined(XNVME_BE_UPCIE_HIP_ENABLED)
+#if defined(XNVME_CUDA_ENABLED) || defined(XNVME_HIP_ENABLED)
 
 int
 xnvmeperf_gpu_set_device(uint32_t gpu_id);

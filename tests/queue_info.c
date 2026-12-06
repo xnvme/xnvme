@@ -25,7 +25,7 @@
 #include <unistd.h>
 #include <linux/udmabuf.h>
 #include <xnvme_aisio/xnvme_aisio.h>
-#ifdef XNVME_BE_UPCIE_CUDA_ENABLED
+#ifdef XNVME_CUDA_ENABLED
 #include <cuda.h>
 #endif
 #ifdef XNVME_HIP_ENABLED
@@ -826,7 +826,7 @@ test_create(struct xnvme_cli *cli)
 	return fails ? -EIO : 0;
 }
 
-#ifdef XNVME_BE_UPCIE_CUDA_ENABLED
+#ifdef XNVME_CUDA_ENABLED
 static int
 cuda_present(void)
 {
@@ -888,7 +888,7 @@ struct gpu_runtime {
 };
 
 static const struct gpu_runtime g_runtimes[] = {
-#ifdef XNVME_BE_UPCIE_CUDA_ENABLED
+#ifdef XNVME_CUDA_ENABLED
 	{"CUDA", cuda_present, cuda_register, cuda_unregister},
 #endif
 #ifdef XNVME_HIP_ENABLED

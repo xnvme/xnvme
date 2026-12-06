@@ -21,30 +21,64 @@ See the file named ``ISSUES.rst`` in the root of the repository.
 Unreleased
 ----------
 
+The ``upcie-cuda`` and ``upcie-hip`` backends are removed, together with the
+API, options and programs that only they used. CUDA and HIP memory stays
+usable through ``xnvme_buf_register_dmabuf()`` on ``upcie`` and through the
+``io_uring_dmabuf`` backend, and the buffer helpers still reach it through
+the CUDA or HIP runtime. GPU-initiated and GPU-assisted I/O move to
+``libxnvme-cuda``, a library of its own on top of the queues of libxnvme.
+
 * API changes
 
   - ``xnvme_buf_register_dmabuf()`` takes the dma-buf as a ``struct
     xnvme_mem_info``: its descriptor, address and size, whether it holds host
     memory or the memory of a device, and the PCI address of that device,
     which the description of a queue in the dma-buf gives
+  - ``libxnvme_cuda.h`` is removed from libxnvme, with
+    ``xnvme_cuda_queue_create()`` and ``xnvme_cuda_queue_destroy()``.
+    ``libxnvme-cuda`` provides ``xnvme_cuda_queue_create()`` with another
+    signature, without the options, and ``xnvme_cuda_queue_delete()``
+  - ``XNVME_QUEUE_P2P_CQ_MIRROR`` and ``XNVME_QUEUE_SQ_HOSTMEM`` are removed;
+    ``XNVME_QUEUE_IOPOLL``, ``XNVME_QUEUE_SQPOLL`` and ``XNVME_QUEUE_REAP``
+    keep their values
+  - ``struct xnvme_opts`` no longer has the fields ``device_heap_size`` and
+    ``gpu_id``
+
+* Backends
+
+  - The ``upcie-cuda`` and ``upcie-hip`` backends are removed
+
+* Command line
+
+  - The options ``--device-heap-size``, ``--p2p-cq-mirror`` and
+    ``--sq-hostmem`` are removed. ``--gpu-id`` is now an option of
+    ``xnvme perf-storage run`` and ``xnvme perf-xfer htod`` only, and no
+    longer sets a field of ``struct xnvme_opts``
+  - ``xnvme perf-storage`` no longer has the subcommands ``cuda-run`` and
+    ``cuda-verify``. ``xnvme perf-xfer``, ``--buf-host-bounce`` and the GPU
+    buffers of ``run`` on ``io_uring_dmabuf`` remain, and are built with
+    ``with-cuda`` or ``with-hip``
+  - The examples ``cuda``, ``cuda-mem-map`` and ``hip-mem-map`` are removed. The examples ``cuda-initiated`` and ``cuda-assisted`` show the
+    two modes of ``libxnvme-cuda``
 
 * Library and build
 
   - ``libxnvme-cuda`` and its header ``xnvme_cuda.h`` are added, built with
     ``with-cuda`` where ``nvcc`` is found, with the pkg-config name
-    ``xnvme-cuda``. ``xnvme_cuda_queue_create()`` places an external queue
-    pair in VRAM with ``xnvme_queue_create()`` for a CUDA kernel to drive,
-    with the functions of ``xnvme_aisio/xnvme_aisio.h``.
-    ``xnvme_cuda_mirror_create()`` fills ``cq`` and ``cq_mirror`` of ``struct
-    xnvme_queue_opts`` for a queue whose completions the controller writes to
-    VRAM and a resident kernel copies to host memory. Both run on ``upcie``
-    for a controller the process opened. ``libxnvme-cuda`` is not built where
-    the ``upcie-cuda`` backend is, since ``libxnvme_cuda.h`` declares
-    ``xnvme_cuda_queue_create()`` and ``struct xnvme_cuda_queue`` otherwise
+    ``xnvme-cuda``. ``xnvme_cuda_queue_create()`` creates an external queue
+    in VRAM for a CUDA kernel to drive with the functions of
+    ``xnvme_aisio/xnvme_aisio.h``. ``xnvme_cuda_mirror_create()`` fills
+    ``cq`` and ``cq_mirror`` of ``struct xnvme_queue_opts`` for a queue whose
+    completions the controller writes to VRAM and a resident kernel copies to
+    host memory. Both run on ``upcie`` for a controller the process opened
   - ``xnvme_aisio/xnvme_aisio.h`` drives an external queue from code on an
     accelerator; it compiles as C, C++, CUDA, HIP and OpenCL C, without the
     rest of libxnvme. ``tests/queue_info.c`` keeps the ``cq_mirror`` of a queue
     with its ``xnvme_aisio_mirror_copy()``
+  - The ``hip_offload_arch`` build option is removed. ``with-cuda`` and
+    ``with-hip`` still enable the CUDA and HIP buffer helpers,
+    ``io_uring_dmabuf`` and the GPU modes of ``xnvme perf-storage`` and
+    ``xnvme perf-xfer``, which need the runtime and no device compiler
 
 v0.8.1
 ------

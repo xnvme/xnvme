@@ -27,8 +27,8 @@ COUNT = len(gates.GATES)
         ("lib/upcie/**", "lib/upcie", False),
         ("lib/xnvme_be_linux*", "lib/xnvme_be_linux_nvme.c", True),
         ("lib/xnvme_be_linux*", "lib/sub/xnvme_be_linux.c", False),
-        ("**/*cuda*", "tools/xnvmeperf/xnvmeperf_cuda.cu", True),
-        ("**/*cuda*", "xnvmeperf_cuda.cu", True),
+        ("**/*cuda*", "lib/core/xnvme_cuda_buf.c", True),
+        ("**/*cuda*", "xnvme_cuda_buf.c", True),
         ("**/*cuda*", "lib/cudafree/file.c", False),
         ("include/**", ".github/include/x", False),
         ("meson.build", "meson.build", True),
@@ -70,10 +70,7 @@ def test_a_glob_minimatch_reads_otherwise_is_an_error(glob):
             ["lib/backend/upcie/xnvme_be_upcie_dev.c"],
             ["gate:emulated", "gate:hardware", "gate:perf"],
         ),
-        (
-            ["lib/backend/upcie/xnvme_be_upcie_cuda_gpu.c"],
-            ["gate:emulated", "gate:hardware", "gate:gpu", "gate:perf"],
-        ),
+        (["lib/core/xnvme_cuda_buf.c"], ["gate:emulated", "gate:gpu"]),
         (
             ["lib/backend/liburing/xnvme_be_liburing_dmabuf.c"],
             ["gate:emulated", "gate:hardware", "gate:gpu"],

@@ -1,7 +1,7 @@
 ---
 name: verify-gpu-emulated
 
-# Verify the upcie-hip backend in a guest with an emulated GPU, called by 'verify'.
+# Verify dma-buf support in a guest with an emulated GPU, called by 'verify'.
 on:
   workflow_call:
 

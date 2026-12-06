@@ -200,13 +200,11 @@ xnvme_buf_register(const struct xnvme_dev *dev, void *vaddr, size_t nbytes);
  * The caller may close 'dmabuf_fd' once this function returns. Registering the dma-buf again at
  * 'va', with the same 'kind' and 'owner', increments the reference count of the registration, as
  * xnvme_buf_register() does. To register the dma-buf with another device, pass the descriptor or
- * a duplicate of it. On upcie, upcie-cuda and upcie-hip, a different dma-buf of the same memory
- * can be mapped at another device address, and registering that dma-buf at 'va' then returns
- * `-EBUSY`.
+ * a duplicate of it. On upcie, a different dma-buf of the same memory can be mapped at another
+ * device address, and registering that dma-buf at 'va' then returns `-EBUSY`.
  *
  * @note Unregister the dma-buf with xnvme_buf_unregister(), passing 'va'
- * @note 'va' and the size of the dma-buf must be multiples of 4096 on upcie, and of the GPU page
- * size on upcie-cuda and upcie-hip
+ * @note 'va' and the size of the dma-buf must be multiples of 4096 on upcie
  * @note Control plane: serialised with the other control-plane calls, not with I/O on the
  * same device, queue or buffer; see Thread Safety in the API documentation
  *
@@ -218,8 +216,8 @@ xnvme_buf_register(const struct xnvme_dev *dev, void *vaddr, size_t nbytes);
  * its size, 'dmabuf_offset' or 'rsvd' is not zero, 'kind' is neither HOST nor DEVICE, HOST is
  * given an 'owner', the exporter contradicts 'kind', or a registration of the dma-buf at 'va' has
  * another 'kind' or 'owner'; and `-EBUSY` when 'va' lies inside a registered range, the dma-buf
- * partly overlaps one, the dma-buf overlaps registered host memory, or, on upcie, upcie-cuda and
- * upcie-hip, a different dma-buf of the same memory is registered at 'va' through another device.
+ * partly overlaps one, the dma-buf overlaps registered host memory, or, on upcie, a different
+ * dma-buf of the same memory is registered at 'va' through another device.
  *
  * @errno
  */

@@ -53,16 +53,12 @@ def setup(builddir, stub, with_cuda):
     )
 
 
-def test_auto_disables_upcie_cuda_without_nvcc(cuda_runtime, tmp_path):
-    proc = setup(tmp_path / "builddir", cuda_runtime, "auto")
+@pytest.mark.parametrize("with_cuda", ["auto", "enabled"])
+def test_cuda_runtime_without_nvcc(cuda_runtime, tmp_path, with_cuda):
+    """The buffer helpers need the CUDA runtime only, so no nvcc is required"""
+
+    proc = setup(tmp_path / "builddir", cuda_runtime, with_cuda)
     assert proc.returncode == 0, proc.stdout + proc.stderr
 
     config = (tmp_path / "builddir" / "xnvme_config.h").read_text()
     assert "#define XNVME_CUDA_ENABLED" in config
-    assert "#undef XNVME_BE_UPCIE_CUDA_ENABLED" in config
-
-
-def test_enabled_refuses_without_nvcc(cuda_runtime, tmp_path):
-    proc = setup(tmp_path / "builddir", cuda_runtime, "enabled")
-    assert proc.returncode != 0
-    assert "nvcc" in proc.stdout + proc.stderr
