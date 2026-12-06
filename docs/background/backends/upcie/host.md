@@ -91,6 +91,27 @@ client of a server has the server create an external pair, with both queues in
 one dma-buf registered through that server; the doorbells are then given as
 the client's mapping of BAR0 alone.
 
+`xnvme_aisio/xnvme_aisio.h` is the code that drives an external queue from the
+other device. It compiles as C, C++, CUDA, HIP and OpenCL C without the rest
+of libxnvme, and links to nothing. `xnvme_aisio_queue_check()` decides from
+the description whether the device reaches the queue: its own memory, the
+memory of another device whose dma-buf it imports, host memory its runtime
+maps, and the doorbells through a mapping of its own or the doorbell dma-buf.
+`xnvme_aisio_queue_init()` fills a `struct xnvme_aisio_queue` from the
+description and the addresses at which the device reaches the queue memory and
+the doorbells. Code on the device writes submission queue entries with
+`xnvme_aisio_sq_write()`, rings the tail doorbell with
+`xnvme_aisio_sq_ring()`, finds the completion of a command by its identifier
+with `xnvme_aisio_cq_find()`, and rings the head doorbell with
+`xnvme_aisio_cq_advance()`; `xnvme_aisio_io_group()` does all four for a group
+of threads that each submit a command. `xnvme_aisio_mirror_copy()` is the loop
+that keeps `cq_mirror` of a queue the CPU drives. What the header takes from
+each compiler, the qualifiers, the fence before a doorbell, the clock and the
+barrier of a group, is in `xnvme_aisio/xnvme_aisio_target.h`, where a caller
+can replace it. On OpenCL C the fence is `mem_fence(CLK_GLOBAL_MEM_FENCE)`,
+which the specification does not say orders a store to a queue before the
+store to a doorbell across PCIe; that it does on a given device is unverified.
+
 `libxnvme-cuda`, built with `with-cuda` where `nvcc` is found, does both for
 an NVIDIA GPU. `xnvme_cuda_queue_create()` places a queue pair in VRAM with
 `xnvme_queue_create()` and `external`, and gives a `struct xnvme_cuda_queue`

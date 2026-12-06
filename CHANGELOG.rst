@@ -41,6 +41,10 @@ Unreleased
     for a controller the process opened. ``libxnvme-cuda`` is not built where
     the ``upcie-cuda`` backend is, since ``libxnvme_cuda.h`` declares
     ``xnvme_cuda_queue_create()`` and ``struct xnvme_cuda_queue`` otherwise
+  - ``xnvme_aisio/xnvme_aisio.h`` drives an external queue from code on an
+    accelerator; it compiles as C, C++, CUDA, HIP and OpenCL C, without the
+    rest of libxnvme. ``tests/queue_info.c`` keeps the ``cq_mirror`` of a queue
+    with its ``xnvme_aisio_mirror_copy()``
 
 v0.8.1
 ------

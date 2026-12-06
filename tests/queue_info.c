@@ -24,6 +24,7 @@
 #include <time.h>
 #include <unistd.h>
 #include <linux/udmabuf.h>
+#include <xnvme_aisio/xnvme_aisio.h>
 #ifdef XNVME_BE_UPCIE_CUDA_ENABLED
 #include <cuda.h>
 #endif
@@ -170,43 +171,20 @@ none_closed:
 	return 0;
 }
 
-/**
- * A stand-in for a kernel on the device that keeps 'copy' a copy of 'cq': each entry in order,
- * once its phase tag says it is posted, its first 12 bytes and then the last 4, which hold the
- * phase tag
- */
 struct copier {
-	volatile uint32_t *cq;
-	volatile uint32_t *copy;
+	struct xnvme_aisio_mirror mirror;
 	atomic_int stop;
 	uint64_t copied;
 };
 
+/* xnvme_aisio_mirror_copy() compiled for the CPU, standing in for a kernel on the device */
 static void *
 copier_run(void *arg)
 {
 	struct copier *c = arg;
-	uint32_t head = 0, phase = 1;
 
 	while (!atomic_load(&c->stop)) {
-		uint32_t dw3 = c->cq[head * 4 + 3];
-
-		if (((dw3 >> 16) & 0x1) != phase) {
-			continue;
-		}
-		atomic_thread_fence(memory_order_acquire);
-		for (int i = 0; i < 3; ++i) {
-			c->copy[head * 4 + i] = c->cq[head * 4 + i];
-		}
-		atomic_thread_fence(memory_order_release);
-		c->copy[head * 4 + 3] = dw3;
-		c->copied += 1;
-
-		head += 1;
-		if (head == DEPTH) {
-			head = 0;
-			phase ^= 1;
-		}
+		c->copied += xnvme_aisio_mirror_copy(&c->mirror);
 	}
 
 	return NULL;
@@ -351,8 +329,10 @@ placed_reads(struct xnvme_cli *cli, struct mem *mem, int mirrored)
 		goto exit;
 	}
 	if (mirrored) {
-		c.cq = (void *)cq;
-		c.copy = mirror;
+		c.mirror.cq = (uintptr_t)cq;
+		c.mirror.copy = (uintptr_t)mirror;
+		c.mirror.depth = DEPTH;
+		c.mirror.phase = 1;
 		err = pthread_create(&thread, NULL, copier_run, &c);
 		if (err) {
 			xnvme_cli_perr("pthread_create()", -err);
