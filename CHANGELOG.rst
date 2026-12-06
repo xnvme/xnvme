@@ -89,8 +89,8 @@ of libxnvme.
   - ``libxnvme-cuda`` and its header ``xnvme_cuda.h`` are added, built with
     ``with-cuda`` where ``nvcc`` is found, with the pkg-config name
     ``xnvme-cuda``. ``xnvme_cuda_queue_create()`` creates an external queue
-    in VRAM for a CUDA kernel to drive with the device functions of
-    ``xnvme_cuda.h``. ``xnvme_cuda_mirror_create()`` fills
+    in VRAM for a CUDA kernel to drive with the functions of
+    ``xnvme_aisio/xnvme_aisio.h``. ``xnvme_cuda_mirror_create()`` fills
     ``cq`` and ``cq_mirror`` of ``struct xnvme_queue_opts`` for a queue whose
     completions the controller writes to VRAM and a resident kernel copies to
     host memory. Both run on ``upcie`` for a controller the process opened

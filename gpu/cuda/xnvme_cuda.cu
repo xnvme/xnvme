@@ -29,7 +29,6 @@
 #define DOORBELL_OFFSET 0x1000
 #define DOORBELL_NBYTES 4096
 #define NDEVS 16
-#define TIMEOUT_MS 10000
 #define MIRROR_WARPS_PER_BLOCK 8
 
 /* Set XNVME_CUDA_DEBUG in the environment to print why a call failed */
@@ -75,7 +74,7 @@ struct xnvme_cuda_mirror {
 };
 
 struct qrec {
-	struct xnvme_cuda_queue *queue; ///< NULL when the entry is free
+	struct xnvme_aisio_queue *queue; ///< NULL when the entry is free
 	struct xnvme_dev *dev;
 	struct xnvme_queue *xq; ///< The external queue at the controller
 	struct xnvme_queue_info info;
@@ -509,9 +508,10 @@ _is_upcie(struct xnvme_dev *dev)
 }
 
 extern "C" int
-xnvme_cuda_queue_create(struct xnvme_dev *dev, uint32_t capacity, struct xnvme_cuda_queue **queue)
+xnvme_cuda_queue_create(struct xnvme_dev *dev, uint32_t capacity, struct xnvme_aisio_queue **queue)
 {
-	struct xnvme_cuda_queue host = {};
+	struct xnvme_aisio_queue host = {};
+	uint32_t owner = 0;
 	struct devreg *reg = NULL;
 	struct qrec *rec = NULL;
 	int db = 0, err;
@@ -581,21 +581,26 @@ xnvme_cuda_queue_create(struct xnvme_dev *dev, uint32_t capacity, struct xnvme_c
 		DBG("FAILED: xnvme_queue_get_info(); err(%d)", err);
 		goto failed;
 	}
+	/* The GPU reaches its own memory, and the doorbells through the mapping of BAR0 below */
+	err = _gpu_owner(&owner);
+	err = err ? err : xnvme_aisio_queue_check(&rec->info, owner, XNVME_AISIO_REACH_MMIO);
+	if (err) {
+		DBG("FAILED: xnvme_aisio_queue_check(); err(%d)", err);
+		goto failed;
+	}
 	err = _doorbells_get(reg);
 	if (err) {
 		goto failed;
 	}
 	db = 1;
 
-	host.sq = (void *)_vslot(rec->sq_slot);
-	host.cq = (void *)_vslot(rec->cq_slot);
-	host.sqdb = (void *)(reg->db + rec->info.nvme.sqdb);
-	host.cqdb = (void *)(reg->db + rec->info.nvme.cqdb);
-	host.qid = rec->info.nvme.qid;
-	host.depth = (uint16_t)rec->info.nvme.depth;
-	host.phase = (uint8_t)rec->info.nvme.phase;
-	host.timeout_ms = TIMEOUT_MS;
-	rec->queue = (struct xnvme_cuda_queue *)(_vslot(rec->cq_slot) + QSTRUCT_OFFSET);
+	err = xnvme_aisio_queue_init(&host, &rec->info, rec->info.sq.va, rec->info.cq.va,
+				     (uint64_t)reg->db);
+	if (err) {
+		DBG("FAILED: xnvme_aisio_queue_init(); err(%d)", err);
+		goto failed;
+	}
+	rec->queue = (struct xnvme_aisio_queue *)(_vslot(rec->cq_slot) + QSTRUCT_OFFSET);
 	if (cuMemcpyHtoD((CUdeviceptr)rec->queue, &host, sizeof(host)) != CUDA_SUCCESS) {
 		err = -EIO;
 		goto failed;
@@ -631,7 +636,7 @@ exit:
 }
 
 extern "C" int
-xnvme_cuda_queue_delete(struct xnvme_dev *dev, struct xnvme_cuda_queue *queue)
+xnvme_cuda_queue_delete(struct xnvme_dev *dev, struct xnvme_aisio_queue *queue)
 {
 	struct qrec *rec = NULL;
 	int err;
