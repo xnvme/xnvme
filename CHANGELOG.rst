@@ -21,6 +21,13 @@ See the file named ``ISSUES.rst`` in the root of the repository.
 Unreleased
 ----------
 
+* API changes
+
+  - ``xnvme_buf_register_dmabuf()`` takes the dma-buf as a ``struct
+    xnvme_mem_info``: its descriptor, address and size, whether it holds host
+    memory or the memory of a device, and the PCI address of that device,
+    which the description of a queue in the dma-buf gives
+
 * Library and build
 
   - ``libxnvme-cuda`` and its header ``xnvme_cuda.h`` are added, built with

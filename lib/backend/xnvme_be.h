@@ -172,8 +172,12 @@ struct xnvme_be_mem {
 
 	/**
 	 * Register a dma-buf for use as command payload; NULL where the interface does not
+	 *
+	 * The kind is HOST or DEVICE, and the owner a PCI address or 0, as ::xnvme_mem_info
+	 * describes the memory.
 	 */
-	int (*buf_register_dmabuf)(const struct xnvme_dev *, int, void *);
+	int (*buf_register_dmabuf)(const struct xnvme_dev *, int, void *, enum xnvme_mem_kind,
+				   uint32_t);
 
 	/**
 	 * Unregister memory registered with buf_register or buf_register_dmabuf

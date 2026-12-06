@@ -80,8 +80,8 @@ offsets, the controller's CAP, VS and CSTS, and the memory of the two queues
 and of the page of doorbells. The page of doorbells is given as this process's
 mapping of BAR0, and, where vfio-pci exports it (Linux 6.19 and later), as a
 dma-buf in `doorbells.dmabuf_fd`, otherwise -1. Queue memory in a registered
-dma-buf is described by its offset in the dma-buf and, from the name of the
-exporter, as host memory for `udmabuf` and device memory otherwise;
+dma-buf is described by its offset in the dma-buf and by the `kind` and
+`owner` of the `struct xnvme_mem_info` that the dma-buf was registered with;
 `dmabuf_fd` is -1, as xNVMe keeps no descriptor of a registered dma-buf. A
 client of a server has the server create an external pair, with both queues in
 one dma-buf registered through that server; the doorbells are then given as

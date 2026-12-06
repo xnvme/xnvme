@@ -48,6 +48,23 @@ read_lba(struct xnvme_cmd_ctx *ctx, uint32_t nsid, uint64_t slba, void *buf, siz
 	return err ? err : xnvme_cmd_pass(ctx, buf, nbytes, NULL, 0);
 }
 
+/* The PCI address of the GPU of the current context, as struct xnvme_mem_info encodes it */
+static int
+gpu_owner(uint32_t *owner)
+{
+	unsigned int domain, bus, device, function;
+	char bdf[32] = {0};
+	CUdevice cu_dev;
+
+	if (cuCtxGetDevice(&cu_dev) || cuDeviceGetPCIBusId(bdf, sizeof(bdf), cu_dev) ||
+	    (sscanf(bdf, "%x:%x:%x.%x", &domain, &bus, &device, &function) != 4)) {
+		return -ENODEV;
+	}
+	*owner = (domain << 16) | (bus << 8) | (device << 3) | function;
+
+	return 0;
+}
+
 static int
 usage(const char *name, int err)
 {
@@ -102,6 +119,7 @@ main(int argc, char **argv)
 
 	// [payload]
 	{
+		struct xnvme_mem_info mem = {0};
 		int fd = -1;
 
 		if (cuInit(0) || cuDeviceGet(&cu_dev, 0) ||
@@ -113,7 +131,12 @@ main(int argc, char **argv)
 			err = -ENOMEM;
 			goto exit;
 		}
-		err = xnvme_buf_register_dmabuf(dev, fd, (void *)vram);
+		err = gpu_owner(&mem.owner);
+		mem.kind = XNVME_MEM_KIND_DEVICE;
+		mem.va = (uint64_t)vram;
+		mem.nbytes = VRAM_NBYTES;
+		mem.dmabuf_fd = fd;
+		err = err ? err : xnvme_buf_register_dmabuf(dev, &mem);
 		close(fd);
 		if (err) {
 			xnvme_cli_perr("xnvme_buf_register_dmabuf()", err);
