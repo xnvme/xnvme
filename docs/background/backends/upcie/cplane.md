@@ -108,7 +108,11 @@ Everything else is a request, because the resources belong to the server:
   the client asks and receives an identifier plus the offsets of its
   submission queue, completion queue and PRP scratch.
 - **Memory.** The heap's allocator is the server's and its free list has no
-  lock, so `xnvme_buf_alloc()` asks for an offset.
+  lock, so the client asks for chunks of the heap, of 2 MiB or of a larger
+  buffer's size, and `xnvme_buf_alloc()` suballocates buffers from them
+  without a request. The server counts a chunk, not a buffer, against its
+  limit of regions per client. A chunk goes back to the server when its last
+  buffer is freed, unless it is a chunk of 2 MiB and the client's only chunk.
 - **Admin commands.** There is one admin queue and it belongs to the server.
   The payload does not travel with the request: the command names an address
   the device can already reach, so an identify lands in the client's own
