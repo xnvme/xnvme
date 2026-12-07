@@ -37,7 +37,7 @@
 #define DEPTH (QD + 1)
 #define SQ_NBYTES 8192 ///< DEPTH entries of 64 bytes take more than a page
 #define CQ_NBYTES 4096
-#define UDMABUF_NBYTES (64 * 1024)
+#define UDMABUF_NBYTES (2 * 1024 * 1024) ///< One hugepage of the default size
 #define UDMABUF_CQ_OFFSET SQ_NBYTES
 
 static int
@@ -110,11 +110,14 @@ mem_udmabuf(struct xnvme_dev *dev, struct mem *mem)
 	memset(mem, 0, sizeof(*mem));
 	mem->name = "a registered udmabuf";
 	mem->fd = -1;
-	mem->memfd = memfd_create("xnvme-test-queue-info", MFD_ALLOW_SEALING);
+	// A hugepage keeps the queues physically contiguous, which a controller without an IOMMU
+	// needs for a queue larger than a page
+	mem->memfd = memfd_create("xnvme-test-queue-info", MFD_ALLOW_SEALING | MFD_HUGETLB);
 	udev = open("/dev/udmabuf", O_RDWR);
 	if ((udev < 0) || (mem->memfd < 0) || ftruncate(mem->memfd, UDMABUF_NBYTES) ||
 	    fcntl(mem->memfd, F_ADD_SEALS, F_SEAL_SHRINK)) {
-		xnvme_cli_pinf("INFO: no udmabuf here, queues in a dma-buf not checked");
+		xnvme_cli_pinf("INFO: no udmabuf of a hugepage here, queues in a dma-buf not "
+			       "checked");
 		goto none;
 	}
 	mem->vaddr = mmap(NULL, UDMABUF_NBYTES, PROT_READ | PROT_WRITE, MAP_SHARED, mem->memfd, 0);
@@ -267,8 +270,8 @@ reads(struct xnvme_dev *dev, struct xnvme_queue *queue, char *got, char *want)
 /*
  * Reads through a queue whose completion queue lies in 'mem'; with 'mirrored', a thread copies
  * each completion to the CPU's copy, otherwise the submission queue lies in 'mem' as well. A
- * controller served by another process places no submission queue that xNVMe drives, so there
- * the submission queue stays xNVMe's.
+ * controller served over nvme_cplane places no submission queue that xNVMe drives, so there the
+ * submission queue stays xNVMe's.
  */
 static int
 placed_reads(struct xnvme_cli *cli, struct mem *mem, int mirrored)
@@ -309,20 +312,20 @@ placed_reads(struct xnvme_cli *cli, struct mem *mem, int mirrored)
 	} else if (!cli->args.homi_id) {
 		opts.sq = sq;
 	} else {
+		/* Served over upcie_ipc the queue is placed; over nvme_cplane it returns -ENOTSUP
+		 */
 		opts.sq = sq;
 		err = xnvme_queue_create(dev, &opts, &queue);
-		if (expect("a submission queue placed on a served controller", err, -ENOTSUP)) {
-			if (!err) {
-				xnvme_queue_delete(queue);
-				queue = NULL;
-			}
-			err = -EIO;
+		if (err == -ENOTSUP) {
+			opts.sq = NULL;
+		} else if (err) {
+			xnvme_cli_perr("a submission queue placed on a served controller", err);
+			queue = NULL;
 			goto exit;
 		}
-		opts.sq = NULL;
 	}
 
-	err = xnvme_queue_create(dev, &opts, &queue);
+	err = queue ? 0 : xnvme_queue_create(dev, &opts, &queue);
 	if (err) {
 		xnvme_cli_perr("xnvme_queue_create()", err);
 		queue = NULL;
@@ -769,10 +772,14 @@ test_create(struct xnvme_cli *cli)
 	}
 
 	if (cli->args.homi_id) {
-		/* A server places queues in a dma-buf registered through it, never in the heap */
+		/* Served over upcie_ipc the heap holds the queues; over nvme_cplane it returns
+		 * -ENOTSUP */
 		err = external(dev, heap, heap + 2 * SQ_NBYTES, &queue, &info);
-		fails += expect("an external queue in the heap of a served controller", err,
-				-ENOTSUP);
+		if (err && err != -ENOTSUP) {
+			xnvme_cli_perr("an external queue in the heap of a served controller",
+				       err);
+			fails += 1;
+		}
 		if (!err) {
 			xnvme_queue_delete(queue);
 		}

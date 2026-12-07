@@ -47,6 +47,33 @@ int
 xnvme_be_upcie_ipc_client_qpair_alloc(struct xnvme_be_upcie_ctrlr *ctrlr, uint16_t depth,
 				      struct nvme_ioqpair *allocation);
 
+/**
+ * Have the server create an I/O queue pair of `depth` entries with the SQ at `sq` and the CQ at
+ * `cq`; NULL puts a queue in the heap
+ *
+ * The memory must come from xnvme_be_upcie_ipc_client_heap_alloc(), or be registered with a
+ * dma-buf through xnvme_be_upcie_ipc_client_register(). Memory of this process that it mapped
+ * itself has no region handle to name it by.
+ *
+ * @return 0 on success, with the stand-in queues and the PRP scratch as heap offsets in
+ * `allocation`, -EINVAL for a queue in memory that is not registered, -EOPNOTSUPP for one in
+ * registered memory that no region handle covers or where the controller does not reach it at
+ * one address, negative errno on error
+ */
+int
+xnvme_be_upcie_ipc_client_qpair_alloc_at(struct xnvme_be_upcie_ctrlr *ctrlr, uint16_t depth,
+					 const void *sq, const void *cq,
+					 struct nvme_ioqpair *allocation);
+
+/**
+ * Export `[offset, offset + nbytes)` of the doorbells in BAR0 of `ctrlr` as a dma-buf
+ *
+ * @return 0 on success, with the dma-buf in `fd`, negative errno on error
+ */
+int
+xnvme_be_upcie_ipc_client_doorbells_export(struct xnvme_be_upcie_ctrlr *ctrlr, uint64_t offset,
+					   uint64_t nbytes, int *fd);
+
 /** Hand the queue pair `qid` back; the server deletes it */
 int
 xnvme_be_upcie_ipc_client_qpair_free(struct xnvme_be_upcie_ctrlr *ctrlr, uint32_t qid);

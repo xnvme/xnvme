@@ -260,7 +260,7 @@ _xnvme_cuda_queue_create(struct xnvme_dev *dev, uint16_t depth, int opts,
 				XNVME_DEBUG("FAILED: device heap not registered with the server");
 				err = -ENOTCONN;
 			} else if (hostmem) {
-				err = xnvme_be_upcie_cplane_alloc_qpair_at(
+				err = xnvme_be_upcie_cplane_alloc_qpair_reg(
 					state->ctrlr, slot->reg_offset, NVME_CPLANE_QUEUE_IN_HEAP,
 					(uint64_t)(uintptr_t)_qpair.cq - heap_base, depth + 1,
 					&served, NULL);
@@ -277,7 +277,7 @@ _xnvme_cuda_queue_create(struct xnvme_dev *dev, uint16_t depth, int opts,
 					}
 				}
 			} else {
-				err = xnvme_be_upcie_cplane_alloc_qpair_at(
+				err = xnvme_be_upcie_cplane_alloc_qpair_reg(
 					state->ctrlr, slot->reg_offset,
 					(uint64_t)(uintptr_t)_qpair.sq - heap_base,
 					(uint64_t)(uintptr_t)_qpair.cq - heap_base, depth + 1,
