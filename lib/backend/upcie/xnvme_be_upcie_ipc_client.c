@@ -388,7 +388,8 @@ xnvme_be_upcie_ipc_client_heap_alloc(size_t nbytes)
 		errno = ENOTCONN;
 		return NULL;
 	}
-	buf = upcie_ipc_mem_heap_alloc(&g_ipc.mem, nbytes, 0, &a->region);
+	/* Page-aligned, as an owner's heap allocations are, for queues and PRPs */
+	buf = upcie_ipc_mem_heap_alloc(&g_ipc.mem, nbytes, 4096, &a->region);
 	if (buf) {
 		a->va = (uint64_t)buf;
 		a->nbytes = nbytes;
