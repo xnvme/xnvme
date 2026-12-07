@@ -119,18 +119,18 @@ void *
 xnvme_buf_phys_realloc(const struct xnvme_dev *dev, void *buf, size_t nbytes, uint64_t *phys);
 
 /**
- * Retrieve the physical address of the given buffer
+ * Retrieve the address by which the device reaches the given buffer
  *
- * The intended use for this function is to provide the physical-address of a buffer-allocation
- * allocated with xnvme_buf_phys_alloc() or xnvme_buf_alloc(), where the 'phys' argument was either
- * not provided.
+ * The buffer lies in an allocation of xnvme_buf_phys_alloc() or xnvme_buf_alloc(), or in memory
+ * registered with xnvme_buf_register() or xnvme_buf_register_dmabuf(). The address is an I/O
+ * virtual address where an IOMMU translates for the device, and a physical address otherwise.
  *
  * @note Control plane: serialised with the other control-plane calls, not with I/O on the
  * same device, queue or buffer; see Thread Safety in the API documentation
  *
  * @param dev Device handle obtained with xnvme_dev_open_uri()
- * @param buf Pointer to a buffer allocated with xnvme_buf_alloc()
- * @param[out] phys A pointer to the variable to hold the physical address of the given buffer.
+ * @param buf Pointer into the allocation or registered memory
+ * @param[out] phys A pointer to the variable to hold the address
  *
  * @return On success, 0 is returned. On error, negative `errno` is returned.
  *
