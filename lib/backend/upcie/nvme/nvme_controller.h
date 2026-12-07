@@ -16,7 +16,8 @@
  * mapped BAR0, and nvme_controller_close() the CC.SHN and CSTS.SHST shutdown
  * sequence before it clears CC.EN. The admin queue and the I/O queue pairs
  * are submitted to and reaped with nvme_qpair_enqueue(),
- * nvme_qpair_sqdb_update() and nvme_qpair_reap_cpl().
+ * nvme_qpair_sqdb_update() and nvme_qpair_reap_cpl(), or, for a command waited for,
+ * nvme_qpair_reap_cid().
  *
  * @file nvme_controller.h
  * @version 0.13.0
@@ -607,9 +608,11 @@ nvme_controller_close(struct nvme_controller *ctrlr, struct dmamem_heap *heap)
 /**
  * Submit an admin command and wait for its completion
  *
- * The admin queue does not carry a request pool, so nvme_qpair_submit_sync()
- * cannot be used. This helper does a manual enqueue + doorbell + reap
- * with a caller-supplied CID.
+ * This helper does a manual enqueue + doorbell + reap with a
+ * caller-supplied CID. The CID must not be one that the admin queue's
+ * request pool holds for a command in flight. The completion is taken by
+ * that CID with nvme_qpair_reap_cid(), so the rules of that function
+ * apply: no other command may be in flight, except those that timed out.
  */
 static inline int
 nvme_admin_sync(struct nvme_controller *ctrlr, struct nvme_command *cmd, uint16_t cid,
@@ -625,7 +628,7 @@ nvme_admin_sync(struct nvme_controller *ctrlr, struct nvme_command *cmd, uint16_
 	}
 	nvme_qpair_sqdb_update(&ctrlr->aq);
 
-	err = nvme_qpair_reap_cpl(&ctrlr->aq, ctrlr->base.admin_timeout_ms, cpl);
+	err = nvme_qpair_reap_cid(&ctrlr->aq, cid, ctrlr->base.admin_timeout_ms, cpl);
 	if (err) {
 		return err;
 	}

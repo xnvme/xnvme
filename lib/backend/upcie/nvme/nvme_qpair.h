@@ -17,6 +17,7 @@
  *
  * nvme_qpair_reap_cpl():    Polls the CQ for a completion, updates head/phase, and rings the
  *                           CQ doorbell.
+ * nvme_qpair_reap_cid():    Reaps completions until the one of the given command identifier.
  * nvme_qpair_sqdb_update(): Notifies the controller by ringing the SQ doorbell.
  * nvme_qpair_enqueue():     Writes the given command into the SQ
  * nvme_qpair_submit_sync(): Submits a command and waits synchronously for its completion.
@@ -153,6 +154,50 @@ nvme_qpair_reap_cpl(struct nvme_qpair *qp, int timeout_ms, struct nvme_completio
 }
 
 /**
+ * Reaps completions until the one of the given command identifier and returns it in cpl
+ *
+ * Completions of other commands are consumed on the way. The request of one that
+ * nvme_qpair_submit_sync() gave up on is freed; any other is dropped. Thus, no other
+ * command may be in flight on the queue, except those that timed out, while this runs.
+ *
+ * timeout_ms counts the polls that find no completion, as nvme_qpair_reap_cpl() does, so
+ * each completion passed over can make the wait a little longer.
+ *
+ * @param qp A queue-pair as represented by 'struct nvme_qp'
+ * @param cid The command identifier to wait for
+ * @param timeout_ms Timeout in milliseconds
+ * @param cpl Completion when the one of cid is reaped; undefined on -EAGAIN
+ *
+ * @return 0 when the completion of cid was reaped into cpl, -EAGAIN when it did not arrive
+ * within timeout_ms.
+ */
+static inline int
+nvme_qpair_reap_cid(struct nvme_qpair *qp, uint16_t cid, int timeout_ms,
+		    struct nvme_completion *cpl)
+{
+	for (int i = 0; i < timeout_ms;) {
+		if (nvme_qpair_reap_cpl(qp, 1, cpl)) {
+			++i;
+			continue;
+		}
+		if (cpl->cid == cid) {
+			return 0;
+		}
+
+		// The late completion of a command given up on; its request has no owner but this
+		if (qp->rpool && cpl->cid < NVME_REQUEST_POOL_LEN &&
+		    qp->rpool->reqs[cpl->cid].timedout) {
+			nvme_request_free(qp->rpool, cpl->cid);
+			continue;
+		}
+		UPCIE_DEBUG("Dropping the completion of cid(%u) waiting for cid(%u)", cpl->cid,
+			    cid);
+	}
+
+	return -EAGAIN;
+}
+
+/**
  * Update the submission queue tail doorbell if needed.
  *
  * This function writes the current SQ tail index to the MMIO doorbell register
@@ -206,14 +251,21 @@ nvme_qpair_enqueue(struct nvme_qpair *qp, struct nvme_command *cmd)
  * This is intended for synchronous I/O or Admin commands where the caller manages the payload
  * and sets up PRP1/PRP2 manually. The function does not modify or validate the PRP fields.
  *
+ * The completion is taken by its cid with nvme_qpair_reap_cid(), so no other command may be in
+ * flight on the qpair while this runs, except those that timed out here.
+ *
  * @param qp         Pointer to the submission queue pair.
  * @param cmd        Pointer to the command to submit; `cid` will be assigned.
  * @param timeout_ms Timeout in milliseconds to wait for command completion.
  * @param cpl        Pointer to a completion structure to receive the result.
  *
  * @return On success 0 is returned. On error, negative errno is returned to indicate the error:
- * -EAGAIN when no completion arrives within timeout_ms, -EIO when the completion reports an error.
- * After -EAGAIN the request stays allocated, as the command may still complete.
+ * -EAGAIN when no completion arrives within timeout_ms, -EIO when the completion reports an error,
+ * -ENOMEM when the request pool is empty, every request held by a command in flight (with assert
+ * enabled nvme_request_alloc() aborts instead, see the Caveat in nvme_request.h).
+ * After -EAGAIN the request stays allocated, as the command may still complete. It is freed when a
+ * later nvme_qpair_submit_sync() or nvme_admin_sync_dmamem() on the qpair reaps that completion.
+ * A caller that reaps it itself, with nvme_qpair_reap_cpl(), frees it with nvme_request_free().
  */
 static inline int
 nvme_qpair_submit_sync(struct nvme_qpair *qp, struct nvme_command *cmd, int timeout_ms,
@@ -231,13 +283,15 @@ nvme_qpair_submit_sync(struct nvme_qpair *qp, struct nvme_command *cmd, int time
 
 	err = nvme_qpair_enqueue(qp, cmd);
 	if (err) {
+		nvme_request_free(qp->rpool, req->cid);
 		return err;
 	}
 
 	nvme_qpair_sqdb_update(qp);
 
-	err = nvme_qpair_reap_cpl(qp, timeout_ms, cpl);
+	err = nvme_qpair_reap_cid(qp, req->cid, timeout_ms, cpl);
 	if (err) {
+		req->timedout = 1;
 		return err;
 	}
 
