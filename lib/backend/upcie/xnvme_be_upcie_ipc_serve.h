@@ -44,6 +44,14 @@ void
 xnvme_be_upcie_ipc_serve_step(int fd, short revents);
 
 /**
+ * What the clients of the protocol hold: the clients, those attached to controller `dev_index`,
+ * and their I/O queue pairs on it; observers are not counted, and all are 0 when not started
+ */
+void
+xnvme_be_upcie_ipc_serve_counts(uint32_t dev_index, uint32_t *nclients, uint32_t *nclients_ctrlr,
+				uint32_t *nqpairs);
+
+/**
  * Disconnect every client, release what they held, and stop listening
  */
 void

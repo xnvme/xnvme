@@ -902,6 +902,36 @@ xnvme_be_upcie_ipc_serve_step(int fd, short revents)
 }
 
 void
+xnvme_be_upcie_ipc_serve_counts(uint32_t dev_index, uint32_t *nclients, uint32_t *nclients_ctrlr,
+				uint32_t *nqpairs)
+{
+	*nclients = 0;
+	*nclients_ctrlr = 0;
+	*nqpairs = 0;
+	if (!g_upcie_ipc_alive || (dev_index >= g_upcie_ipc_nctrlrs)) {
+		return;
+	}
+
+	pthread_mutex_lock(&g_upcie_ipc_srv.lock);
+	for (uint32_t i = 0; i < UPCIE_SERVER_CONNS_MAX; ++i) {
+		const struct upcie_server_conn *conn = &g_upcie_ipc_srv.conns[i];
+
+		if ((conn->sock < 0) || conn->observer) {
+			continue;
+		}
+		*nclients += 1;
+		*nclients_ctrlr += (conn->devs >> dev_index) & 1;
+	}
+	pthread_mutex_unlock(&g_upcie_ipc_srv.lock);
+
+	pthread_mutex_lock(&g_upcie_ipc_lock);
+	for (uint32_t qid = 1; qid < g_upcie_ipc_ctrlrs[dev_index].nqpairs; ++qid) {
+		*nqpairs += g_upcie_ipc_ctrlrs[dev_index].qpairs[qid].conn ? 1 : 0;
+	}
+	pthread_mutex_unlock(&g_upcie_ipc_lock);
+}
+
+void
 xnvme_be_upcie_ipc_serve_stop(void)
 {
 	if (!g_upcie_ipc_alive) {
