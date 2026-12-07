@@ -11,10 +11,39 @@ steps:
     which xnvme && xnvme enum || true
     pciconf -l | grep nvme
 
+# DPDK's contigmem needs physically contiguous buffers, which contigmalloc
+# cannot always find once the build has fragmented the guest's memory. Loaded
+# by the boot loader, it takes them before anything else runs; the tests then
+# find it loaded and do not load it themselves. The reboot discards the module
+# path that kldconfig sets, so kldconfig runs after it.
+- name: contigmem_at_boot
+  run: |
+    install -m 0555 {{ config.xnvme.repository.sync.remote_path }}/subprojects/spdk/dpdk/build/kmod/contigmem.ko /boot/modules/
+    sed -i '' -e '/^contigmem_load=/d' -e '/^hw\.contigmem\./d' /boot/loader.conf
+    printf '%s\n' 'contigmem_load="YES"' 'hw.contigmem.num_buffers="32"' 'hw.contigmem.buffer_size="67108864"' >> /boot/loader.conf
+
+- name: reboot
+  run: shutdown -r now
+
+- name: wait_for_down
+  uses: core.wait_for_target
+  with:
+    state: down
+    timeout: 60
+
+- name: wait_for_up
+  uses: core.wait_for_target
+  with:
+    state: up
+    timeout: 300
+
 - name: kldconfig
   uses: xnvme_kldconfig
   with:
     xnvme_source: '{{ config.xnvme.repository.sync.remote_path }}'
+
+- name: contigmem_check
+  run: kldstat -m contigmem && sysctl hw.contigmem
 
 - name: test_ramdisk
   uses: core.testrunner
