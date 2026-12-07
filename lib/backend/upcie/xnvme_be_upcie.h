@@ -126,7 +126,7 @@ int
 xnvme_be_upcie_qpair_delete(struct nvme_controller *ctrl, struct nvme_qpair *qp, size_t sq_offset,
 			    size_t cq_offset, size_t prp_offset);
 
-/** Delete a pair from xnvme_be_upcie_ctrlr_qpair_create_at(); its memory is the caller's */
+/** Delete a pair from xnvme_be_upcie_ctrlr_qpair_create_at(), or hand a client's back by qid */
 int
 xnvme_be_upcie_ctrlr_qpair_delete_id(struct xnvme_dev *dev, uint32_t qid);
 

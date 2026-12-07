@@ -1,15 +1,11 @@
 import pytest
 
-from ..conftest import get_homi_id, xnvme_parametrize
+from ..conftest import xnvme_parametrize
 
 
 def _skip_unless_placing(be_opts):
     if be_opts["be"] != "upcie":
         pytest.skip(reason="Placing a queue is implemented by upcie alone")
-    if get_homi_id():
-        pytest.skip(
-            reason="A served controller places no queue yet; it returns -ENOTSUP"
-        )
 
 
 @xnvme_parametrize(labels=["pcie"], opts=["be"])

@@ -767,6 +767,10 @@ xnvme_be_upcie_ctrlr_qpair_delete_id(struct xnvme_dev *dev, uint32_t qid)
 	state = &xnvme_be_state(dev)->upcie_state;
 	ctrl = state->ctrlr->ctrl;
 
+	if (g_upcie_rte.connection.alive) {
+		return xnvme_be_upcie_cplane_free_qpair_at(state->ctrlr, qid);
+	}
+
 	{
 		struct nvme_command cmd = {0};
 		struct nvme_completion cpl = {0};

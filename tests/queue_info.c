@@ -494,7 +494,12 @@ test_create(struct xnvme_cli *cli)
 	} else {
 		memset(host, 0, host_nbytes);
 		err = external(dev, sq, host, &q3, &again);
-		fails += expect("a registered completion queue", err, 0);
+		if (err == -ENOTSUP) {
+			/* A served controller's server cannot name memory the client mapped */
+			xnvme_cli_pinf("INFO: no queue in registered memory here, not checked");
+		} else {
+			fails += expect("a registered completion queue", err, 0);
+		}
 		if (!err) {
 			fails += info_check(&again, CAPACITY, 1);
 			fails += expect("deleting it", xnvme_queue_delete(q3), 0);

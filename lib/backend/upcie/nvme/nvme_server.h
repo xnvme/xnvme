@@ -220,9 +220,16 @@ nvme_server_queue_hold(struct nvme_server *ns, struct upcie_server_conn *conn, u
 	if (err) {
 		return err;
 	}
-	if ((map->desc_offset != UPCIE_IPC_DMA_MAP_NO_DESC) ||
-	    (ns->srv->aspace_flags[map->status.aspace] & UPCIE_SERVER_ASPACE_UNTRANSLATED)) {
-		// Not contiguous at *iova
+	if (ns->srv->aspace_flags[map->status.aspace] & UPCIE_SERVER_ASPACE_UNTRANSLATED) {
+		upcie_server_region_put(map);
+		return -EOPNOTSUPP;
+	}
+	// A described mapping holds the queue only where the queue is contiguous, as in one
+	// granule
+	if ((map->desc_offset != UPCIE_IPC_DMA_MAP_NO_DESC) &&
+	    hostmem_shared_desc_addr(
+		    (const void *)((char *)ns->srv->heap->dmem->base_va + map->desc_offset),
+		    offset, nbytes, iova)) {
 		upcie_server_region_put(map);
 		return -EOPNOTSUPP;
 	}

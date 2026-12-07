@@ -30,10 +30,19 @@
  * one request at a time, and registration in the registry is not thread-safe, so g_ipc_lock is
  * held around both; translation through g_ipc.mem.dmem needs no lock.
  */
+/* An allocation of the heap, by the region handle that names it in a placement */
+struct ipc_heap_alloc {
+	uint64_t va;
+	uint64_t nbytes;
+	uint64_t region;
+	struct ipc_heap_alloc *next;
+};
+
 static struct {
 	struct upcie_ipc_conn conn;
 	struct upcie_ipc_mem mem;
-	int open; ///< Whether conn and mem are set up
+	struct ipc_heap_alloc *allocs; ///< The heap allocations, newest first
+	int open;                      ///< Whether conn and mem are set up
 } g_ipc;
 
 static pthread_mutex_t g_ipc_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -104,6 +113,12 @@ _close(void)
 {
 	if (!g_ipc.open) {
 		return;
+	}
+	while (g_ipc.allocs) {
+		struct ipc_heap_alloc *a = g_ipc.allocs;
+
+		g_ipc.allocs = a->next;
+		free(a);
 	}
 	upcie_ipc_mem_term(&g_ipc.mem);
 	upcie_ipc_conn_close(&g_ipc.conn);
@@ -270,16 +285,71 @@ xnvme_be_upcie_ipc_client_admin(struct xnvme_be_upcie_ctrlr *ctrlr, const struct
 	return 0;
 }
 
+/* Name `[va, va + nbytes)` by region handle and offset; callers hold g_ipc_lock */
+static int
+_place(const void *va, size_t nbytes, struct nvme_ipc_queue_place *place)
+{
+	struct upcie_ipc_ring_buf buf = {0};
+	int err;
+
+	for (const struct ipc_heap_alloc *a = g_ipc.allocs; a; a = a->next) {
+		if (((uint64_t)va >= a->va) && ((uint64_t)va - a->va < a->nbytes) &&
+		    (nbytes <= a->nbytes - ((uint64_t)va - a->va))) {
+			place->region = a->region;
+			place->offset = (uint64_t)va - a->va;
+			return 0;
+		}
+	}
+
+	err = upcie_ipc_mem_region(&g_ipc.mem, va, nbytes, &buf);
+	if (err) {
+		XNVME_DEBUG("FAILED: no region handle covers va(%p) nbytes(%zu)", va, nbytes);
+		/* Registered memory that this process mapped and reported has no handle */
+		return dmamem_registry_backing_find(&g_ipc.mem.dmem.registry, (uint64_t)va, nbytes)
+			       ? -EOPNOTSUPP
+			       : -EINVAL;
+	}
+	place->region = buf.region;
+	place->offset = buf.offset;
+
+	return 0;
+}
+
 int
 xnvme_be_upcie_ipc_client_qpair_alloc(struct xnvme_be_upcie_ctrlr *ctrlr, uint16_t depth,
 				      struct nvme_ioqpair *allocation)
+{
+	return xnvme_be_upcie_ipc_client_qpair_alloc_at(ctrlr, depth, NULL, NULL, allocation);
+}
+
+int
+xnvme_be_upcie_ipc_client_qpair_alloc_at(struct xnvme_be_upcie_ctrlr *ctrlr, uint16_t depth,
+					 const void *sq, const void *cq,
+					 struct nvme_ioqpair *allocation)
 {
 	struct nvme_ipc_qpair_alloc q = {
 		.sq = {.region = NVME_IPC_QUEUE_IN_HEAP},
 		.cq = {.region = NVME_IPC_QUEUE_IN_HEAP},
 		.depth = depth,
 	};
-	int err;
+	int err = 0;
+
+	if (sq || cq) {
+		pthread_mutex_lock(&g_ipc_lock);
+		if (!g_ipc.open) {
+			err = -ENOTCONN;
+		}
+		if (!err && sq) {
+			err = _place(sq, (size_t)depth * sizeof(struct nvme_command), &q.sq);
+		}
+		if (!err && cq) {
+			err = _place(cq, (size_t)depth * sizeof(struct nvme_completion), &q.cq);
+		}
+		pthread_mutex_unlock(&g_ipc_lock);
+		if (err) {
+			return err;
+		}
+	}
 
 	err = _nvme_request(ctrlr, &q.hdr, NVME_IPC_OP_QPAIR_ALLOC, sizeof(q));
 	if (err) {
@@ -301,16 +371,34 @@ xnvme_be_upcie_ipc_client_qpair_free(struct xnvme_be_upcie_ctrlr *ctrlr, uint32_
 void *
 xnvme_be_upcie_ipc_client_heap_alloc(size_t nbytes)
 {
+	struct ipc_heap_alloc *a;
 	void *buf;
+
+	/* Recorded with its region handle, for a queue placed in it */
+	a = calloc(1, sizeof(*a));
+	if (!a) {
+		errno = ENOMEM;
+		return NULL;
+	}
 
 	pthread_mutex_lock(&g_ipc_lock);
 	if (!g_ipc.open) {
 		pthread_mutex_unlock(&g_ipc_lock);
+		free(a);
 		errno = ENOTCONN;
 		return NULL;
 	}
-	buf = upcie_ipc_mem_heap_alloc(&g_ipc.mem, nbytes, 0, NULL);
+	buf = upcie_ipc_mem_heap_alloc(&g_ipc.mem, nbytes, 0, &a->region);
+	if (buf) {
+		a->va = (uint64_t)buf;
+		a->nbytes = nbytes;
+		a->next = g_ipc.allocs;
+		g_ipc.allocs = a;
+	}
 	pthread_mutex_unlock(&g_ipc_lock);
+	if (!buf) {
+		free(a);
+	}
 
 	return buf;
 }
@@ -318,10 +406,40 @@ xnvme_be_upcie_ipc_client_heap_alloc(size_t nbytes)
 int
 xnvme_be_upcie_ipc_client_heap_free(void *buf)
 {
+	struct ipc_heap_alloc **prev, *a;
 	int err;
 
 	pthread_mutex_lock(&g_ipc_lock);
-	err = g_ipc.open ? upcie_ipc_mem_heap_free(&g_ipc.mem, buf) : -ENOTCONN;
+	if (!g_ipc.open) {
+		pthread_mutex_unlock(&g_ipc_lock);
+		return -ENOTCONN;
+	}
+	err = upcie_ipc_mem_heap_free(&g_ipc.mem, buf);
+	if (!err) {
+		for (prev = &g_ipc.allocs; (a = *prev) && (a->va != (uint64_t)buf);
+		     prev = &a->next) {
+		}
+		if (a) {
+			*prev = a->next;
+			free(a);
+		}
+	}
+	pthread_mutex_unlock(&g_ipc_lock);
+
+	return err;
+}
+
+int
+xnvme_be_upcie_ipc_client_doorbells_export(struct xnvme_be_upcie_ctrlr *ctrlr, uint64_t offset,
+					   uint64_t nbytes, int *fd)
+{
+	int err;
+
+	pthread_mutex_lock(&g_ipc_lock);
+	err = g_ipc.open ? upcie_ipc_conn_region_export(&g_ipc.conn, (uint32_t)ctrlr->index,
+							VFIO_PCI_BAR0_REGION_INDEX, offset, nbytes,
+							fd)
+			 : -ENOTCONN;
 	pthread_mutex_unlock(&g_ipc_lock);
 
 	return err;

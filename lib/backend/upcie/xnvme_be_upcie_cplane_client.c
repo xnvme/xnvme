@@ -710,6 +710,10 @@ xnvme_be_upcie_cplane_ctrlr_from_base(struct xnvme_be_upcie_ctrlr *ctrlr)
 	ctrl->dev.func.bars[0].region = ctrlr->bar0;
 	ctrl->dev.func.bars[0].size = ctrlr->bar0_nbytes;
 	ctrl->dev.func.bars[0].fd = -1; /* The server holds it */
+	/* For xnvme_queue_info.doorbells.owner; left zero for a name that is no PCI address */
+	if (pci_addr_from_text(ctrlr->bdf, &ctrl->dev.func.addr)) {
+		XNVME_DEBUG("INFO: bdf(%s) is not a PCI address", ctrlr->bdf);
+	}
 	/* The server refuses such a name when it is shared; this guards against one of another
 	 * build */
 	if (snprintf(ctrl->dev.func.bdf, sizeof(ctrl->dev.func.bdf), "%s", ctrlr->bdf) >=
@@ -854,6 +858,30 @@ xnvme_be_upcie_cplane_alloc_qpair(struct xnvme_be_upcie_ctrlr *ctrlr, struct nvm
 	}
 
 	return cplane_client_qpair_take(ctrlr, &msg.u.alloc_ioqpair.allocation, qpair);
+}
+
+int
+xnvme_be_upcie_cplane_alloc_qpair_at(struct xnvme_be_upcie_ctrlr *ctrlr, struct nvme_qpair *qpair,
+				     uint16_t depth, const void *sq, const void *cq)
+{
+	struct nvme_ioqpair allocation;
+	int err;
+
+	if (!qpair || !ctrlr || !ctrlr->bar0) {
+		return -ENOTCONN;
+	}
+	if (!g_upcie_rte.connection.ipc) {
+		XNVME_DEBUG("FAILED: nvme_cplane places no queues");
+		return -ENOTSUP;
+	}
+
+	err = xnvme_be_upcie_ipc_client_qpair_alloc_at(ctrlr, depth, sq, cq, &allocation);
+	if (err) {
+		XNVME_DEBUG("FAILED: asking for a placed queue; err(%d)", err);
+		return err;
+	}
+
+	return cplane_client_qpair_take(ctrlr, &allocation, qpair);
 }
 
 struct nvme_qpair *

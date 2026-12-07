@@ -99,6 +99,17 @@ int
 xnvme_be_upcie_cplane_alloc_qpair(struct xnvme_be_upcie_ctrlr *ctrlr, struct nvme_qpair *qpair,
 				  uint16_t depth);
 
+/**
+ * As xnvme_be_upcie_cplane_alloc_qpair(), with the SQ at `sq` and the CQ at `cq`, NULL for the
+ * heap; `qpair` points at the stand-ins in the heap, which the caller replaces
+ *
+ * @return 0 on success, -ENOTSUP over nvme_cplane, negative errno as
+ * xnvme_be_upcie_ipc_client_qpair_alloc_at()
+ */
+int
+xnvme_be_upcie_cplane_alloc_qpair_at(struct xnvme_be_upcie_ctrlr *ctrlr, struct nvme_qpair *qpair,
+				     uint16_t depth, const void *sq, const void *cq);
+
 /** `qpair` is released even when the server did not confirm the delete */
 int
 xnvme_be_upcie_cplane_free_qpair(struct xnvme_be_upcie_ctrlr *ctrlr, struct nvme_qpair *qpair);
