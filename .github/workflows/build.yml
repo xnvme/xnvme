@@ -30,6 +30,11 @@ jobs:
     container:
       image: ghcr.io/xnvme/xnvme/distro-deps-${{ matrix.os }}-${{ matrix.ver }}:main
 
+    env:
+      # HOME is the runner's directory, which root in the container does not own,
+      # and pipx (1.19.3 on gentoo) refuses to write its environments below it
+      PIPX_HOME: /opt/pipx
+
     steps:
     - name: Container-preparation, openSUSE does not have tar and gzip...
       if: contains(matrix.os, 'opensuse')
