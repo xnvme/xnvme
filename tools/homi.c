@@ -237,6 +237,7 @@ sub_serve(struct xnvme_cli *cli)
 	 * controllers as their owner and takes the identifier at serve time. */
 	opts.shm_id = (uint32_t)cli->args.homi_id;
 	opts.homi_id = 0;
+	opts.homi_owner = 1;
 	if (cli->args.be) {
 		snprintf(opts.be, sizeof(opts.be), "%s", cli->args.be);
 	}

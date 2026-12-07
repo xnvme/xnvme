@@ -80,6 +80,9 @@ struct xnvme_be_upcie_ctrlr {
 	struct nvme_controller_base base; ///< What the server opened the controller with
 	char bdf[16];                     ///< The controller, as the server names it
 	int attached;                     ///< Whether base and bdf came from the server
+
+	struct nvme_controller *owned; ///< The controller as this process serves it, or NULL
+	uint32_t owned_index;          ///< The server's index of owned
 };
 
 #include <xnvme_be_upcie_state.h>
@@ -178,6 +181,7 @@ struct xnvme_be_upcie_rte {
 	int aspace_alive;           ///< Whether aspace is open
 	struct xnvme_be_upcie_rte_mem mem;
 	struct xnvme_be_upcie_rte_connection connection; ///< Set when another process owns this
+	int self_served; ///< Whether this process serves its controllers to itself, in-process
 	int is_initialized;
 };
 

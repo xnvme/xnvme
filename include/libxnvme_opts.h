@@ -73,8 +73,15 @@ struct xnvme_opts {
 	uint32_t keep_alive_timeout_ms; ///< SPDK fabrics: set keep alive timeout
 	size_t host_heap_size;          ///< upcie: host DMA heap size in bytes (0 = default 1 GiB)
 
-	/** upcie: the control-plane server to attach to; 0 opens the controller here */
+	/** upcie: the HOMI server to attach to; 0 serves the controller to this process itself */
 	uint32_t homi_id;
+
+	/**
+	 * upcie: with homi_id 0, open the controller as its owner and use it directly, without
+	 * serving it to this process; for a process that serves it to others with
+	 * xnvme_cplane_serve()
+	 */
+	uint8_t homi_owner;
 };
 
 /**
