@@ -29,6 +29,14 @@ xnvme_be_upcie_ipc_client_init_connection(uint32_t homi_id, const char *bdf,
 					  struct xnvme_be_upcie_ctrlr *ctrlr);
 
 /**
+ * Detach from the controller of `ctrlr`, once its queue pairs are handed back
+ *
+ * @return 0 on success, -EBUSY while the process holds queue pairs on it, negative errno on error
+ */
+int
+xnvme_be_upcie_ipc_client_detach(struct xnvme_be_upcie_ctrlr *ctrlr);
+
+/**
  * Have the server submit the admin command `cmd` on `ctrlr`; the completion lands in `cpl`
  *
  * @return 0 when the command completed, whatever its status, negative errno on error

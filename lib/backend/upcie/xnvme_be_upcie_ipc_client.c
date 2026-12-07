@@ -73,6 +73,17 @@ _nvme_request(struct xnvme_be_upcie_ctrlr *ctrlr, struct nvme_ipc_hdr *h, uint32
 	return err;
 }
 
+/* The in-process server releases what the connection held as it closes */
+static void
+_conn_close(void)
+{
+	if (g_upcie_rte.self_served) {
+		xnvme_be_upcie_ipc_serve_disconnect_local(&g_ipc.conn);
+	} else {
+		upcie_ipc_conn_close(&g_ipc.conn);
+	}
+}
+
 /* Open the connection and the memory on it; callers hold g_ipc_lock */
 static int
 _open(uint32_t homi_id)
@@ -84,22 +95,31 @@ _open(uint32_t homi_id)
 		return 0;
 	}
 
-	xnvme_be_upcie_ipc_serve_path(homi_id, path, sizeof(path));
-	err = upcie_ipc_conn_open(&g_ipc.conn, path);
+	if (g_upcie_rte.self_served) {
+		err = xnvme_be_upcie_ipc_serve_connect_local(&g_ipc.conn);
+		if (err) {
+			XNVME_DEBUG("FAILED: xnvme_be_upcie_ipc_serve_connect_local(); err(%d)",
+				    err);
+			return err;
+		}
+	} else {
+		xnvme_be_upcie_ipc_serve_path(homi_id, path, sizeof(path));
+		err = upcie_ipc_conn_open(&g_ipc.conn, path);
+	}
 	if (err) {
 		XNVME_DEBUG("INFO: upcie_ipc_conn_open(%s); err(%d)", path, err);
 		return ((err == -ENOENT) || (err == -ECONNREFUSED)) ? -ENOENT : err;
 	}
 	if (strcmp(g_ipc.conn.domain_name, NVME_IPC_DOMAIN_NAME " 1")) {
 		XNVME_DEBUG("FAILED: the server serves domain(%s)", g_ipc.conn.domain_name);
-		upcie_ipc_conn_close(&g_ipc.conn);
+		_conn_close();
 		return -EPROTONOSUPPORT;
 	}
 
 	err = upcie_ipc_mem_init(&g_ipc.mem, &g_ipc.conn, 4096, xnvme_be_upcie_va_bits());
 	if (err) {
 		XNVME_DEBUG("FAILED: upcie_ipc_mem_init(); err(%d)", err);
-		upcie_ipc_conn_close(&g_ipc.conn);
+		_conn_close();
 		return err;
 	}
 	g_ipc.open = 1;
@@ -121,7 +141,7 @@ _close(void)
 		free(a);
 	}
 	upcie_ipc_mem_term(&g_ipc.mem);
-	upcie_ipc_conn_close(&g_ipc.conn);
+	_conn_close();
 	memset(&g_ipc, 0, sizeof(g_ipc));
 }
 
@@ -266,6 +286,22 @@ xnvme_be_upcie_ipc_client_init_connection(uint32_t homi_id, const char *bdf,
 	ctrlr->attached = 1;
 
 	return 0;
+}
+
+int
+xnvme_be_upcie_ipc_client_detach(struct xnvme_be_upcie_ctrlr *ctrlr)
+{
+	int err;
+
+	pthread_mutex_lock(&g_ipc_lock);
+	err = g_ipc.open ? upcie_ipc_mem_detach(&g_ipc.mem, (uint32_t)ctrlr->index) : -ENOTCONN;
+	pthread_mutex_unlock(&g_ipc_lock);
+	if (err) {
+		XNVME_DEBUG("FAILED: upcie_ipc_mem_detach(%d); err(%d)", ctrlr->index, err);
+	}
+	ctrlr->attached = 0;
+
+	return err;
 }
 
 int
