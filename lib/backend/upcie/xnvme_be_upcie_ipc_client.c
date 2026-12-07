@@ -297,7 +297,6 @@ xnvme_be_upcie_ipc_client_init_connection(uint32_t homi_id, const char *bdf,
 		g_upcie_rte.mem.dmem_alive = 1;
 		g_upcie_rte.connection.heap_base = g_ipc.mem.heap;
 		g_upcie_rte.connection.heap_nbytes = g_ipc.mem.attach.heap_nbytes;
-		g_upcie_rte.connection.ipc = 1;
 		g_upcie_rte.connection.alive = 1;
 	}
 	pthread_mutex_unlock(&g_ipc_lock);

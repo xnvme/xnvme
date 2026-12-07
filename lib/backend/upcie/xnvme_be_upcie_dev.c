@@ -700,10 +700,8 @@ xnvme_be_upcie_ctrlr_term(void *handle)
 		if (ctrlr->bar0) {
 			munmap(ctrlr->bar0, ctrlr->bar0_nbytes);
 		}
-		if (g_upcie_rte.connection.ipc) {
-			xnvme_be_upcie_ipc_client_detach(ctrlr);
-		}
-		/* The socket is not closed here: it is the process's rather
+		xnvme_be_upcie_ipc_client_detach(ctrlr);
+		/* The connection is not closed here: it is the process's rather
 		 * than this controller's, so it goes with the runtime, which
 		 * _rte_term() takes down when the last controller closes. */
 		_owned_close(ctrlr);

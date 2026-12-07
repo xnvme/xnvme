@@ -1,9 +1,9 @@
 """
-A homi server listens for clients of the uPCIe device server protocol beside
-nvme_cplane, at /tmp/xnvme-homi-<id>-upcie.sock, serving the same controllers
-in the same order from the same heap. The client here is written from the
-message layouts in uPCIe's upcie_ipc_msg.h, so these cases also check the
-server against the protocol rather than against uPCIe's own client.
+A homi server listens for clients of the uPCIe device server protocol at
+/tmp/xnvme-homi-<id>-upcie.sock, serving its controllers in the order given
+and from one heap. The client here is written from the message layouts in
+uPCIe's upcie_ipc_msg.h, so these cases also check the server against the
+protocol rather than against uPCIe's own client.
 """
 
 import base64
@@ -13,15 +13,10 @@ import pytest
 from ..conftest import xnvme_parametrize
 from .test_homi import _lblk_read, _served, _sock
 
-
-def _ipc_sock(homi_id):
-    return f"/tmp/xnvme-homi-{homi_id}-upcie.sock"
-
-
 _CLIENT_PY = r"""
 import ctypes, fcntl, mmap, os, socket, struct, sys, time
 
-ipc_path, cplane_path, case = sys.argv[1], sys.argv[2], sys.argv[3]
+ipc_path, case = sys.argv[1], sys.argv[2]
 
 HDR = struct.Struct("<HHIIIII Q")  # msg_id, op, nbytes, flags, error, dev_index, nfds
 OP_VERSION, OP_REGION_INFO, OP_DMA_MAP, OP_DMA_UNMAP = 1, 3, 5, 6
@@ -173,22 +168,6 @@ def status(s):
     }
 
 
-def cplane_heap():
-    # nvme_cplane INIT_CONNECTION of controller 0; the reply passes the heap first
-    s = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
-    s.settimeout(10)
-    s.connect(cplane_path)
-    m = bytearray(104)
-    m[0:24] = struct.pack("<IIiIII", 1, 2, 0, 0, 0, 0)
-    s.sendall(bytes(m))
-    data, fds, _, _ = socket.recv_fds(s, 104, 8)
-    assert struct.unpack_from("<i", data, 8)[0] == 0, "nvme_cplane INIT_CONNECTION failed"
-    st = os.fstat(fds[0])
-    for fd in fds:
-        os.close(fd)
-    return s, st
-
-
 if case == "attach":
     s = connect()
     err, att, fds = attach(s)
@@ -200,8 +179,6 @@ if case == "attach":
     heap = os.fstat(fds[0])
     assert heap.st_size >= att["heap_nbytes"], f"heap fd of {heap.st_size} bytes"
 
-    c, cheap = cplane_heap()
-    assert (heap.st_dev, heap.st_ino) == (cheap.st_dev, cheap.st_ino), "two heaps"
     assert status(s)["devs"][0] == att["bdf"], "STATUS and ATTACH name other devices"
 
     err, _, _ = attach(s, dev=64)
@@ -559,7 +536,7 @@ def _run_client(cijoe, homi_id, case):
     err, state = cijoe.run(
         f"echo {script} | base64 -d > /tmp/homi-upcie-ipc.py"
         f" && python3 /tmp/homi-upcie-ipc.py"
-        f" {_ipc_sock(homi_id)} {_sock(homi_id)} {case}"
+        f" {_sock(homi_id)} {case}"
     )
     assert not err, f"the {case} client failed: {state.output()!r}"
 
@@ -567,10 +544,10 @@ def _run_client(cijoe, homi_id, case):
 
 
 @xnvme_parametrize(labels=["pcie"], opts=["be"])
-def test_upcie_ipc_attach_shares_the_cplane_heap(cijoe, device, be_opts, cli_args):
+def test_upcie_ipc_attach(cijoe, device, be_opts, cli_args):
     """
-    ATTACH of controller 0 passes the heap that nvme_cplane passes, names the
-    controller STATUS lists first, and refuses a device index past the last
+    ATTACH of controller 0 passes the heap, names the controller STATUS lists
+    first, and refuses a device index past the last
     """
 
     homi_id = _served(cijoe, be_opts)
@@ -596,9 +573,8 @@ def test_upcie_ipc_dmabuf_at_an_iova_the_server_chooses(
     cijoe, device, be_opts, cli_args
 ):
     """
-    DMA_MAP of a dma-buf with UPCIE_IPC_DMA_MAP_FLAG_ANY_IOVA registers it as
-    nvme_cplane's REGISTER_MEM does, describes it in the heap, and lists it in
-    STATUS until DMA_UNMAP; a second DMA_UNMAP finds nothing. Host memory
+    DMA_MAP of a dma-buf with UPCIE_IPC_DMA_MAP_FLAG_ANY_IOVA registers it,
+    describes it in the heap, and lists it in STATUS until DMA_UNMAP; a second DMA_UNMAP finds nothing. Host memory
     through udmabuf, so no GPU is needed, but dmabuf_import is where
     IOMMU_IOAS_MAP_FILE does not take the dma-buf.
     """
@@ -745,38 +721,14 @@ def test_upcie_ipc_nvme_a_closed_client_gives_back_its_qpairs(
     assert "released qid" in _run_client(cijoe, homi_id, "release")
 
 
-def _read_without(cijoe, device, be_opts, homi_id, path):
-    """Read a block as a client while the socket at `path` is moved aside"""
-
-    err, _ = cijoe.run(f"mv {path} {path}.aside")
-    assert not err, f"could not move {path} aside"
-    try:
-        err, _ = _lblk_read(cijoe, device, be_opts, homi_id, timeout=60)
-    finally:
-        cijoe.run(f"mv {path}.aside {path}")
-
-    return err
-
-
 @xnvme_parametrize(labels=["pcie"], opts=["be"])
 def test_upcie_ipc_client_of_libxnvme(cijoe, device, be_opts, cli_args):
     """
     A client of libxnvme opens the controller, identifies it and reads a block
-    over the uPCIe device server protocol, with the nvme_cplane socket gone
+    over the uPCIe device server protocol
     """
 
     homi_id = _served(cijoe, be_opts)
 
-    assert not _read_without(cijoe, device, be_opts, homi_id, _sock(homi_id))
-
-
-@xnvme_parametrize(labels=["pcie"], opts=["be"])
-def test_upcie_ipc_client_falls_back_to_cplane(cijoe, device, be_opts, cli_args):
-    """
-    A client of libxnvme whose server does not serve the uPCIe device server
-    protocol opens the controller and reads a block over nvme_cplane
-    """
-
-    homi_id = _served(cijoe, be_opts)
-
-    assert not _read_without(cijoe, device, be_opts, homi_id, _ipc_sock(homi_id))
+    err, _ = _lblk_read(cijoe, device, be_opts, homi_id, timeout=60)
+    assert not err, "a client of libxnvme could not read a block"
