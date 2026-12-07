@@ -1,0 +1,101 @@
+// SPDX-FileCopyrightText: Samsung Electronics Co., Ltd
+//
+// SPDX-License-Identifier: BSD-3-Clause
+
+#ifndef __INTERNAL_XNVME_BE_UPCIE_IPC_CLIENT_H
+#define __INTERNAL_XNVME_BE_UPCIE_IPC_CLIENT_H
+#include <libxnvme.h>
+#include <xnvme_be.h>
+#include <xnvme_dev.h>
+
+#ifdef XNVME_BE_UPCIE_ENABLED
+#include <xnvme_be_upcie.h>
+
+/**
+ * Connect to the server of `homi_id` over the uPCIe device server protocol, attach `bdf`, and map
+ * the heap, and with `ctrlr` BAR0 into it
+ *
+ * The process has one connection, which every controller it attaches shares; the first call opens
+ * it, and sets g_upcie_rte.connection and g_upcie_rte.mem.dmem.
+ *
+ * @param ctrlr Filled with the controller, or NULL to map the heap alone
+ *
+ * @return 0 on success, -ENOENT when nobody serves `homi_id` over the protocol, -ENODEV when the
+ * server does not hold `bdf`, -EPROTONOSUPPORT when it serves another domain, another negative
+ * errno on error
+ */
+int
+xnvme_be_upcie_ipc_client_init_connection(uint32_t homi_id, const char *bdf,
+					  struct xnvme_be_upcie_ctrlr *ctrlr);
+
+/**
+ * Have the server submit the admin command `cmd` on `ctrlr`; the completion lands in `cpl`
+ *
+ * @return 0 when the command completed, whatever its status, negative errno on error
+ */
+int
+xnvme_be_upcie_ipc_client_admin(struct xnvme_be_upcie_ctrlr *ctrlr, const struct nvme_command *cmd,
+				struct nvme_completion *cpl);
+
+/**
+ * Have the server create an I/O queue pair of `depth` entries in the heap
+ *
+ * @return 0 on success, with the queues and the PRP scratch as heap offsets in `allocation`,
+ * negative errno on error
+ */
+int
+xnvme_be_upcie_ipc_client_qpair_alloc(struct xnvme_be_upcie_ctrlr *ctrlr, uint16_t depth,
+				      struct nvme_ioqpair *allocation);
+
+/** Hand the queue pair `qid` back; the server deletes it */
+int
+xnvme_be_upcie_ipc_client_qpair_free(struct xnvme_be_upcie_ctrlr *ctrlr, uint32_t qid);
+
+/**
+ * Allocate `nbytes` of the server's heap
+ *
+ * @return The memory, NULL with errno set on error
+ */
+void *
+xnvme_be_upcie_ipc_client_heap_alloc(size_t nbytes);
+
+/** Give back memory of xnvme_be_upcie_ipc_client_heap_alloc() */
+int
+xnvme_be_upcie_ipc_client_heap_free(void *buf);
+
+/**
+ * Make [vaddr, vaddr + nbytes) reachable by the controllers, and translatable through
+ * g_upcie_rte.mem.dmem
+ *
+ * @param fd A dma-buf of the memory, or -1 for memory of this process, which it maps into the
+ * server's IOMMU address space itself and reports
+ *
+ * @return 0 on success, -EOPNOTSUPP for memory of this process where the server passed no IOMMU
+ * address space, negative errno on error
+ */
+int
+xnvme_be_upcie_ipc_client_register(void *vaddr, size_t nbytes, int fd);
+
+/** Undo xnvme_be_upcie_ipc_client_register() */
+int
+xnvme_be_upcie_ipc_client_unregister(void *vaddr);
+
+/**
+ * The alignment memory of this process must have to be registered: the smallest page the IOMMU
+ * maps, where larger than the CPU's
+ *
+ * @return 0 on success, -ENOSYS where memory of this process cannot be registered
+ */
+int
+xnvme_be_upcie_ipc_client_alignment(size_t *align);
+
+/** Whether the server ended the connection; notices waiting on it are taken */
+int
+xnvme_be_upcie_ipc_client_server_gone(void);
+
+/** Undo the registrations, unmap the heap, and close the connection */
+void
+xnvme_be_upcie_ipc_client_disconnect(void);
+
+#endif /* XNVME_BE_UPCIE_ENABLED */
+#endif /* __INTERNAL_XNVME_BE_UPCIE_IPC_CLIENT_H */
