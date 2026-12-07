@@ -77,6 +77,14 @@ jobs:
         ln -s /mnt/system_imaging "$HOME/system_imaging"
         ln -s /mnt/guests "$HOME/guests"
 
+    # QEMU backs a guest's memory with the runner's, and the runner's OOM killer
+    # kills QEMU when the runner runs out. The memory printed here and after
+    # the tests, and the kernel's OOM lines, show whether that happened.
+    - name: Runner memory before the guest starts
+      run: |
+        free -m
+        grep -E "^(MemTotal|MemAvailable|SwapTotal):" /proc/meminfo
+
     - name: CIJOE, start the guest
       run: |
         make guest-start \
@@ -97,6 +105,15 @@ jobs:
           TRANSPORT="${{ matrix.transport }}" \
           TEST_STEPS="${{ matrix.steps }}" \
           CIJOE_OUTPUT="${{ github.job }}-${{ matrix.id }}"
+
+    - name: Runner memory and OOM kills after the tests
+      if: always()
+      run: |
+        free -m
+        echo "QEMU resident memory (KiB) and command:"
+        ps -C qemu-system-x86_64 -o rss=,args= | cut -c1-120 || echo "no QEMU running"
+        echo "Kernel log lines about memory exhaustion:"
+        dmesg 2>/dev/null | grep -iE "out of memory|oom-kill|killed process" | tail -n 20 || true
 
     - name: Collect guest serial console
       if: always() && (matrix.os == 'debian' || matrix.os == 'freebsd')
