@@ -19,6 +19,7 @@
 
 #ifdef XNVME_BE_UPCIE_ENABLED
 #include <xnvme_be_upcie.h>
+#include <xnvme_be_upcie_ipc_client.h>
 #include <xnvme_be_upcie_ipc_serve.h>
 #include "nvme/nvme_ipc_msg.h"
 
@@ -36,7 +37,7 @@ _status(const char *path, void **buf, struct upcie_ipc_status **status)
 
 	*buf = NULL;
 
-	err = upcie_ipc_conn_open_as(&conn, path, UPCIE_IPC_VERSION_FLAG_OBSERVER);
+	err = xnvme_be_upcie_ipc_client_conn_open(&conn, path, UPCIE_IPC_VERSION_FLAG_OBSERVER);
 	if (err) {
 		return ((err == -ENOENT) || (err == -ECONNREFUSED)) ? -ENOENT : err;
 	}

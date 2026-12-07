@@ -8,6 +8,7 @@
  * domain of nvme_ipc_msg.h.
  */
 #include <errno.h>
+#include <fcntl.h>
 #include <inttypes.h>
 
 #include <libxnvme.h>
@@ -19,6 +20,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/socket.h>
+#include <sys/un.h>
 #include <unistd.h>
 
 #include <xnvme_be_upcie.h>
@@ -76,6 +79,61 @@ _conn_close(void)
 	}
 }
 
+/* A listener's full backlog makes connect() return EAGAIN; it is tried again for this long */
+#define IPC_CONNECT_TIMEOUT_MS 1000
+#define IPC_CONNECT_RETRY_MS 10
+
+int
+xnvme_be_upcie_ipc_client_conn_open(struct upcie_ipc_conn *conn, const char *path, uint32_t flags)
+{
+	struct sockaddr_un addr = {.sun_family = AF_UNIX};
+	struct ucred cred = {0};
+	socklen_t cred_nbytes = sizeof(cred);
+	int sock, err;
+
+	if (strlen(path) >= sizeof(addr.sun_path)) {
+		return -ENAMETOOLONG;
+	}
+	snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", path);
+
+	/* Non-blocking, as a listener that never accepts, bound at the path by another user, would
+	 * hold a blocking connect once its backlog is full */
+	sock = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+	if (sock < 0) {
+		return -errno;
+	}
+	for (int waited_ms = 0;; waited_ms += IPC_CONNECT_RETRY_MS) {
+		if (!connect(sock, (struct sockaddr *)&addr, sizeof(addr))) {
+			break;
+		}
+		err = -errno;
+		if ((err != -EAGAIN) || (waited_ms >= IPC_CONNECT_TIMEOUT_MS)) {
+			close(sock);
+			return err;
+		}
+		usleep(IPC_CONNECT_RETRY_MS * 1000);
+	}
+	if (getsockopt(sock, SOL_SOCKET, SO_PEERCRED, &cred, &cred_nbytes) ||
+	    fcntl(sock, F_SETFL, fcntl(sock, F_GETFL) & ~O_NONBLOCK)) {
+		err = -errno;
+		close(sock);
+		return err;
+	}
+	if (cred.uid && (cred.uid != geteuid())) {
+		XNVME_DEBUG("FAILED: the server pid(%d) runs as uid(%u)", cred.pid, cred.uid);
+		close(sock);
+		return -EPERM;
+	}
+
+	err = upcie_ipc_conn_open_sock_as(conn, sock, flags);
+	if (err) {
+		close(sock);
+		conn->sock = -1;
+	}
+
+	return err;
+}
+
 /* Open the connection and the memory on it; callers hold g_ipc_lock */
 static int
 _open(uint32_t homi_id)
@@ -96,7 +154,7 @@ _open(uint32_t homi_id)
 		}
 	} else {
 		xnvme_be_upcie_ipc_serve_path(homi_id, path, sizeof(path));
-		err = upcie_ipc_conn_open(&g_ipc.conn, path);
+		err = xnvme_be_upcie_ipc_client_conn_open(&g_ipc.conn, path, 0);
 	}
 	if (err) {
 		XNVME_DEBUG("INFO: upcie_ipc_conn_open(%s); err(%d)", path, err);

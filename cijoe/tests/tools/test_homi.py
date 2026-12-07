@@ -384,6 +384,75 @@ def test_upcie_status_without_server(cijoe):
     assert doc["controllers"] == []
 
 
+# A server that is not who it should be: binds the socket at `path` as whoever
+# runs it, takes one connection, and logs whether anything was sent on it
+_IMPOSTOR_PY = r"""
+import os, socket, sys
+
+path, log = sys.argv[1], sys.argv[2]
+s = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+s.bind(path)
+os.chmod(path, 0o777)
+s.listen(1)
+s.settimeout(60)
+with open(log, "w") as f:
+    print("listening", file=f, flush=True)
+    c, _ = s.accept()
+    c.settimeout(5)
+    try:
+        data = c.recv(65536)
+    except socket.timeout:
+        data = b""
+    print("received" if data else "nothing", file=f, flush=True)
+os.unlink(path)
+"""
+
+# Well above what the suite hands out, and not _UNCLAIMED_ID, which stays free
+_IMPOSTOR_ID = 4243
+
+
+def test_upcie_status_refuses_a_server_of_another_user(cijoe):
+    """A server that runs as neither root nor this user is refused before it is spoken to"""
+
+    _require_upcie(cijoe)
+
+    err, _ = cijoe.run('command -v setpriv && test "$(id -u)" != 65534')
+    if err:
+        pytest.skip(reason="Requires setpriv, and to run as a user other than nobody")
+
+    path = _sock(_IMPOSTOR_ID)
+    log = "/tmp/homi-impostor.log"
+    script = base64.b64encode(_IMPOSTOR_PY.encode()).decode()
+
+    err, _ = cijoe.run(
+        f"rm -f {path} {log} && echo {script} | base64 -d > /tmp/homi-impostor.py"
+        " && chmod 0644 /tmp/homi-impostor.py && (setsid setpriv --reuid=65534"
+        " --regid=65534 --clear-groups python3 /tmp/homi-impostor.py"
+        f" {path} {log} < /dev/null > /dev/null 2>&1 &)"
+    )
+    assert not err, "could not start the server running as nobody"
+
+    for _ in range(15):
+        err, _ = cijoe.run(f"grep -qx listening {log}")
+        if not err:
+            break
+        sleep(1)
+    else:
+        pytest.fail("the server running as nobody never listened")
+
+    err, _ = cijoe.run(f"xnvme homi status --homi-id {_IMPOSTOR_ID}")
+    assert err, "status reported on a server of another user"
+
+    for _ in range(15):
+        _, state = cijoe.run(f"tail -n 1 {log}")
+        if state.output().strip() in ("received", "nothing"):
+            break
+        sleep(1)
+    cijoe.run(f"rm -f {path}")
+
+    assert state.output().strip() == "nothing", "the client spoke to the server"
+
+
 @xnvme_parametrize(labels=["pcie"], opts=["be"])
 def test_client_refuses_without_server(cijoe, device, be_opts, cli_args):
     """An id no server claimed fails the open rather than running direct"""
