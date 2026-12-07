@@ -514,7 +514,7 @@ _cmd_run(struct ipc_cmd *cmd)
 		break;
 	case NVME_IPC_OP_QPAIR_FREE:
 		ret = _qpair_delete(c, cmd->conn, cmd->msg.free.qid);
-		ret = ret ? ret : (int)sizeof(cmd->msg.free.hdr);
+		ret = ret ? ret : (int)sizeof(cmd->msg.free);
 		break;
 	default:
 		ret = -ENOSYS;

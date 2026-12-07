@@ -88,7 +88,10 @@ def qpair_alloc(s, depth, dev=0, sq=(0, 0), cq=(0, 0), flags=0):
 
 
 def qpair_free(s, qid, dev=0):
-    return nvme(s, NVME_QPAIR_FREE, struct.pack("<II", qid, 0), dev)[0]
+    err, rep = nvme(s, NVME_QPAIR_FREE, struct.pack("<II", qid, 0), dev)
+    # The reply is struct nvme_ipc_qpair_free, as the command was
+    assert err or len(rep) == 8, f"QPAIR_FREE: a reply of {len(rep)} bytes after the header"
+    return err
 
 
 def heap_iova(heap, desc_offset, offset):
