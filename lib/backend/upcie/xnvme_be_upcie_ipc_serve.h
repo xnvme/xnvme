@@ -19,16 +19,16 @@ void
 xnvme_be_upcie_ipc_serve_path(uint32_t homi_id, char *path, size_t nbytes);
 
 /**
- * Serve the controllers `devs` over the uPCIe device server protocol, beside nvme_cplane
+ * Serve the controllers `devs` over the uPCIe device server protocol, at the socket of
+ * xnvme_be_upcie_ipc_serve_path()
  *
- * The controllers are served in the order given, so a device index names the same controller
- * as in nvme_cplane. Clients share the heap, which `desc_offset` describes.
+ * The controllers are served in the order given, so device index i names devs[i]. Clients share
+ * the heap, which the server describes in the heap.
  *
  * @return 0 on success, negative errno on error
  */
 int
-xnvme_be_upcie_ipc_serve_start(struct xnvme_dev **devs, int ndevs, uint32_t homi_id,
-			       uint64_t desc_offset);
+xnvme_be_upcie_ipc_serve_start(struct xnvme_dev **devs, int ndevs, uint32_t homi_id);
 
 /**
  * Fill `pfds` with up to `max` descriptors to poll
@@ -44,17 +44,6 @@ xnvme_be_upcie_ipc_serve_pollfds(struct pollfd *pfds, int max);
 void
 xnvme_be_upcie_ipc_serve_step(int fd, short revents);
 
-/**
- * What the clients of the protocol hold: the clients, those attached to controller `dev_index`,
- * and their I/O queue pairs on it; observers are not counted, and all are 0 when not started
- */
-void
-xnvme_be_upcie_ipc_serve_counts(uint32_t dev_index, uint32_t *nclients, uint32_t *nclients_ctrlr,
-				uint32_t *nqpairs);
-
-/**
- * Disconnect every client, release what they held, and stop listening
- */
 /**
  * Serve the controllers of this process's own clients: no socket and no controller threads
  *
@@ -95,6 +84,9 @@ xnvme_be_upcie_ipc_serve_connect_local(struct upcie_ipc_conn *conn);
 void
 xnvme_be_upcie_ipc_serve_disconnect_local(struct upcie_ipc_conn *conn);
 
+/**
+ * Disconnect every client, release what they held, and stop listening
+ */
 void
 xnvme_be_upcie_ipc_serve_stop(void);
 

@@ -34,7 +34,8 @@ whichever backend reads it.
 ### Rendezvous
 
 A server listens on a unix socket named for the identifier clients pass,
-`/tmp/xnvme-homi-<homi_id>.sock`. A client derives the same name from
+`/tmp/xnvme-homi-<homi_id>-upcie.sock`, and speaks uPCIe's device server
+protocol, `upcie_ipc`, on it. A client derives the same name from
 `--homi-id` and connects; finding nothing there means nobody is serving that
 identifier, and the open fails with `ENOENT` rather than falling back to a
 runtime of its own, so a process that asked to be served never silently runs
@@ -46,20 +47,14 @@ client process. Every request names the controller it is about, so a client
 using several needs no more than the one connection, and nothing about what a
 server holds has to be encoded in a file name.
 
-The server also listens at `/tmp/xnvme-homi-<homi_id>-upcie.sock` for clients
-of uPCIe's device server protocol. That socket serves the same controllers, in
-the same order, from the same heap. It answers version negotiation,
-attachment, region information, heap allocations, DMA mappings and status, and
-the commands of uPCIe's NVMe domain: the controller's base, admin commands and
-I/O queue pairs. A region export of BAR0 gives a dma-buf of the doorbells, from
-`SQ0TDBL` to the end of the page holding the last allocated queue's, for a
-program that drives its queues from a device other than the CPU. An xNVMe client still connects to the first socket.
-
-Every message carries the version its sender speaks, and a peer speaking
-another one is refused and then let go. Refusing is not enough on its own:
-versions differ because the message does, so a refused peer is waiting for a
-reply of a size the server does not send, and only the socket ending tells it
-so.
+The server answers version negotiation, attachment, region information, heap
+allocations, DMA mappings and status, and the commands of uPCIe's NVMe domain:
+the controller's base, admin commands and I/O queue pairs. A region export of
+BAR0 gives a dma-buf of the doorbells, from `SQ0TDBL` to the end of the page
+holding the last allocated queue's, for a program that drives its queues from
+a device other than the CPU. A connection starts with `UPCIE_IPC_OP_VERSION`,
+and a client refuses a server of another major version. Clients and servers of
+different xNVMe releases are not expected to work together.
 
 A socket rather than a shared segment because a segment cannot carry a file
 descriptor, and under `vfio-pci` a descriptor is the only thing that grants
@@ -82,7 +77,7 @@ format takes.
 **homi** opens its controllers with `xnvme_opts.homi_owner` set, which uses
 them directly, as the owner, without serving them to itself.
 
-### What crosses when a connection is initialised
+### What crosses when a client attaches a controller
 
 Descriptors, and offsets into what they describe:
 
@@ -170,11 +165,9 @@ controller's, so asking for a queue, asking for a buffer and submitting an
 admin command all meet on it, and a request and its reply are two calls that
 must not interleave. The client serialises those so a caller does not have to.
 
-A reply is never waited on. One thread answers every connection, so a client
-that stops reading its replies while carrying on sending requests would stall
-that thread and with it everybody else. The socket buffer holds thousands of
-replies, so nothing but a client that has stopped reading can fill it, and
-such a client is let go.
+A reply is never waited on. One thread answers every connection, so the server
+sends without blocking, and a reply the socket cannot take waits in the
+connection's outbox in uPCIe's `upcie_server.h` until the client reads.
 
 ### Liveness
 
@@ -203,7 +196,7 @@ and posting completions while payloads are written into the same 2 MiB page,
 and first-fit will put them there unless the two allocations are kept apart.
 
 A queue whose server has gone completes nothing, so a client watches its
-control socket and gives up on what is in flight once the socket closes and a
+connection and gives up on what is in flight once the socket closes and a
 command timeout has passed. Without that a client drains forever, holding the
 heap it maps and the hugepages behind it.
 
@@ -222,9 +215,9 @@ client maps the same registers a second time through the BAR's sysfs resource,
 which is the only mapping its kernels can be given.
 
 Admission to the socket is therefore the whole of the boundary, and it is a
-coarse one. The server creates the socket for its own user alone and refuses a
-peer whose credentials name another user; a client in turn refuses a server
-that runs as neither root nor the client's user, since the path lies in a
+coarse one. The server admits a peer of its own user as a client, root as an
+observer that may only ask for status, and refuses anybody else; a client in
+turn refuses a server that runs as neither root nor the client's user, since the path lies in a
 directory anyone can write and the client maps what the server hands over. It
 is not quite the whole of what a client needs, either: a GPU
 issuing its own I/O reaches the doorbells through the BAR's sysfs resource
@@ -238,10 +231,9 @@ owns the device.
 
 ### The message names the controller, so the socket does not have to
 
-Every request carries the index of the controller it is about, and a reply to
-a status request at index zero says how many there are, so a client walks the
-range to find the one it wants and matches on the identifier the server
-publishes.
+Every request carries the index of the device it is about, `dev_index`, and
+the reply to `UPCIE_IPC_OP_STATUS` lists every device by its identifier, so a
+client finds the index of the one it wants by matching on that identifier.
 
 The alternative is a socket per controller, and then the file name is the
 addressing. That costs more than it looks: a client has to know what a server

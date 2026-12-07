@@ -269,9 +269,7 @@ reads(struct xnvme_dev *dev, struct xnvme_queue *queue, char *got, char *want)
 
 /*
  * Reads through a queue whose completion queue lies in 'mem'; with 'mirrored', a thread copies
- * each completion to the CPU's copy, otherwise the submission queue lies in 'mem' as well. A
- * controller served over nvme_cplane places no submission queue that xNVMe drives, so there the
- * submission queue stays xNVMe's.
+ * each completion to the CPU's copy, otherwise the submission queue lies in 'mem' as well.
  */
 static int
 placed_reads(struct xnvme_cli *cli, struct mem *mem, int mirrored)
@@ -309,23 +307,11 @@ placed_reads(struct xnvme_cli *cli, struct mem *mem, int mirrored)
 		}
 		memset(mirror, 0, CQ_NBYTES);
 		opts.cq_mirror = mirror;
-	} else if (!cli->args.homi_id) {
-		opts.sq = sq;
 	} else {
-		/* Served over upcie_ipc the queue is placed; over nvme_cplane it returns -ENOTSUP
-		 */
 		opts.sq = sq;
-		err = xnvme_queue_create(dev, &opts, &queue);
-		if (err == -ENOTSUP) {
-			opts.sq = NULL;
-		} else if (err) {
-			xnvme_cli_perr("a submission queue placed on a served controller", err);
-			queue = NULL;
-			goto exit;
-		}
 	}
 
-	err = queue ? 0 : xnvme_queue_create(dev, &opts, &queue);
+	err = xnvme_queue_create(dev, &opts, &queue);
 	if (err) {
 		xnvme_cli_perr("xnvme_queue_create()", err);
 		queue = NULL;
@@ -772,14 +758,9 @@ test_create(struct xnvme_cli *cli)
 	}
 
 	if (cli->args.homi_id) {
-		/* Served over upcie_ipc the heap holds the queues; over nvme_cplane it returns
-		 * -ENOTSUP */
+		/* The server names a queue in its heap by the allocation it lies in */
 		err = external(dev, heap, heap + 2 * SQ_NBYTES, &queue, &info);
-		if (err && err != -ENOTSUP) {
-			xnvme_cli_perr("an external queue in the heap of a served controller",
-				       err);
-			fails += 1;
-		}
+		fails += expect("an external queue in the heap of a served controller", err, 0);
 		if (!err) {
 			xnvme_queue_delete(queue);
 		}

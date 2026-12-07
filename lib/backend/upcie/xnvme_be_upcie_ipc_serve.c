@@ -3,10 +3,10 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 /*
- * The listener of the uPCIe device server protocol, beside nvme_cplane: uPCIe's server base
- * answers version, admission, device information, region information, the heap, mappings and
- * status for the controllers HOMI holds, and the NVMe domain below answers the commands of
- * uPCIe's nvme_ipc_msg.h. It runs on the thread that reads nvme_cplane.
+ * The listener of the uPCIe device server protocol: uPCIe's server base answers version,
+ * admission, device information, region information, the heap, mappings and status for the
+ * controllers HOMI holds, and the NVMe domain below answers the commands of uPCIe's
+ * nvme_ipc_msg.h. It runs on the thread that calls xnvme_cplane_serve().
  *
  * A command that submits an admin command is answered from the controller's thread, which owns
  * the admin queue, never under the base's lock. Locks are taken in the order: the base's lock,
@@ -165,7 +165,7 @@ xnvme_be_upcie_ipc_serve_path(uint32_t homi_id, char *path, size_t nbytes)
 }
 
 /*
- * The heap is HOMI's, which nvme_cplane and the controllers' threads allocate from under
+ * The heap is HOMI's, which this thread and the controllers' threads allocate from under
  * g_upcie_rte.mem.lock; taken here inside the base's lock, so the base's lock comes first
  */
 static int
@@ -262,10 +262,10 @@ _dma_register(struct ipc_map *map, int fd, const struct upcie_ipc_dma_map *cmd)
 }
 
 /*
- * A dma-buf at an IOVA the server chooses, or where no IOMMU translates, is registered as
- * nvme_cplane registers one: into the IOAS, or by the pages' addresses through dmabuf_import,
- * described in the heap. The base's mapper takes the rest: memfds, and dma-bufs at the IOVA the
- * client asks for.
+ * A dma-buf at an IOVA the server chooses, or where no IOMMU translates, is registered by
+ * xnvme_be_upcie_cplane_serve_register_mem(): into the IOAS, or by the pages' addresses through
+ * dmabuf_import, described in the heap. The base's mapper takes the rest: memfds, and dma-bufs at
+ * the IOVA the client asks for.
  */
 static int
 _dma_map(void *XNVME_UNUSED(arg), int fd, const struct upcie_ipc_dma_map *cmd, uint8_t aspace,
@@ -1041,50 +1041,6 @@ xnvme_be_upcie_ipc_serve_ctrlr_remove(uint32_t dev_index)
 	return 0;
 }
 
-int
-xnvme_be_upcie_ipc_serve_start(struct xnvme_dev **devs, int ndevs, uint32_t homi_id,
-			       uint64_t desc_offset)
-{
-	struct upcie_server *srv = &g_upcie_ipc_srv;
-	char path[sizeof(srv->path)];
-	int err;
-
-	if (g_upcie_ipc_alive) {
-		return -EBUSY;
-	}
-	if (!devs || (ndevs < 1) || (ndevs > XNVME_CPLANE_MAX_CTRLRS) ||
-	    !g_upcie_rte.aspace_alive || !g_upcie_rte.mem.heap_alive) {
-		return -EINVAL;
-	}
-
-	err = _srv_init(desc_offset);
-	if (err) {
-		return err;
-	}
-	g_upcie_ipc_threadless = 0;
-	g_upcie_ipc_alive = 1;
-
-	for (int i = 0; i < ndevs; ++i) {
-		struct xnvme_be_upcie_state *state = &xnvme_be_state(devs[i])->upcie_state;
-
-		err = xnvme_be_upcie_ipc_serve_ctrlr_add(state->ctrlr->ctrl, devs[i]->ident.uri);
-		if (err != i) {
-			xnvme_be_upcie_ipc_serve_stop();
-			return (err < 0) ? err : -EIO;
-		}
-	}
-
-	xnvme_be_upcie_ipc_serve_path(homi_id, path, sizeof(path));
-	err = upcie_server_listen(srv, path);
-	if (err) {
-		XNVME_DEBUG("FAILED: upcie_server_listen(%s); err(%d)", path, err);
-		xnvme_be_upcie_ipc_serve_stop();
-		return err;
-	}
-
-	return 0;
-}
-
 /*
  * Describe the heap in the heap, for a client to rebuild its translation from: one base per
  * granule for physical addresses, the header alone behind an IOMMU
@@ -1112,6 +1068,58 @@ _heap_desc_alloc(uint64_t *desc_offset)
 		return err;
 	}
 	*desc_offset = offset;
+
+	return 0;
+}
+
+int
+xnvme_be_upcie_ipc_serve_start(struct xnvme_dev **devs, int ndevs, uint32_t homi_id)
+{
+	struct upcie_server *srv = &g_upcie_ipc_srv;
+	char path[sizeof(srv->path)];
+	uint64_t desc_offset = 0;
+	int err;
+
+	if (g_upcie_ipc_alive) {
+		return -EBUSY;
+	}
+	if (!devs || (ndevs < 1) || (ndevs > XNVME_CPLANE_MAX_CTRLRS) ||
+	    !g_upcie_rte.aspace_alive || !g_upcie_rte.mem.heap_alive) {
+		return -EINVAL;
+	}
+
+	err = _heap_desc_alloc(&desc_offset);
+	if (err) {
+		XNVME_DEBUG("FAILED: describing the heap; err(%d)", err);
+		return err;
+	}
+	err = _srv_init(desc_offset);
+	if (err) {
+		xnvme_be_upcie_heap_free(desc_offset);
+		return err;
+	}
+	g_upcie_ipc_desc_offset = desc_offset;
+	g_upcie_ipc_desc_alive = 1;
+	g_upcie_ipc_threadless = 0;
+	g_upcie_ipc_alive = 1;
+
+	for (int i = 0; i < ndevs; ++i) {
+		struct xnvme_be_upcie_state *state = &xnvme_be_state(devs[i])->upcie_state;
+
+		err = xnvme_be_upcie_ipc_serve_ctrlr_add(state->ctrlr->ctrl, devs[i]->ident.uri);
+		if (err != i) {
+			xnvme_be_upcie_ipc_serve_stop();
+			return (err < 0) ? err : -EIO;
+		}
+	}
+
+	xnvme_be_upcie_ipc_serve_path(homi_id, path, sizeof(path));
+	err = upcie_server_listen(srv, path);
+	if (err) {
+		XNVME_DEBUG("FAILED: upcie_server_listen(%s); err(%d)", path, err);
+		xnvme_be_upcie_ipc_serve_stop();
+		return err;
+	}
 
 	return 0;
 }
@@ -1181,40 +1189,6 @@ xnvme_be_upcie_ipc_serve_step(int fd, short revents)
 	if (g_upcie_ipc_alive) {
 		upcie_server_step(&g_upcie_ipc_srv, fd, revents);
 	}
-}
-
-void
-xnvme_be_upcie_ipc_serve_counts(uint32_t dev_index, uint32_t *nclients, uint32_t *nclients_ctrlr,
-				uint32_t *nqpairs)
-{
-	*nclients = 0;
-	*nclients_ctrlr = 0;
-	*nqpairs = 0;
-	if (!g_upcie_ipc_alive || (dev_index >= g_upcie_ipc_nctrlrs)) {
-		return;
-	}
-
-	if (!g_upcie_ipc_ctrlrs[dev_index].ctrl) {
-		return;
-	}
-
-	pthread_mutex_lock(&g_upcie_ipc_srv.lock);
-	for (uint32_t i = 0; i < UPCIE_SERVER_CONNS_MAX; ++i) {
-		const struct upcie_server_conn *conn = &g_upcie_ipc_srv.conns[i];
-
-		if ((conn->sock < 0) || conn->observer) {
-			continue;
-		}
-		*nclients += 1;
-		*nclients_ctrlr += (conn->devs >> dev_index) & 1;
-	}
-	pthread_mutex_unlock(&g_upcie_ipc_srv.lock);
-
-	pthread_mutex_lock(&g_upcie_ipc_lock);
-	for (uint32_t qid = 1; qid < g_upcie_ipc_ctrlrs[dev_index].nqpairs; ++qid) {
-		*nqpairs += g_upcie_ipc_ctrlrs[dev_index].qpairs[qid].conn ? 1 : 0;
-	}
-	pthread_mutex_unlock(&g_upcie_ipc_lock);
 }
 
 void

@@ -14,7 +14,6 @@ unit_tests = ['crc.c']
 if conf_data.get('XNVME_BE_UPCIE_ENABLED')
   unit_tests += [
     'upcie_nvme_admin_timeout.c',
-    'upcie_nvme_cplane_msg.c',
     'upcie_nvme_fatal.c',
     'upcie_nvme_mmio_cc.c',
     'upcie_nvme_mmio_doorbell.c',

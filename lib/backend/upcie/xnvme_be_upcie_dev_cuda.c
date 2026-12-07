@@ -580,10 +580,6 @@ xnvme_be_upcie_cuda_dev_open(struct xnvme_dev *dev)
 	if (err) {
 		return err;
 	}
-	if (g_upcie_rte.connection.alive && !g_upcie_rte.connection.ipc) {
-		XNVME_DEBUG("FAILED: the server does not speak the uPCIe device server protocol");
-		return -ENOTSUP;
-	}
 
 	{
 		struct xnvme_be_upcie_state *state = &xnvme_be_state(dev)->upcie_state;

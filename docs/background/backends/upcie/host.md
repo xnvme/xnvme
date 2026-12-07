@@ -72,10 +72,8 @@ them at `cq_mirror`. The caller keeps `cq_mirror` a copy of `cq`, as a kernel
 on a GPU does for a completion queue in GPU memory.
 
 A client of a server (`--homi-id`) has the server create the queue pair. The
-server places a completion queue in a dma-buf that the client registered with
-`xnvme_buf_register_dmabuf()` on that controller, and keeps the submission
-queue in its heap. A placed submission queue, and a completion queue in the
-heap or in registered host memory, return `ENOTSUP`.
+client names each queue by the server's heap allocation or the registration
+through that server that it lies in, and the server translates the address.
 
 With `external`, xNVMe creates the queue pair at `sq` and `cq` and submits and
 reaps nothing on it; another device, such as a GPU, drives it with what
@@ -87,9 +85,8 @@ dma-buf in `doorbells.dmabuf_fd`, otherwise -1. Queue memory in a registered
 dma-buf is described by its offset in the dma-buf and by the `kind` and
 `owner` of the `struct xnvme_mem_info` that the dma-buf was registered with;
 `dmabuf_fd` is -1, as xNVMe keeps no descriptor of a registered dma-buf. A
-client of a server has the server create an external pair, with both queues in
-one dma-buf registered through that server; the doorbells are then given as
-the client's mapping of BAR0 alone.
+client of a server has the server create an external pair in the same way, and
+asks the server for the doorbell dma-buf.
 
 `xnvme_aisio/xnvme_aisio.h` is the code that drives an external queue from the
 other device. It compiles as C, C++, CUDA, HIP and OpenCL C without the rest
