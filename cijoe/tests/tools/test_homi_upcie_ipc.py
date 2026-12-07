@@ -11,7 +11,7 @@ import base64
 import pytest
 
 from ..conftest import xnvme_parametrize
-from .test_homi import _served, _sock
+from .test_homi import _lblk_read, _served, _sock
 
 
 def _ipc_sock(homi_id):
@@ -713,3 +713,40 @@ def test_upcie_ipc_nvme_a_closed_client_gives_back_its_qpairs(
     homi_id = _served(cijoe, be_opts)
 
     assert "released qid" in _run_client(cijoe, homi_id, "release")
+
+
+def _read_without(cijoe, device, be_opts, homi_id, path):
+    """Read a block as a client while the socket at `path` is moved aside"""
+
+    err, _ = cijoe.run(f"mv {path} {path}.aside")
+    assert not err, f"could not move {path} aside"
+    try:
+        err, _ = _lblk_read(cijoe, device, be_opts, homi_id, timeout=60)
+    finally:
+        cijoe.run(f"mv {path}.aside {path}")
+
+    return err
+
+
+@xnvme_parametrize(labels=["pcie"], opts=["be"])
+def test_upcie_ipc_client_of_libxnvme(cijoe, device, be_opts, cli_args):
+    """
+    A client of libxnvme opens the controller, identifies it and reads a block
+    over the uPCIe device server protocol, with the nvme_cplane socket gone
+    """
+
+    homi_id = _served(cijoe, be_opts)
+
+    assert not _read_without(cijoe, device, be_opts, homi_id, _sock(homi_id))
+
+
+@xnvme_parametrize(labels=["pcie"], opts=["be"])
+def test_upcie_ipc_client_falls_back_to_cplane(cijoe, device, be_opts, cli_args):
+    """
+    A client of libxnvme whose server does not serve the uPCIe device server
+    protocol opens the controller and reads a block over nvme_cplane
+    """
+
+    homi_id = _served(cijoe, be_opts)
+
+    assert not _read_without(cijoe, device, be_opts, homi_id, _ipc_sock(homi_id))

@@ -26,6 +26,7 @@
 
 #include <xnvme_be_upcie.h>
 #include <xnvme_be_upcie_cplane_client.h>
+#include <xnvme_be_upcie_ipc_client.h>
 #include <xnvme_be_state.h>
 
 /* Keeps a queue's request pool off the cache lines of its neighbours */
@@ -245,17 +246,23 @@ xnvme_be_upcie_cplane_sync_cmd_admin(struct xnvme_cmd_ctx *ctx, void *dbuf, size
 		}
 	}
 
-	msg.op = NVME_CPLANE_OP_ADMIN_CMD;
-	memcpy(&msg.u.admin_cmd.cmd, cmd, sizeof(msg.u.admin_cmd.cmd));
+	if (g_upcie_rte.connection.ipc) {
+		err = xnvme_be_upcie_ipc_client_admin(state->ctrlr, cmd,
+						      (struct nvme_completion *)&ctx->cpl);
+	} else {
+		msg.op = NVME_CPLANE_OP_ADMIN_CMD;
+		memcpy(&msg.u.admin_cmd.cmd, cmd, sizeof(msg.u.admin_cmd.cmd));
 
-	err = xnvme_be_upcie_cplane_ask_ctrlr(state->ctrlr, &msg, NULL, NULL);
+		err = xnvme_be_upcie_cplane_ask_ctrlr(state->ctrlr, &msg, NULL, NULL);
+		if (!err) {
+			memcpy(&ctx->cpl, &msg.u.admin_cmd.cpl, sizeof(ctx->cpl));
+		}
+	}
 	pthread_mutex_unlock(&cplane_admin_lock);
 	if (err) {
-		XNVME_DEBUG("FAILED: xnvme_be_upcie_cplane_ask_ctrlr(); err(%d)", err);
+		XNVME_DEBUG("FAILED: submitting the admin command; err(%d)", err);
 		return err;
 	}
-
-	memcpy(&ctx->cpl, &msg.u.admin_cmd.cpl, sizeof(ctx->cpl));
 
 	if (xnvme_cmd_ctx_cpl_status(ctx)) {
 		XNVME_DEBUG(
@@ -280,6 +287,13 @@ xnvme_be_upcie_cplane_buf_alloc(struct xnvme_be_upcie_ctrlr *ctrlr, size_t nbyte
 	if (!ctrlr) {
 		errno = EINVAL;
 		return NULL;
+	}
+	if (g_upcie_rte.connection.ipc) {
+		buf = xnvme_be_upcie_ipc_client_heap_alloc(nbytes);
+		if (buf && phys) {
+			*phys = dmamem_va_to_iova(g_upcie_rte.mem.dmem, buf);
+		}
+		return buf;
 	}
 
 	msg.op = NVME_CPLANE_OP_ALLOC_BUF;
@@ -308,6 +322,13 @@ void
 xnvme_be_upcie_cplane_buf_free(struct xnvme_be_upcie_ctrlr *ctrlr, void *buf)
 {
 	struct nvme_cplane_msg msg = {0};
+
+	if (g_upcie_rte.connection.ipc) {
+		if (xnvme_be_upcie_ipc_client_heap_free(buf)) {
+			XNVME_DEBUG("FAILED: giving back buf(%p)", buf);
+		}
+		return;
+	}
 
 	msg.op = NVME_CPLANE_OP_FREE_BUF;
 	msg.u.buf.offset = (uint64_t)((char *)buf - (char *)g_upcie_rte.connection.heap_base);
@@ -487,6 +508,14 @@ xnvme_be_upcie_cplane_init_connection(uint32_t cplane_id, const char *bdf,
 	int iommu_fd = -1;
 	int index = 0;
 	int sock, err;
+
+	/* A server without the uPCIe device server protocol is asked over nvme_cplane */
+	if (!g_upcie_rte.connection.alive || g_upcie_rte.connection.ipc) {
+		err = xnvme_be_upcie_ipc_client_init_connection(cplane_id, bdf, ctrlr);
+		if ((err != -ENOENT) || g_upcie_rte.connection.alive) {
+			return err;
+		}
+	}
 
 	pthread_mutex_lock(&cplane_sock_lock);
 
@@ -702,6 +731,9 @@ xnvme_be_upcie_cplane_free_qpair_at(struct xnvme_be_upcie_ctrlr *ctrlr, uint32_t
 	if (!ctrlr) {
 		return -EINVAL;
 	}
+	if (g_upcie_rte.connection.ipc) {
+		return xnvme_be_upcie_ipc_client_qpair_free(ctrlr, qid);
+	}
 
 	msg.op = NVME_CPLANE_OP_FREE_IOQPAIR;
 	msg.u.free_ioqpair.qid = qid;
@@ -797,10 +829,19 @@ xnvme_be_upcie_cplane_alloc_qpair(struct xnvme_be_upcie_ctrlr *ctrlr, struct nvm
 				  uint16_t depth)
 {
 	struct nvme_cplane_msg msg = {0};
+	struct nvme_ioqpair allocation;
 	int err;
 
 	if (!qpair || !ctrlr || !ctrlr->bar0) {
 		return -ENOTCONN;
+	}
+	if (g_upcie_rte.connection.ipc) {
+		err = xnvme_be_upcie_ipc_client_qpair_alloc(ctrlr, depth, &allocation);
+		if (err) {
+			XNVME_DEBUG("FAILED: asking for a queue; err(%d)", err);
+			return err;
+		}
+		return cplane_client_qpair_take(ctrlr, &allocation, qpair);
 	}
 
 	msg.op = NVME_CPLANE_OP_ALLOC_IOQPAIR;
@@ -874,12 +915,20 @@ xnvme_be_upcie_cplane_free_qpair(struct xnvme_be_upcie_ctrlr *ctrlr, struct nvme
 	return err;
 }
 
-/* The server never sends unsolicited, so anything readable means it closed */
+/*
+ * A server of nvme_cplane never sends unsolicited, so anything readable means it closed; one of
+ * the uPCIe device server protocol sends notices, which xnvme_be_upcie_ipc_client_server_gone()
+ * takes first
+ */
 static int
 cplane_client_server_gone(int sock)
 {
 	char byte;
 	ssize_t nbytes;
+
+	if (g_upcie_rte.connection.ipc) {
+		return xnvme_be_upcie_ipc_client_server_gone();
+	}
 
 	if (sock < 0) {
 		return 1;
@@ -1049,6 +1098,11 @@ void
 xnvme_be_upcie_cplane_disconnect(void)
 {
 	if (!g_upcie_rte.connection.alive) {
+		return;
+	}
+	if (g_upcie_rte.connection.ipc) {
+		xnvme_be_upcie_ipc_client_disconnect();
+		memset(&g_upcie_rte.connection, 0, sizeof(g_upcie_rte.connection));
 		return;
 	}
 
