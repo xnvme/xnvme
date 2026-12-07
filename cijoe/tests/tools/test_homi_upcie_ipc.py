@@ -142,6 +142,9 @@ def status(s):
     nqpairs = [
         struct.unpack_from("<HHI", rep, nbytes + 8 + i * ctrlr_n)[2] for i in range(nctrlrs)
     ]
+    ndmabufs = [
+        struct.unpack_from("<I", rep, nbytes + 8 + i * ctrlr_n + 8)[0] for i in range(nctrlrs)
+    ] if ctrlr_n >= 12 else None
     at = hdr_n
     devs = []
     for _ in range(ndevs):
@@ -163,6 +166,7 @@ def status(s):
         "nclients": ncl,
         "dmabufs": dmabufs,
         "nqpairs": nqpairs,
+        "ndmabufs": ndmabufs,
     }
 
 
@@ -257,6 +261,77 @@ elif case == "dmabuf":
     assert err == ENOENT, f"a second DMA_UNMAP: error({err})"
     assert status(s)["dmabufs"] == before, "STATUS still lists the dma-buf"
     print("dmabuf mapped")
+
+elif case == "dmabuf-every":
+    nbytes = 2 << 20
+    memfd = os.memfd_create("homi-upcie-ipc", os.MFD_ALLOW_SEALING)
+    os.ftruncate(memfd, nbytes)
+    fcntl.fcntl(memfd, fcntl.F_ADD_SEALS, fcntl.F_SEAL_SHRINK)
+    mem = mmap.mmap(memfd, nbytes)
+    mem[:] = b"\xa5" * nbytes
+    udev = os.open("/dev/udmabuf", os.O_RDWR)
+    create = bytearray(struct.pack("<IIQQ", memfd, 0x01, 0, nbytes))
+    dmabuf = fcntl.ioctl(udev, 0x40187542, create, True)  # UDMABUF_CREATE
+
+    s = connect()
+    err, _, fds = attach(s)
+    assert not err, f"ATTACH: error({err})"
+    heap = mmap.mmap(fds[0], os.fstat(fds[0]).st_size)
+    ndevs = len(status(s)["devs"])
+    if ndevs < 2:
+        print("dmabuf-every one controller")
+        raise SystemExit(0)
+
+    before = status(s)["ndmabufs"]
+    assert before is not None, "STATUS: no count of dma-bufs per controller"
+    body = struct.pack("<IIQQQQIIQ", 56, DMA_MAP_RW_DMABUF_ANY_IOVA, 0, 0, nbytes, 0, 4096, 0, 0)
+    err, rep, _ = ask(s, OP_DMA_MAP, body, fds=[dmabuf])
+    assert not err, f"DMA_MAP of a udmabuf through controller 0: error({err})"
+    iova, region = struct.unpack_from("<Q", rep, 16)[0], struct.unpack_from("<Q", rep, 48)[0]
+    # Whether or not the controllers share an IOMMU domain, each must count the dma-buf
+    mapped = status(s)["ndmabufs"]
+    assert mapped == [n + 1 for n in before], f"dma-bufs per controller {before} -> {mapped}"
+
+    # Read LBA 0 of namespace 1 through each controller into a page of its own; 8 KiB each,
+    # so an LBA with metadata inline crosses into PRP2 rather than past the slot
+    for dev in range(ndevs):
+        if dev:
+            err, _, _ = attach(s, dev)
+            assert not err, f"ATTACH of controller {dev}: error({err})"
+        err, rep = nvme(s, NVME_CTRLR, dev=dev)
+        assert not err, f"CTRLR of controller {dev}: error({err})"
+        stride = 4 << ((struct.unpack_from("<Q", rep)[0] >> 32) & 0xF)
+        err, rep, rfds = ask(s, OP_REGION_INFO, struct.pack("<IIIIQQ", 32, 0, 0, 0, 0, 0), dev)
+        assert not err and rfds, f"REGION_INFO of BAR0 of controller {dev}: error({err})"
+        _, _, _, _, size, offset = struct.unpack_from("<IIIIQQ", rep)
+        bar0 = mmap.mmap(rfds[0], size, offset=offset)
+        err, qp = qpair_alloc(s, 2, dev)
+        assert not err, f"QPAIR_ALLOC on controller {dev}: error({err})"
+        qid, slot = qp["qid"], dev * 8192
+
+        prp1 = iova + slot
+        sqe = struct.pack("<BBHIQQQQIIIIII", 0x02, 0, 1, 1, 0, 0, prp1, prp1 + 4096, 0, 0, 0, 0, 0, 0)
+        heap[qp["sq"] : qp["sq"] + 64] = sqe
+        ctypes.c_uint32.from_buffer(bar0, 0x1000 + 2 * qid * stride).value = 1
+        for _ in range(500):
+            sts = struct.unpack_from("<H", heap, qp["cq"] + 14)[0]
+            if sts & 1:
+                break
+            time.sleep(0.01)
+        else:
+            raise SystemExit(f"controller {dev} qid({qid}): no completion")
+        ctypes.c_uint32.from_buffer(bar0, 0x1000 + (2 * qid + 1) * stride).value = 1
+        assert not (sts >> 1), f"the read on controller {dev} completed with status({sts >> 1:#x})"
+        assert mem[slot : slot + 512] != b"\xa5" * 512, f"controller {dev} wrote nothing"
+        assert not qpair_free(s, qid, dev), f"QPAIR_FREE({qid}) on controller {dev}"
+        bar0.close()
+
+    unmap = struct.pack("<IIQQ", 24, 0, region, 0)
+    err, _, _ = ask(s, OP_DMA_UNMAP, unmap)
+    assert not err, f"DMA_UNMAP: error({err})"
+    after = status(s)["ndmabufs"]
+    assert after == before, f"dma-bufs per controller {before} -> {after} after DMA_UNMAP"
+    print(f"dmabuf-every read through {ndevs} controllers")
 
 elif case == "ctrlr":
     s = connect()
@@ -518,6 +593,29 @@ def test_upcie_ipc_dmabuf_at_an_iova_the_server_chooses(
         pytest.skip(reason="Requires /dev/udmabuf and the dmabuf_import module")
 
     assert "dmabuf mapped" in _run_client(cijoe, homi_id, "dmabuf")
+
+
+@xnvme_parametrize(labels=["pcie"], opts=["be"])
+def test_upcie_ipc_dmabuf_reaches_every_controller(cijoe, device, be_opts, cli_args):
+    """
+    DMA_MAP of a dma-buf through controller 0 makes it reachable by every
+    controller the server serves, at the IOVA the reply gives: STATUS counts it
+    for each controller until DMA_UNMAP, and a read on an I/O queue of each
+    controller lands in the dma-buf. The count fails without the registration
+    through every controller even where the controllers share an IOMMU domain
+    and the reads pass. Host memory through udmabuf, as above.
+    """
+
+    homi_id = _served(cijoe, be_opts)
+
+    err, _ = cijoe.run("test -c /dev/udmabuf && test -c /dev/dmabuf_import")
+    if err:
+        pytest.skip(reason="Requires /dev/udmabuf and the dmabuf_import module")
+
+    out = _run_client(cijoe, homi_id, "dmabuf-every")
+    if "one controller" in out:
+        pytest.skip(reason="Requires a server of two controllers")
+    assert "dmabuf-every read through" in out
 
 
 @xnvme_parametrize(labels=["pcie"], opts=["be"])

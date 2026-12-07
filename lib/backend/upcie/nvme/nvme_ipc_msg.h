@@ -225,10 +225,15 @@ struct nvme_ipc_status_ctrlr {
 	uint16_t ncqa;
 	/** I/O queue pairs the clients hold */
 	uint32_t nqpairs;
+	/** Dma-bufs mapped with UPCIE_IPC_OP_DMA_MAP that the controller reaches */
+	uint32_t ndmabufs;
+	/** Reserved, zero */
+	uint32_t _rsvd;
 };
 
-UPCIE_STATIC_ASSERT(sizeof(struct nvme_ipc_status_ctrlr) == 8, "nvme_ipc_status_ctrlr")
+UPCIE_STATIC_ASSERT(sizeof(struct nvme_ipc_status_ctrlr) == 16, "nvme_ipc_status_ctrlr")
 UPCIE_STATIC_ASSERT(offsetof(struct nvme_ipc_status_ctrlr, nqpairs) == 4, "nvme_ipc_status_ctrlr.nqpairs")
+UPCIE_STATIC_ASSERT(offsetof(struct nvme_ipc_status_ctrlr, ndmabufs) == 8, "nvme_ipc_status_ctrlr.ndmabufs")
 
 /**
  * The domain's blob of the status: an entry per controller, in the order of
