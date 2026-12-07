@@ -400,8 +400,8 @@ xnvme_aisio_cq_advance(XNVME_AISIO_GLOBAL struct xnvme_aisio_queue *queue, uint3
  * 0 rings the submission queue doorbell, each submitting thread finds its completion, and thread
  * 0 rings the completion queue doorbell. 'n' is at most the capacity of the queue.
  *
- * @return 0 on success, a negative value as xnvme_aisio_cq_find() returns, and the status of the
- * completion when it is not success
+ * @return 0 on success and to a thread with no command, 'tid' at or past 'n'; a negative value as
+ * xnvme_aisio_cq_find() returns, and the status of the completion when it is not success
  */
 XNVME_AISIO_FUNC int
 xnvme_aisio_io_group(XNVME_AISIO_GLOBAL struct xnvme_aisio_queue *queue,
@@ -420,13 +420,16 @@ xnvme_aisio_io_group(XNVME_AISIO_GLOBAL struct xnvme_aisio_queue *queue,
 	}
 	if (tid < n) {
 		err = xnvme_aisio_cq_find(queue, n, (uint16_t)tid, &cqe, timeout_ns);
+		if (!err) {
+			err = (int)xnvme_aisio_cqe_status(&cqe);
+		}
 	}
 	XNVME_AISIO_BARRIER();
 	if (!tid && n) {
 		xnvme_aisio_cq_advance(queue, n);
 	}
 
-	return err ? err : (int)xnvme_aisio_cqe_status(&cqe);
+	return err;
 }
 #endif
 
