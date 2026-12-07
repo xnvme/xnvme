@@ -1,3 +1,6 @@
+import os
+import re
+
 import pytest
 
 from ..conftest import get_osname, xnvme_cli_args, xnvme_parametrize
@@ -30,6 +33,24 @@ def test_idfy_ctrlr(cijoe, device, be_opts, cli_args):
 def test_idfy_ns(cijoe, device, be_opts, cli_args):
     err, _ = cijoe.run(f"xnvme test zns idfy-ns {cli_args}")
     assert not err
+
+
+@xnvme_parametrize(labels=["zns"], opts=["be", "admin"])
+def test_idfy_ns_zone_limits(cijoe, device, be_opts, cli_args):
+    if be_opts["admin"] != "block":
+        pytest.skip(reason="only [admin=block] reads the zone limits from sysfs")
+
+    err, idfy = cijoe.run(f"xnvme test zns idfy-ns {cli_args}")
+    assert not err, idfy.output()
+
+    queue = f"/sys/block/{os.path.basename(device['uri'])}/queue"
+    for field, attr in [("mor", "max_open_zones"), ("mar", "max_active_zones")]:
+        err, sysfs = cijoe.run(f"cat {queue}/{attr}")
+        assert not err, sysfs.output()
+
+        nzones = int(sysfs.output().strip())
+        reported = int(re.search(rf"^\s*{field}: (\d+)$", idfy.output(), re.M).group(1))
+        assert reported == (nzones - 1 if nzones else 0xFFFFFFFF), idfy.output()
 
 
 @xnvme_parametrize(labels=["zns"], opts=["be", "admin", "sync"])
