@@ -12,6 +12,21 @@
 #include <xnvme_be_upcie.h>
 
 /**
+ * Connect `conn` to the server at `path` and settle the version, as upcie_ipc_conn_open_as()
+ *
+ * The path lies in a directory anyone may write, and a client maps what the server hands over,
+ * so a server that runs as neither root nor this user is refused.
+ *
+ * @param flags UPCIE_IPC_VERSION_FLAG_OBSERVER to be an observer only, or 0
+ *
+ * @return 0 on success, -EPERM for a server of another user, -EAGAIN when the listener at `path`
+ *         did not take the connection within a second, negative errno as upcie_ipc_conn_open_as()
+ *         otherwise
+ */
+int
+xnvme_be_upcie_ipc_client_conn_open(struct upcie_ipc_conn *conn, const char *path, uint32_t flags);
+
+/**
  * Connect to the server of `homi_id` over the uPCIe device server protocol, attach `bdf`, and map
  * the heap, and with `ctrlr` BAR0 into it
  *
