@@ -131,6 +131,7 @@ fail_efds:
 
 fail:
 	nvme_close(ctrl);
+	free(ctrl);
 	free(ctrlr);
 	return NULL;
 }
@@ -146,6 +147,7 @@ xnvme_be_libvfn_ctrlr_term(void *handle)
 
 	free(ctrlr->efds);
 	nvme_close(ctrlr->ctrl);
+	free(ctrlr->ctrl);
 	free(ctrlr);
 
 	return 0;
