@@ -30,8 +30,9 @@
 #define NVME_REQUEST_POOL_LEN 1024
 
 struct nvme_request {
-	uint16_t cid; ///< The NVMe command identifier
-	uint8_t rsvd[6];
+	uint16_t cid;     ///< The NVMe command identifier
+	uint8_t timedout; ///< Set by nvme_qpair_submit_sync() when it gives up on the command
+	uint8_t rsvd[5];
 
 	void *user;        ///< An arbitrary pointer for caller to pass on to completion
 	uint64_t prp_addr; ///< Use this when constructing command.PRP2
@@ -85,6 +86,7 @@ nvme_request_pool_init(struct nvme_request_pool *pool)
 	pool->top = NVME_REQUEST_POOL_LEN;
 	for (uint16_t i = 0; i < NVME_REQUEST_POOL_LEN; ++i) {
 		pool->reqs[i].cid                          = i;
+		pool->reqs[i].timedout                     = 0;
 		pool->stack[NVME_REQUEST_POOL_LEN - 1 - i] = i;
 	}
 }
@@ -200,6 +202,7 @@ static inline void
 nvme_request_free(struct nvme_request_pool *pool, uint16_t cid)
 {
 	assert(pool->top < NVME_REQUEST_POOL_LEN);
+	pool->reqs[cid].timedout = 0;
 	pool->stack[pool->top++] = cid;
 }
 
