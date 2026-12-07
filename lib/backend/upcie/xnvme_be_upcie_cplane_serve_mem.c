@@ -230,7 +230,7 @@ _registration_lut(struct xnvme_be_upcie_cplane_registration *reg, uint64_t nbyte
 		return err;
 	}
 
-	desc = (void *)((char *)g_upcie_rte.mem.dmem->base_va + offset);
+	desc = (void *)((char *)g_upcie_rte.aspace.mem.dmem.base_va + offset);
 	memcpy(desc, reg->desc, desc_nbytes);
 
 	reg->desc_offset = offset;
@@ -458,7 +458,7 @@ _registration_arithmetic(struct xnvme_be_upcie_cplane_registration *reg, int dma
 			return err;
 		}
 
-		desc = (void *)((char *)g_upcie_rte.mem.dmem->base_va + offset);
+		desc = (void *)((char *)g_upcie_rte.aspace.mem.dmem.base_va + offset);
 		hostmem_shared_desc_fill_arithmetic(desc, nbytes, iova_base);
 
 		region->phys0 = phys[0];
@@ -568,7 +568,7 @@ _registration_map_file(struct xnvme_be_upcie_cplane_registration *reg, int dmabu
 		iommufd_ioas_unmap(&g_upcie_rte.aspace.iommufd, iova, nbytes);
 		return err;
 	}
-	desc = (void *)((char *)g_upcie_rte.mem.dmem->base_va + offset);
+	desc = (void *)((char *)g_upcie_rte.aspace.mem.dmem.base_va + offset);
 	hostmem_shared_desc_fill_arithmetic(desc, nbytes, iova);
 
 	map->st_dev = st.st_dev;

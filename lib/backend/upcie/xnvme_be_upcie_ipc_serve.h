@@ -10,6 +10,7 @@
 
 #ifdef XNVME_BE_UPCIE_ENABLED
 #include <poll.h>
+#include <xnvme_be_upcie.h>
 
 /**
  * Where a server of the given identifier listens for clients of the uPCIe device server protocol
@@ -54,6 +55,46 @@ xnvme_be_upcie_ipc_serve_counts(uint32_t dev_index, uint32_t *nclients, uint32_t
 /**
  * Disconnect every client, release what they held, and stop listening
  */
+/**
+ * Serve the controllers of this process's own clients: no socket and no controller threads
+ *
+ * The heap and the address space must be up. Add controllers with
+ * xnvme_be_upcie_ipc_serve_ctrlr_add() and connect with xnvme_be_upcie_ipc_serve_connect_local().
+ *
+ * @return 0 on success, -EBUSY when a server runs, negative errno on error
+ */
+int
+xnvme_be_upcie_ipc_serve_local_start(void);
+
+/**
+ * Serve `ctrl`, opened by this process, under the lowest free device index
+ *
+ * @return The device index, negative errno on error
+ */
+int
+xnvme_be_upcie_ipc_serve_ctrlr_add(struct nvme_controller *ctrl, const char *uri);
+
+/**
+ * Stop serving the controller at `dev_index`; the caller shuts it down first and closes it after
+ *
+ * @return 0 on success, -EBUSY while a client holds queue pairs on it, -ENODEV for an index
+ *         without a controller
+ */
+int
+xnvme_be_upcie_ipc_serve_ctrlr_remove(uint32_t dev_index);
+
+/**
+ * Connect `conn` to the server of xnvme_be_upcie_ipc_serve_local_start(); its requests step it
+ *
+ * @return 0 on success, -ENOTCONN when no such server runs, negative errno on error
+ */
+int
+xnvme_be_upcie_ipc_serve_connect_local(struct upcie_ipc_conn *conn);
+
+/** Close `conn` and step the server so that it releases what the connection held */
+void
+xnvme_be_upcie_ipc_serve_disconnect_local(struct upcie_ipc_conn *conn);
+
 void
 xnvme_be_upcie_ipc_serve_stop(void);
 

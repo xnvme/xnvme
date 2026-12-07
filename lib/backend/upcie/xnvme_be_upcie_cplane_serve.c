@@ -92,28 +92,38 @@ xnvme_be_upcie_cplane_serve_post(int devidx, void (*fn)(void *arg, struct xnvme_
 }
 
 int
-xnvme_be_upcie_cplane_serve_admin_cmd(struct xnvme_dev *dev, void *cmd, void *cpl)
+xnvme_be_upcie_ctrl_admin_sync(struct nvme_controller *ctrl, void *cmd, void *cpl)
 {
-	struct xnvme_be_upcie_state *state;
-	struct nvme_controller *ctrl;
 	int err;
 
-	if (!dev || !cmd || !cpl) {
+	if (!ctrl || !cmd || !cpl) {
 		return -EINVAL;
 	}
 
-	state = &xnvme_be_state(dev)->upcie_state;
-	ctrl = state->ctrlr->ctrl;
-
-	/* As xnvme_be_upcie_sync_cmd_admin() does, since queue setup shares the queue */
-	xnvme_lock();
 	err = nvme_qpair_submit_sync(&ctrl->aq, cmd, ctrl->base.admin_timeout_ms, cpl);
-	xnvme_unlock();
 
 	/* A refused command completed, and the status says so; not an error here */
 	if ((err == -EIO) && (((struct nvme_completion *)cpl)->status & 0x1FE)) {
 		return 0;
 	}
+
+	return err;
+}
+
+int
+xnvme_be_upcie_cplane_serve_admin_cmd(struct xnvme_dev *dev, void *cmd, void *cpl)
+{
+	int err;
+
+	if (!dev) {
+		return -EINVAL;
+	}
+
+	/* As xnvme_be_upcie_sync_cmd_admin() does, since queue setup shares the queue */
+	xnvme_lock();
+	err = xnvme_be_upcie_ctrl_admin_sync(xnvme_be_state(dev)->upcie_state.ctrlr->ctrl, cmd,
+					     cpl);
+	xnvme_unlock();
 
 	return err;
 }
