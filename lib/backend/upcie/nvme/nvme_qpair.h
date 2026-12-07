@@ -120,7 +120,7 @@ nvme_qpair_info_init(struct nvme_qpair_info *info, uint64_t cap, uint32_t cc, ui
  * @param cpl Completion when one is reaped
  * @param timeout_ms Timeout in milliseconds
  *
- * @return Pointer to a valid completion, or NULL on timeout.
+ * @return 0 when a completion was reaped into cpl, -EAGAIN when none arrived within timeout_ms.
  */
 static inline int
 nvme_qpair_reap_cpl(struct nvme_qpair *qp, int timeout_ms, struct nvme_completion *cpl)
@@ -211,7 +211,9 @@ nvme_qpair_enqueue(struct nvme_qpair *qp, struct nvme_command *cmd)
  * @param timeout_ms Timeout in milliseconds to wait for command completion.
  * @param cpl        Pointer to a completion structure to receive the result.
  *
- * @return On success 0 is returned. On error, negative errno is returned to indicate the error.
+ * @return On success 0 is returned. On error, negative errno is returned to indicate the error:
+ * -EAGAIN when no completion arrives within timeout_ms, -EIO when the completion reports an error.
+ * After -EAGAIN the request stays allocated, as the command may still complete.
  */
 static inline int
 nvme_qpair_submit_sync(struct nvme_qpair *qp, struct nvme_command *cmd, int timeout_ms,
@@ -229,14 +231,14 @@ nvme_qpair_submit_sync(struct nvme_qpair *qp, struct nvme_command *cmd, int time
 
 	err = nvme_qpair_enqueue(qp, cmd);
 	if (err) {
-		return -err;
+		return err;
 	}
 
 	nvme_qpair_sqdb_update(qp);
 
 	err = nvme_qpair_reap_cpl(qp, timeout_ms, cpl);
 	if (err) {
-		return -err;
+		return err;
 	}
 
 	nvme_request_free(qp->rpool, req->cid);
