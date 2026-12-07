@@ -6,6 +6,9 @@
  * I/O through a dma-buf that vfio-pci exports of another device's BAR; writes the first bytes of
  * the namespace. Needs the exporter on vfio-pci and iommufd mapping its dma-bufs (Linux 6.19).
  */
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE // upcie.h: memfd seals, struct ucred and pipe2()
+#endif
 #include <limits.h>
 #include <libxnvme.h>
 #include <upcie/upcie.h>
