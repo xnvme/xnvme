@@ -27,11 +27,6 @@ _dev_check(struct xnvme_dev *dev)
 	if (!dev || strcmp(dev->be.attr.name, "upcie")) {
 		return -ENOSYS;
 	}
-	if (g_upcie_rte.connection.alive && !g_upcie_rte.connection.ipc) {
-		XNVME_DEBUG("FAILED: the controller is served over nvme_cplane");
-		return -ENOTSUP;
-	}
-
 	return 0;
 }
 

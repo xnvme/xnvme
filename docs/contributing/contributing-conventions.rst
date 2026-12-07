@@ -259,7 +259,7 @@ include path.
   - code a file outside the directory uses, so the headers it needs stay in
     the directory, such as ``xnvme_be_linux_uapi.c`` for ``xnvme_libconf.c``
   - a part of one implementation of a hundred lines or more, such as
-    ``xnvme_be_upcie_cplane_serve_conn.c`` and ``xnvme_be_upcie_cplane_share.c``
+    ``xnvme_be_upcie_cplane_serve_mem.c`` and ``xnvme_be_upcie_ipc_serve.c``
     of the cplane server
   - the functions of the public API a backend implements, such as
     ``xnvme_cplane_serve()`` in ``xnvme_be_upcie_cplane_serve.c``

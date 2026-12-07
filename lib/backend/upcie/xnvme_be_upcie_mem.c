@@ -192,213 +192,6 @@ _desc_matches(struct dmamem *dmem, void *vaddr, const struct hostmem_shared_desc
 	       (addr == dmamem_va_to_iova(dmem, vaddr));
 }
 
-int
-xnvme_be_upcie_dmem_from_desc(struct dmamem *dmem, void *base,
-			      const struct hostmem_shared_desc *desc, enum dmamem_backing backing,
-			      uint32_t page_size)
-{
-	int err;
-
-	if (!dmem || !base || !desc || !xnvme_is_pow2(page_size)) {
-		return -EINVAL;
-	}
-	if (desc->version != HOSTMEM_SHARED_DESC_VERSION) {
-		XNVME_DEBUG("FAILED: description version(%u), expected(%u)", desc->version,
-			    HOSTMEM_SHARED_DESC_VERSION);
-		return -EPROTO;
-	}
-
-	memset(dmem, 0, sizeof(*dmem));
-
-	err = dmamem_registry_init(&dmem->registry, page_size, xnvme_be_upcie_va_bits(), NULL,
-				   NULL, NULL, NULL);
-	if (err) {
-		XNVME_DEBUG("FAILED: dmamem_registry_init(); err(%d)", err);
-		return err;
-	}
-
-	err = _adopt_desc(dmem, base, desc, page_size);
-	if (err) {
-		XNVME_DEBUG("FAILED: adopting the heap description; err(%d)", err);
-		dmamem_registry_term(&dmem->registry);
-		return err;
-	}
-
-	dmem->fd = -1;
-	dmem->cpu_va = (backing == DMAMEM_BACKING_HOSTMEM) ? base : NULL;
-	dmem->base_va = base;
-	dmem->size = desc->nbytes;
-	dmem->backing = backing;
-	dmem->translator = DMAMEM_XLATE_LUT;
-	dmem->owned = 0;
-
-	return 0;
-}
-
-static struct {
-	struct {
-		struct dmamem *dmem;
-		void *vaddr;
-		struct xnvme_be_upcie_ctrlr *ctrlr;
-		uint64_t offset;
-	} *entries;
-	int count;
-	int capacity;
-} g_served_regs;
-
-static int
-_served_regs_add(struct dmamem *dmem, void *vaddr, struct xnvme_be_upcie_ctrlr *ctrlr,
-		 uint64_t offset)
-{
-	if (g_served_regs.count == g_served_regs.capacity) {
-		int capacity = g_served_regs.capacity ? 2 * g_served_regs.capacity : 16;
-		void *grown = realloc(g_served_regs.entries,
-				      (size_t)capacity * sizeof(*g_served_regs.entries));
-
-		if (!grown) {
-			return -ENOMEM;
-		}
-		g_served_regs.entries = grown;
-		g_served_regs.capacity = capacity;
-	}
-
-	g_served_regs.entries[g_served_regs.count].dmem = dmem;
-	g_served_regs.entries[g_served_regs.count].vaddr = vaddr;
-	g_served_regs.entries[g_served_regs.count].ctrlr = ctrlr;
-	g_served_regs.entries[g_served_regs.count].offset = offset;
-	g_served_regs.count++;
-
-	return 0;
-}
-
-static int
-_served_regs_find(void *vaddr, struct xnvme_be_upcie_ctrlr *ctrlr)
-{
-	for (int i = 0; i < g_served_regs.count; ++i) {
-		if ((g_served_regs.entries[i].vaddr == vaddr) &&
-		    (g_served_regs.entries[i].ctrlr == ctrlr)) {
-			return i;
-		}
-	}
-
-	return -1;
-}
-
-static int
-_served_regs_find_dmem(const struct dmamem *dmem, const void *vaddr)
-{
-	for (int i = 0; i < g_served_regs.count; ++i) {
-		if ((g_served_regs.entries[i].dmem == dmem) &&
-		    (g_served_regs.entries[i].vaddr == vaddr)) {
-			return i;
-		}
-	}
-
-	return -1;
-}
-
-int
-xnvme_be_upcie_served_mem_reaches(struct xnvme_be_upcie_ctrlr *ctrlr, void *vaddr)
-{
-	return _served_regs_find(vaddr, ctrlr) >= 0;
-}
-
-int
-xnvme_be_upcie_served_mem_map(struct dmamem *dmem, struct xnvme_be_upcie_ctrlr *ctrlr,
-			      int dmabuf_fd, void *vaddr, size_t nbytes, uint32_t page_size)
-{
-	const struct hostmem_shared_desc *desc = NULL;
-	uint64_t offset = 0;
-	int adopted, err;
-
-	if (!dmem || !ctrlr || (dmabuf_fd < 0) || !vaddr || !nbytes || !page_size) {
-		return -EINVAL;
-	}
-	if (dmem->translator != DMAMEM_XLATE_LUT) {
-		return -EOPNOTSUPP;
-	}
-	if (((uintptr_t)vaddr & (page_size - 1)) || (nbytes & (page_size - 1))) {
-		XNVME_DEBUG("FAILED: vaddr(%p) nbytes(%zu) not aligned to page_size(%u)", vaddr,
-			    nbytes, page_size);
-		return -EINVAL;
-	}
-
-	err = xnvme_be_upcie_cplane_register_client_mem(ctrlr, dmabuf_fd, nbytes, page_size, &desc,
-							&offset);
-	if (err) {
-		XNVME_DEBUG("FAILED: registering %zu bytes with the server; err(%d)", nbytes, err);
-		return err;
-	}
-
-	/* The server installs a dma-buf at one IOVA for every controller, so the table has it.
-	 * Another dma-buf of the same memory may get another IOVA; a vaddr has one translation. */
-	adopted = _served_regs_find_dmem(dmem, vaddr) >= 0;
-	if (adopted) {
-		err = _desc_matches(dmem, vaddr, desc, page_size) ? 0 : -EBUSY;
-	} else {
-		err = _adopt_desc(dmem, vaddr, desc, page_size);
-	}
-	if (!err) {
-		err = _served_regs_add(dmem, vaddr, ctrlr, offset);
-		if (err && !adopted) {
-			dmamem_registry_remove(&dmem->registry, vaddr);
-		}
-	}
-
-	if (err) {
-		XNVME_DEBUG("FAILED: adopting the registration; err(%d)", err);
-		xnvme_be_upcie_cplane_unregister_client_mem(ctrlr, offset);
-	}
-
-	return err;
-}
-
-static int
-_served_regs_unmap_at(struct dmamem *dmem, int at)
-{
-	struct xnvme_be_upcie_ctrlr *ctrlr = g_served_regs.entries[at].ctrlr;
-	void *vaddr = g_served_regs.entries[at].vaddr;
-	uint64_t offset = g_served_regs.entries[at].offset;
-	int err;
-
-	g_served_regs.entries[at] = g_served_regs.entries[--g_served_regs.count];
-	if (_served_regs_find_dmem(dmem, vaddr) < 0) {
-		dmamem_registry_remove(&dmem->registry, vaddr);
-	}
-
-	err = xnvme_be_upcie_cplane_unregister_client_mem(ctrlr, offset);
-	if (err) {
-		XNVME_DEBUG("FAILED: the server kept the registration; err(%d)", err);
-	}
-
-	return err;
-}
-
-int
-xnvme_be_upcie_served_mem_unmap(struct dmamem *dmem, void *vaddr)
-{
-	int found = 0, err = 0;
-
-	if (!dmem || !vaddr) {
-		return -EINVAL;
-	}
-
-	for (int at = g_served_regs.count - 1; at >= 0; --at) {
-		int ret;
-
-		if ((g_served_regs.entries[at].dmem != dmem) ||
-		    (g_served_regs.entries[at].vaddr != vaddr)) {
-			continue;
-		}
-
-		found = 1;
-		ret = _served_regs_unmap_at(dmem, at);
-		err = err ? err : ret;
-	}
-
-	return found ? err : -EINVAL;
-}
-
 static struct dmamem g_dmabuf_dmem;
 
 /* Unlink a registration, closing the dma-buf a registration of g_dmabuf_dmem keeps in 'priv' */
@@ -409,27 +202,6 @@ _reg_remove(const struct dmamem *dmem, struct xnvme_buf_reg *reg)
 		close((int)(reg->priv - 1));
 	}
 	xnvme_buf_reg_remove(reg);
-}
-
-void
-xnvme_be_upcie_served_mem_unmap_all(struct dmamem *dmem, struct xnvme_be_upcie_ctrlr *ctrlr)
-{
-	struct xnvme_buf_reg *reg;
-
-	for (int at = g_served_regs.count - 1; at >= 0; --at) {
-		void *vaddr = g_served_regs.entries[at].vaddr;
-
-		if ((g_served_regs.entries[at].dmem != dmem) ||
-		    (ctrlr && (g_served_regs.entries[at].ctrlr != ctrlr))) {
-			continue;
-		}
-
-		_served_regs_unmap_at(dmem, at);
-		if ((_served_regs_find_dmem(dmem, vaddr) < 0) &&
-		    !xnvme_buf_reg_find(dmem, vaddr, 1, &reg)) {
-			_reg_remove(dmem, reg);
-		}
-	}
 }
 
 static int
@@ -519,21 +291,17 @@ _heap_at_va(void)
 }
 
 int
-xnvme_be_upcie_mem_map_iommu(struct nvme_cplane_iommu_handle *iommu)
+xnvme_be_upcie_mem_map_iommu(struct nvme_iommu_handle *iommu)
 {
 	if (!_heap_at_va()) {
 		return 0;
-	}
-	if (g_upcie_rte.connection.alive) {
-		*iommu = g_upcie_rte.connection.iommu;
-		return iommu->kind != NVME_CPLANE_IOMMU_NONE;
 	}
 
 	switch (g_upcie_rte.mode) {
 	case XNVME_BE_UPCIE_MODE_VFIO_CDEV:
 		iommu->fd = g_upcie_rte.aspace.iommufd.fd;
 		iommu->ioas_id = g_upcie_rte.aspace.iommufd.ioas_id;
-		iommu->kind = NVME_CPLANE_IOMMU_IOMMUFD;
+		iommu->kind = NVME_IOMMU_IOMMUFD;
 		return 1;
 
 	case XNVME_BE_UPCIE_MODE_VFIO_TYPE1:
@@ -542,7 +310,7 @@ xnvme_be_upcie_mem_map_iommu(struct nvme_cplane_iommu_handle *iommu)
 		}
 		iommu->fd = g_upcie_rte.aspace.container.fd;
 		iommu->ioas_id = 0;
-		iommu->kind = NVME_CPLANE_IOMMU_TYPE1;
+		iommu->kind = NVME_IOMMU_TYPE1;
 		return 1;
 
 	default:
@@ -566,11 +334,11 @@ enum _map_via {
 };
 
 static enum _map_via
-_map_via(struct nvme_cplane_iommu_handle *iommu)
+_map_via(struct nvme_iommu_handle *iommu)
 {
 	const struct dmamem *dmem = g_upcie_rte.mem.dmem;
 
-	if (g_upcie_rte.connection.ipc) {
+	if (g_upcie_rte.connection.alive) {
 		return _MAP_VIA_IPC;
 	}
 	if (xnvme_be_upcie_mem_map_iommu(iommu)) {
@@ -587,11 +355,11 @@ _map_via(struct nvme_cplane_iommu_handle *iommu)
 static int
 _map(void *vaddr, size_t nbytes)
 {
-	struct nvme_cplane_iommu_handle iommu;
+	struct nvme_iommu_handle iommu;
 
 	switch (_map_via(&iommu)) {
 	case _MAP_VIA_IOMMU:
-		return nvme_cplane_iommu_map(&iommu, vaddr, nbytes, (uint64_t)vaddr);
+		return nvme_iommu_map(&iommu, vaddr, nbytes, (uint64_t)vaddr);
 
 	case _MAP_VIA_REGISTRY:
 		return xnvme_be_upcie_dmamem_map(g_upcie_rte.mem.dmem, vaddr, nbytes, NULL);
@@ -609,11 +377,11 @@ _map(void *vaddr, size_t nbytes)
 static int
 _unmap(void *vaddr, size_t nbytes)
 {
-	struct nvme_cplane_iommu_handle iommu;
+	struct nvme_iommu_handle iommu;
 
 	switch (_map_via(&iommu)) {
 	case _MAP_VIA_IOMMU:
-		return nvme_cplane_iommu_unmap(&iommu, (uint64_t)vaddr, nbytes);
+		return nvme_iommu_unmap(&iommu, (uint64_t)vaddr, nbytes);
 
 	case _MAP_VIA_REGISTRY:
 		return xnvme_be_upcie_dmamem_unmap(g_upcie_rte.mem.dmem, vaddr);
@@ -644,11 +412,11 @@ xnvme_be_upcie_buf_regs_term(void)
 
 /* The smallest page the IOMMU maps, where larger than the CPU's */
 static int
-_iommu_pagesize(const struct nvme_cplane_iommu_handle *iommu, size_t *pagesize)
+_iommu_pagesize(const struct nvme_iommu_handle *iommu, size_t *pagesize)
 {
 	uint64_t granule = 0;
 
-	if (iommu->kind == NVME_CPLANE_IOMMU_TYPE1) {
+	if (iommu->kind == NVME_IOMMU_TYPE1) {
 		struct vfio_container container = {.fd = iommu->fd};
 		struct vfio_iommu_type1_info info;
 
@@ -683,7 +451,7 @@ _iommu_pagesize(const struct nvme_cplane_iommu_handle *iommu, size_t *pagesize)
 static int
 xnvme_be_upcie_buf_get_alignment(const struct xnvme_dev *XNVME_UNUSED(dev), size_t *align)
 {
-	struct nvme_cplane_iommu_handle iommu;
+	struct nvme_iommu_handle iommu;
 
 	switch (_map_via(&iommu)) {
 	case _MAP_VIA_NONE:
@@ -730,7 +498,7 @@ static int
 xnvme_be_upcie_buf_register(const struct xnvme_dev *dev, void *vaddr, size_t nbytes)
 {
 	struct dmamem *dmem = g_upcie_rte.mem.dmem;
-	struct nvme_cplane_iommu_handle iommu;
+	struct nvme_iommu_handle iommu;
 	const enum _map_via via = _map_via(&iommu);
 	size_t align;
 	int err;
@@ -1011,14 +779,8 @@ _local_unmap_at(int at)
 static int
 _dmabuf_map(const struct xnvme_dev *dev, int fd, void *vaddr, size_t nbytes)
 {
-	const struct xnvme_be_upcie_state *state = &xnvme_be_state(dev)->upcie_state;
-
-	if (g_upcie_rte.connection.ipc) {
-		return xnvme_be_upcie_ipc_client_register(vaddr, nbytes, fd);
-	}
 	if (g_upcie_rte.connection.alive) {
-		return xnvme_be_upcie_served_mem_map(&g_dmabuf_dmem, state->ctrlr, fd, vaddr,
-						     nbytes, 4096);
+		return xnvme_be_upcie_ipc_client_register(vaddr, nbytes, fd);
 	}
 
 	return _local_map(dev, fd, vaddr, nbytes);
@@ -1030,11 +792,8 @@ _dmabuf_reaches(const struct xnvme_dev *dev, void *vaddr)
 	const struct xnvme_be_upcie_state *state = &xnvme_be_state(dev)->upcie_state;
 
 	/* The server of the uPCIe device server protocol maps it for every controller it serves */
-	if (g_upcie_rte.connection.ipc) {
-		return 1;
-	}
 	if (g_upcie_rte.connection.alive) {
-		return xnvme_be_upcie_served_mem_reaches(state->ctrlr, vaddr);
+		return 1;
 	}
 
 	return _local_find(vaddr, state->ctrlr) >= 0;
@@ -1045,11 +804,8 @@ _dmabuf_unmap(void *vaddr)
 {
 	int at;
 
-	if (g_upcie_rte.connection.ipc) {
-		return xnvme_be_upcie_ipc_client_unregister(vaddr);
-	}
 	if (g_upcie_rte.connection.alive) {
-		return xnvme_be_upcie_served_mem_unmap(&g_dmabuf_dmem, vaddr);
+		return xnvme_be_upcie_ipc_client_unregister(vaddr);
 	}
 
 	while ((at = _local_find(vaddr, NULL)) >= 0) {
@@ -1068,9 +824,6 @@ xnvme_be_upcie_dmabufs_term(struct xnvme_be_upcie_ctrlr *ctrlr)
 		return;
 	}
 
-	if (g_upcie_rte.connection.alive) {
-		xnvme_be_upcie_served_mem_unmap_all(&g_dmabuf_dmem, ctrlr);
-	}
 	for (int at = 0; at < g_dmabuf_local.capacity; ++at) {
 		void *vaddr = g_dmabuf_local.entries[at].vaddr;
 

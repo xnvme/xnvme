@@ -19,7 +19,7 @@
 #include "nvme/nvme_qid.h"
 #include "nvme/nvme_qpair.h"
 #include "nvme/nvme_controller.h"
-#include "nvme/nvme_cplane.h"
+#include "nvme/nvme_iommu.h"
 #include "nvme/nvme_ipc_msg.h"
 #include "nvme/nvme_server.h"
 
@@ -140,7 +140,7 @@ xnvme_be_upcie_ctrlr_qpair_delete_id(struct xnvme_dev *dev, uint32_t qid);
  * what was set up and in the reverse order.
  */
 struct xnvme_be_upcie_rte_mem {
-	struct dmamem *dmem; ///< The address space's memory, or connection.dmem in a client
+	struct dmamem *dmem; ///< The address space's memory, or the server's heap in a client
 	struct dmamem_heap heap;
 	int dmem_alive; ///< Whether dmem is set
 	int heap_alive; ///< Whether heap is initialized
@@ -152,20 +152,13 @@ struct xnvme_be_upcie_rte_mem {
 };
 
 /**
- * This process's view of a runtime another process owns; zeroed in the owner
- *
- * `sock` is the one connection to the server, for every controller this process uses, since
- * each request names its controller. The server releases what this process holds when the
- * socket closes.
+ * This process's view of a server's runtime, over the connection xnvme_be_upcie_ipc_client.c
+ * holds; zeroed in a process that holds its controllers without a server
  */
 struct xnvme_be_upcie_rte_connection {
 	int alive;            ///< Whether this process is a client of a server
-	int ipc;              ///< Whether over the uPCIe device server protocol
 	void *heap_base;      ///< This process's mapping of the server's heap
 	uint64_t heap_nbytes; ///< How much of it
-	int sock;             ///< To the server over nvme_cplane; 0 when not connected that way
-	struct nvme_cplane_iommu_handle iommu; ///< The server's, where the heap sits at its IOVA
-	struct dmamem dmem;                    ///< The server's heap, as this process maps it
 };
 
 /**
@@ -276,29 +269,6 @@ xnvme_be_upcie_dmamem_map(struct dmamem *dmem, void *vaddr, size_t nbytes, uint6
 int
 xnvme_be_upcie_dmamem_unmap(struct dmamem *dmem, void *vaddr);
 
-/** Build a dmamem over a region the server described; the caller runs dmamem_destroy() on it */
-int
-xnvme_be_upcie_dmem_from_desc(struct dmamem *dmem, void *base,
-			      const struct hostmem_shared_desc *desc, enum dmamem_backing backing,
-			      uint32_t page_size);
-
-/** Register `dmabuf_fd` with the server of `ctrlr`; the caller closes the descriptor afterwards */
-int
-xnvme_be_upcie_served_mem_map(struct dmamem *dmem, struct xnvme_be_upcie_ctrlr *ctrlr,
-			      int dmabuf_fd, void *vaddr, size_t nbytes, uint32_t page_size);
-
-/** Give back the registrations of `vaddr` with the server, through every controller */
-int
-xnvme_be_upcie_served_mem_unmap(struct dmamem *dmem, void *vaddr);
-
-/** Whether `vaddr` is registered with the server through `ctrlr` */
-int
-xnvme_be_upcie_served_mem_reaches(struct xnvme_be_upcie_ctrlr *ctrlr, void *vaddr);
-
-/** Give back the registrations of `dmem` with the server, those made through `ctrlr` or all */
-void
-xnvme_be_upcie_served_mem_unmap_all(struct dmamem *dmem, struct xnvme_be_upcie_ctrlr *ctrlr);
-
 struct xnvme_buf_reg;
 
 /**
@@ -356,7 +326,7 @@ xnvme_be_upcie_buf_reg_unref(struct dmamem *dmem, uint64_t heap, size_t heap_nby
  * IOAS or container or the server's, 0 otherwise
  */
 int
-xnvme_be_upcie_mem_map_iommu(struct nvme_cplane_iommu_handle *iommu);
+xnvme_be_upcie_mem_map_iommu(struct nvme_iommu_handle *iommu);
 
 /** Unregister what is still registered; the IOAS or the connection holding it is going away */
 void

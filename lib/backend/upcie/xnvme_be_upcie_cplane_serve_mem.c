@@ -635,7 +635,7 @@ _xnvme_be_upcie_cplane_serve_register_mem(int dmabuf_fd, uint64_t nbytes, uint32
 
 	/* Detaching closes the descriptor the import holds, and the caller still owns
 	 * dmabuf_fd; sharing one number lets the detach close whatever reused it.
-	 * Close-on-exec as received, see nvme_cplane_msg_recv_flags() */
+	 * Close-on-exec, as a descriptor received over the socket is */
 	import_fd = fcntl(dmabuf_fd, F_DUPFD_CLOEXEC, 0);
 	if (import_fd < 0) {
 		return -errno;

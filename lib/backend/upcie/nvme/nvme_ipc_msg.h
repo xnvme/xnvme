@@ -25,8 +25,7 @@
  * the server, so a server implementing the domain answers them only for a
  * client in UPCIE_IPC_ARRANGEMENT_DELEGATED.
  *
- * What the operations of nvme_cplane.h did otherwise, the protocol does for
- * every domain. A client attaches with UPCIE_IPC_OP_ATTACH and maps BAR0 from
+ * The rest, the protocol does for every domain. A client attaches with UPCIE_IPC_OP_ATTACH and maps BAR0 from
  * the descriptor of UPCIE_IPC_OP_DEVICE_GET_REGION_INFO. It takes memory from
  * the heap with UPCIE_IPC_OP_HEAP_ALLOC, and makes its own memory reachable
  * with UPCIE_IPC_OP_DMA_MAP or UPCIE_IPC_OP_MAP_REPORT. The status of

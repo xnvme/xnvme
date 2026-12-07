@@ -12,50 +12,11 @@
 #include <xnvme_be_upcie.h>
 
 /**
- * Write the socket path clients of `cplane_id` connect to into `path`
- */
-void
-xnvme_be_upcie_cplane_socket_path(uint32_t cplane_id, char *path, size_t nbytes);
-
-/**
- * Connect to the server at `path`
+ * Connect to the server of `cplane_id` and map the heap and the BAR0 of `bdf` into `ctrlr`, as
+ * xnvme_be_upcie_ipc_client_init_connection()
  *
- * @return A connected socket the caller closes, -ENOENT when nobody serves
- * `path`, or another negative errno
- */
-int
-xnvme_be_upcie_cplane_connect(const char *path);
-
-/**
- * Check that the process at the other end of `sock` runs as this user
- *
- * The socket is the whole boundary: a server submits what a client sends, and a
- * client maps what a server hands over, so either side refuses a peer of
- * another user.
- *
- * @param sock A connected socket
- * @param root_ok Non-zero to accept a peer running as root as well
- *
- * @return 0 when the peer may be trusted, -EPERM when it runs as another user,
- * or another negative errno
- */
-int
-xnvme_be_upcie_cplane_peer_check(int sock, int root_ok);
-
-/**
- * Ask the server on `sock` about the controller at `index`; the reply lands in `msg`
- *
- * @return 0 on success, the server's result when it refused (-ERANGE past the
- * last controller), negative errno on error
- */
-int
-xnvme_be_upcie_cplane_ask_status(int sock, uint32_t index, struct nvme_cplane_msg *msg);
-
-/**
- * Connect to the runtime of `cplane_id` and map the heap and the BAR0 of `bdf` into `ctrlr`
- *
- * @param bdf The controller wanted, or NULL to map the heap alone
- * @param ctrlr Filled when `bdf` is given
+ * @param bdf The controller wanted
+ * @param ctrlr Filled on success, or NULL to attach `bdf` and map the heap alone
  *
  * @return 0 on success, -ENOENT when nobody serves `cplane_id`, -ENODEV when the
  * server does not hold `bdf`, another negative errno on error
@@ -73,19 +34,10 @@ int
 xnvme_be_upcie_cplane_ctrlr_from_base(struct xnvme_be_upcie_ctrlr *ctrlr);
 
 /**
- * Unmap the heap and close the runtime's socket, which releases what this process held
+ * Close the connection to the server, which releases what this process held
  */
 void
 xnvme_be_upcie_cplane_disconnect(void);
-
-int
-xnvme_be_upcie_cplane_register_client_mem(struct xnvme_be_upcie_ctrlr *ctrlr, int dmabuf_fd,
-					  uint64_t nbytes, uint32_t page_size,
-					  const struct hostmem_shared_desc **desc_out,
-					  uint64_t *offset_out);
-
-int
-xnvme_be_upcie_cplane_unregister_client_mem(struct xnvme_be_upcie_ctrlr *ctrlr, uint64_t offset);
 
 int
 xnvme_be_upcie_cplane_free_qpair_at(struct xnvme_be_upcie_ctrlr *ctrlr, uint32_t qid);
@@ -103,8 +55,7 @@ xnvme_be_upcie_cplane_alloc_qpair(struct xnvme_be_upcie_ctrlr *ctrlr, struct nvm
  * As xnvme_be_upcie_cplane_alloc_qpair(), with the SQ at `sq` and the CQ at `cq`, NULL for the
  * heap; `qpair` points at the stand-ins in the heap, which the caller replaces
  *
- * @return 0 on success, -ENOTSUP over nvme_cplane, negative errno as
- * xnvme_be_upcie_ipc_client_qpair_alloc_at()
+ * @return 0 on success, negative errno as xnvme_be_upcie_ipc_client_qpair_alloc_at()
  */
 int
 xnvme_be_upcie_cplane_alloc_qpair_at(struct xnvme_be_upcie_ctrlr *ctrlr, struct nvme_qpair *qpair,
@@ -123,7 +74,7 @@ int
 xnvme_be_upcie_cplane_sync_cmd_admin(struct xnvme_cmd_ctx *ctx, void *dbuf, size_t dbuf_nbytes);
 
 /**
- * Allocate `nbytes` of the server's heap through the socket of `ctrlr`
+ * Allocate `nbytes` of the server's heap
  *
  * @return The buffer on success, NULL with errno set on error
  */
@@ -140,7 +91,7 @@ xnvme_be_upcie_cplane_buf_free(struct xnvme_be_upcie_ctrlr *ctrlr, void *buf);
  * What a client's poke that reaped nothing does
  *
  * A server shutting down deletes its clients' queues without completing what is in flight
- * on them. Once the socket says the server is gone and the command timeout has passed,
+ * on them. Once the connection says the server is gone and the command timeout has passed,
  * this completes those commands as aborted, so a caller draining the queue returns.
  *
  * @return How many commands it completed
