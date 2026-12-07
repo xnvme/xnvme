@@ -152,6 +152,99 @@ test_buf_alloc_free_threads(struct xnvme_cli *cli)
 	return 0;
 }
 
+#define FILL_NBYTES 4096UL
+#define FILL_LARGE_NBYTES ((1UL << 20) + FILL_NBYTES)
+#define FILL_MAX (1UL << 22)
+
+/* Allocate buffers of FILL_NBYTES until the heap is full, adding them to bufs */
+static int
+fill(struct xnvme_dev *dev, void **bufs, size_t *nbufs)
+{
+	*nbufs = 0;
+	for (;;) {
+		void *buf;
+
+		errno = 0;
+		buf = xnvme_buf_alloc(dev, FILL_NBYTES);
+		if (!buf) {
+			if (errno != ENOMEM) {
+				xnvme_cli_perr("xnvme_buf_alloc()", -errno);
+				return errno ? -errno : -EIO;
+			}
+			return 0;
+		}
+		if (*nbufs == FILL_MAX) {
+			xnvme_buf_free(dev, buf);
+			xnvme_cli_perr(
+				"Error: more buffers than the test holds; give a smaller heap",
+				-E2BIG);
+			return -E2BIG;
+		}
+		bufs[(*nbufs)++] = buf;
+	}
+}
+
+static void
+unfill(struct xnvme_dev *dev, void **bufs, size_t nbufs)
+{
+	for (size_t i = 0; i < nbufs; ++i) {
+		xnvme_buf_free(dev, bufs[i]);
+	}
+}
+
+/**
+ * Fill the heap with N buffers of 4 KiB and free them; then hold a buffer of 1 MiB and 4 KiB,
+ * which takes the space of L = 257 buffers of 4 KiB, and fill the heap again. The second fill
+ * must hold at least N - L - 16 buffers, so that a client that suballocates buffers from chunks
+ * of the heap still uses the space beside a buffer of another size.
+ */
+static int
+test_buf_alloc_fill(struct xnvme_cli *cli)
+{
+	struct xnvme_dev *dev = cli->args.dev;
+	size_t first, second, expected;
+	void *large = NULL;
+	void **bufs;
+	int err;
+
+	bufs = calloc(FILL_MAX, sizeof(*bufs));
+	if (!bufs) {
+		xnvme_cli_perr("calloc()", -ENOMEM);
+		return -ENOMEM;
+	}
+
+	err = fill(dev, bufs, &first);
+	unfill(dev, bufs, first);
+	if (err) {
+		goto exit;
+	}
+
+	large = xnvme_buf_alloc(dev, FILL_LARGE_NBYTES);
+	if (!large) {
+		err = -errno;
+		xnvme_cli_perr("xnvme_buf_alloc()", err);
+		goto exit;
+	}
+	err = fill(dev, bufs, &second);
+	unfill(dev, bufs, second);
+	xnvme_buf_free(dev, large);
+	if (err) {
+		goto exit;
+	}
+
+	expected = first - FILL_LARGE_NBYTES / FILL_NBYTES - 16;
+	xnvme_cli_pinf("first: %zu, second: %zu, expected at least: %zu", first, second, expected);
+	if ((first < FILL_LARGE_NBYTES / FILL_NBYTES + 16) || (second < expected)) {
+		xnvme_cli_pinf("the heap held fewer buffers beside the large one");
+		err = -ENOMEM;
+	}
+
+exit:
+	free(bufs);
+
+	return err;
+}
+
 static int
 test_buf_alloc_free(struct xnvme_cli *cli)
 {
@@ -586,6 +679,23 @@ static struct xnvme_cli_sub g_subs[] = {
 			{XNVME_CLI_OPT_URI, XNVME_CLI_POSA},
 			{XNVME_CLI_OPT_NON_POSA_TITLE, XNVME_CLI_SKIP},
 			{XNVME_CLI_OPT_COUNT, XNVME_CLI_LREQ},
+			XNVME_CLI_ADMIN_OPTS,
+		},
+	},
+	{
+		"buf_alloc_fill",
+		"Fill the heap with buffers of 4 KiB, beside a larger buffer and without",
+		"Fill the heap with N buffers of 4 KiB and free them; then hold a buffer of 1 MiB "
+		"and 4 KiB, which takes the space of L = 257 buffers of 4 KiB, and fill the heap "
+		"again. The second fill must hold at least N - L - 16 buffers. For backends with "
+		"a heap of a fixed size, given by --host-heap-size; others allocate until the "
+		"host is out of memory.",
+		test_buf_alloc_fill,
+		{
+			{XNVME_CLI_OPT_POSA_TITLE, XNVME_CLI_SKIP},
+			{XNVME_CLI_OPT_URI, XNVME_CLI_POSA},
+			{XNVME_CLI_OPT_NON_POSA_TITLE, XNVME_CLI_SKIP},
+			{XNVME_CLI_OPT_HOST_HEAP_SIZE, XNVME_CLI_LOPT},
 			XNVME_CLI_ADMIN_OPTS,
 		},
 	},
