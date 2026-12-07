@@ -9,6 +9,9 @@
  * whose completion a thread posts after one second, and expects nvme_admin_sync() to
  * collect it.
  *
+ * An admin command that does not complete: nvme_qpair_submit_sync() is expected to return
+ * -EAGAIN once its timeout is up, the negative errno it documents.
+ *
  * No device is needed: the queues and the registers are host memory.
  */
 #include <xnvme_be_upcie.h>
@@ -18,6 +21,7 @@
 #define CPL_DELAY_MS 1000
 #define DEPTH 2
 #define CID 7
+#define NEVER_TIMEOUT_MS 50 ///< Time given to a command that never completes
 
 struct poster {
 	struct nvme_completion *cq;
@@ -39,8 +43,8 @@ post_late(void *arg)
 	return NULL;
 }
 
-int
-main(void)
+static int
+test_late(void)
 {
 	struct nvme_controller ctrlr = {0};
 	struct nvme_command cmd = {0};
@@ -91,4 +95,57 @@ main(void)
 
 	printf("PASSED: an admin command completing past CAP.TO is collected\n");
 	return 0;
+}
+
+static int
+test_never(void)
+{
+	struct nvme_qpair qp = {0};
+	struct nvme_command cmd = {0};
+	struct nvme_completion cpl = {0};
+	uint32_t sqdb = 0, cqdb = 0;
+	int err;
+
+	qp.sq = calloc(DEPTH, sizeof(struct nvme_command));
+	qp.cq = calloc(DEPTH, sizeof(struct nvme_completion));
+	qp.rpool = nvme_request_pool_alloc();
+	assert(qp.sq && qp.cq && qp.rpool);
+	nvme_request_pool_init(qp.rpool);
+	qp.sqdb = &sqdb;
+	qp.cqdb = &cqdb;
+	qp.depth = DEPTH;
+	qp.tail_last_written = UINT16_MAX;
+	qp.phase = 1;
+
+	cmd.opc = 0x6; ///< Identify
+	err = nvme_qpair_submit_sync(&qp, &cmd, NEVER_TIMEOUT_MS, &cpl);
+
+	// The command was submitted, not refused before it reached the queue
+	assert(((struct nvme_command *)qp.sq)[0].opc == 0x6 && qp.tail == 1);
+
+	free(qp.rpool);
+	free(qp.sq);
+	free(qp.cq);
+
+	if (err != -EAGAIN) {
+		printf("FAILED: an admin command that does not complete in %d ms returned "
+		       "err(%d), "
+		       "expected(%d)\n",
+		       NEVER_TIMEOUT_MS, err, -EAGAIN);
+		return 1;
+	}
+
+	printf("PASSED: an admin command that does not complete returns err(%d)\n", err);
+	return 0;
+}
+
+int
+main(void)
+{
+	int failed = 0;
+
+	failed += test_late();
+	failed += test_never();
+
+	return failed ? 1 : 0;
 }
