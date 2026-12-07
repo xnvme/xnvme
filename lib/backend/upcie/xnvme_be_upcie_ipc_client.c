@@ -340,7 +340,7 @@ _place(const void *va, size_t nbytes, struct nvme_ipc_queue_place *place)
 	err = upcie_ipc_mem_region(&g_ipc.mem, va, nbytes, &buf);
 	if (err) {
 		XNVME_DEBUG("FAILED: no region handle covers va(%p) nbytes(%zu)", va, nbytes);
-		/* Registered memory that this process mapped and reported has no handle */
+		/* Registered without a region handle: the heap's own registration */
 		return dmamem_registry_backing_find(&g_ipc.mem.dmem.registry, (uint64_t)va, nbytes)
 			       ? -EOPNOTSUPP
 			       : -EINVAL;
@@ -491,6 +491,14 @@ _maps_own(void)
 		(g_ipc.mem.attach.aspace_kind == UPCIE_IPC_ASPACE_KIND_TYPE1));
 }
 
+/* Whether this process registers its own memory: mapped into the IOMMU, or without one by the
+ * physical addresses of its pages, which upcie_ipc_mem_register() reads from pagemap */
+static int
+_reports_own(void)
+{
+	return _maps_own() || (g_ipc.mem.attach.aspace_kind == UPCIE_IPC_ASPACE_KIND_NONE);
+}
+
 int
 xnvme_be_upcie_ipc_client_register(void *vaddr, size_t nbytes, int fd)
 {
@@ -500,9 +508,10 @@ xnvme_be_upcie_ipc_client_register(void *vaddr, size_t nbytes, int fd)
 	pthread_mutex_lock(&g_ipc_lock);
 	if (!g_ipc.open) {
 		err = -ENOTCONN;
-	} else if ((fd < 0) && !_maps_own()) {
+	} else if ((fd < 0) && !_reports_own()) {
 		err = -EOPNOTSUPP;
-	} else if ((fd < 0) && (g_ipc.mem.attach.iova_policy == UPCIE_IPC_IOVA_POLICY_VA) &&
+	} else if ((fd < 0) && _maps_own() &&
+		   (g_ipc.mem.attach.iova_policy == UPCIE_IPC_IOVA_POLICY_VA) &&
 		   xnvme_be_upcie_iova_window_clear((uint64_t)vaddr, nbytes)) {
 		err = -ERANGE;
 	} else {
@@ -533,9 +542,16 @@ xnvme_be_upcie_ipc_client_alignment(size_t *align)
 	uint64_t pgsizes;
 
 	pthread_mutex_lock(&g_ipc_lock);
-	if (!g_ipc.open || !_maps_own()) {
+	if (!g_ipc.open || !_reports_own()) {
 		pthread_mutex_unlock(&g_ipc_lock);
 		return -ENOSYS;
+	}
+	if (!_maps_own()) {
+		/* Pagemap is read at the registry's granule, which must be physically contiguous
+		 */
+		*align = (size_t)g_ipc.mem.dmem.registry.gran_mask + 1;
+		pthread_mutex_unlock(&g_ipc_lock);
+		return 0;
 	}
 	pgsizes = g_ipc.conn.pgsizes;
 	pthread_mutex_unlock(&g_ipc_lock);
