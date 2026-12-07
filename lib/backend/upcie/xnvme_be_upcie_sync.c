@@ -12,24 +12,31 @@
 #include <xnvme_be_upcie_cplane_client.h>
 #include <xnvme_be_state.h>
 
+/**
+ * Submit cmd with the request req and wait for its completion, then free req; after -EAGAIN req
+ * is marked as timed out instead, and the reap that takes its late completion frees it
+ */
 static int
-_submit_sync(struct nvme_qpair *qp, struct nvme_command *cmd, uint32_t timeout_ms,
-	     struct nvme_completion *cpl)
+_submit_sync(struct nvme_qpair *qp, struct nvme_request *req, struct nvme_command *cmd,
+	     uint32_t timeout_ms, struct nvme_completion *cpl)
 {
 	int err;
 
 	err = nvme_qpair_enqueue(qp, cmd);
 	if (err) {
 		XNVME_DEBUG("FAILED: nvme_qpair_enqueue(); err(%d)", err);
+		nvme_request_free(qp->rpool, req->cid);
 		return err;
 	}
 	nvme_qpair_sqdb_update(qp);
 
-	err = nvme_qpair_reap_cpl(qp, timeout_ms, cpl);
+	err = nvme_qpair_reap_cid(qp, req->cid, (int)timeout_ms, cpl);
 	if (err) {
-		XNVME_DEBUG("FAILED: nvme_qpair_reap_cpl(); err(%d)", err);
+		XNVME_DEBUG("FAILED: nvme_qpair_reap_cid(); err(%d)", err);
+		req->timedout = 1;
 		return err;
 	}
+	nvme_request_free(qp->rpool, req->cid);
 
 	return 0;
 }
@@ -93,8 +100,7 @@ xnvme_be_upcie_sync_cmd_io(struct xnvme_cmd_ctx *ctx, void *dbuf, size_t dbuf_nb
 		}
 	}
 
-	err = _submit_sync(qp, cmd, ctrl->base.timeout_ms, cpl);
-	nvme_request_free(qp->rpool, req->cid);
+	err = _submit_sync(qp, req, cmd, ctrl->base.timeout_ms, cpl);
 
 	if (err || xnvme_cmd_ctx_cpl_status(ctx)) {
 		XNVME_DEBUG(
@@ -175,8 +181,7 @@ xnvme_be_upcie_sync_cmd_iov(struct xnvme_cmd_ctx *ctx, struct iovec *dvec, size_
 		}
 	}
 
-	err = _submit_sync(qp, cmd, ctrl->base.timeout_ms, cpl);
-	nvme_request_free(qp->rpool, req->cid);
+	err = _submit_sync(qp, req, cmd, ctrl->base.timeout_ms, cpl);
 
 	if (err || xnvme_cmd_ctx_cpl_status(ctx)) {
 		XNVME_DEBUG(
