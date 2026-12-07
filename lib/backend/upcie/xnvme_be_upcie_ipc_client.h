@@ -59,9 +59,8 @@ xnvme_be_upcie_ipc_client_qpair_alloc(struct xnvme_be_upcie_ctrlr *ctrlr, uint16
  * Have the server create an I/O queue pair of `depth` entries with the SQ at `sq` and the CQ at
  * `cq`; NULL puts a queue in the heap
  *
- * The memory must come from xnvme_be_upcie_ipc_client_heap_alloc(), or be registered with a
- * dma-buf through xnvme_be_upcie_ipc_client_register(). Memory of this process that it mapped
- * itself has no region handle to name it by.
+ * The memory must come from xnvme_be_upcie_ipc_client_heap_alloc(), or be registered through
+ * xnvme_be_upcie_ipc_client_register(), whose registrations have region handles to name them by.
  *
  * @return 0 on success, with the stand-in queues and the PRP scratch as heap offsets in
  * `allocation`, -EINVAL for a queue in memory that is not registered, -EOPNOTSUPP for one in
@@ -103,10 +102,12 @@ xnvme_be_upcie_ipc_client_heap_free(void *buf);
  * g_upcie_rte.mem.dmem
  *
  * @param fd A dma-buf of the memory, or -1 for memory of this process, which it maps into the
- * server's IOMMU address space itself and reports
+ * server's IOMMU address space itself and reports, or without an IOMMU reports by the physical
+ * addresses of its pages
  *
- * @return 0 on success, -EOPNOTSUPP for memory of this process where the server passed no IOMMU
- * address space, negative errno on error
+ * @return 0 on success, -EOPNOTSUPP for memory of this process where the server passed an
+ * IOMMU address space this process cannot map into, -EPERM without an IOMMU where pagemap gives
+ * no physical addresses, as without CAP_SYS_ADMIN, negative errno on error
  */
 int
 xnvme_be_upcie_ipc_client_register(void *vaddr, size_t nbytes, int fd);
@@ -117,7 +118,7 @@ xnvme_be_upcie_ipc_client_unregister(void *vaddr);
 
 /**
  * The alignment memory of this process must have to be registered: the smallest page the IOMMU
- * maps, where larger than the CPU's
+ * maps, where larger than the CPU's, or without an IOMMU the registry's granule
  *
  * @return 0 on success, -ENOSYS where memory of this process cannot be registered
  */
