@@ -230,3 +230,6 @@ test(
   python3,
   args: [files('pp_header.py'), meson.project_source_root() / 'include'],
 )
+
+# Unit tests of internals, linked against the static libxnvme
+subdir('unit')
