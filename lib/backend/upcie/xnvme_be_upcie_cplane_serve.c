@@ -517,14 +517,22 @@ cplane_serve_dispatch(struct xnvme_be_upcie_cplane_serve_conn *conn, struct nvme
 		}
 		break;
 
-	case NVME_CPLANE_OP_STATUS:
+	case NVME_CPLANE_OP_STATUS: {
+		uint32_t ipc_nclients, ipc_nclients_ctrlr, ipc_nqpairs;
+
+		/* Clients over both protocols hold the controllers, so both are counted */
+		xnvme_be_upcie_ipc_serve_counts((uint32_t)idx, &ipc_nclients, &ipc_nclients_ctrlr,
+						&ipc_nqpairs);
 		reply.u.status.ndevs = (uint32_t)g_upcie_cplane_serve.ndevs;
 
 		/* The connection asking is not counted */
-		reply.u.status.nclients = (uint32_t)(xnvme_be_upcie_cplane_serve_conn_count() - 1);
+		reply.u.status.nclients =
+			(uint32_t)(xnvme_be_upcie_cplane_serve_conn_count() - 1) + ipc_nclients;
 		reply.u.status.nclients_ctrlr =
-			(uint32_t)xnvme_be_upcie_cplane_serve_conn_count_of(idx);
-		reply.u.status.nqueues = (uint32_t)xnvme_be_upcie_cplane_serve_conn_nqueues(idx);
+			(uint32_t)xnvme_be_upcie_cplane_serve_conn_count_of(idx) +
+			ipc_nclients_ctrlr;
+		reply.u.status.nqueues =
+			(uint32_t)xnvme_be_upcie_cplane_serve_conn_nqueues(idx) + ipc_nqpairs;
 		reply.u.status.nsq_total = share->base.nsqa;
 		reply.u.status.ncq_total = share->base.ncqa;
 		if (snprintf(reply.u.status.bdf, sizeof(reply.u.status.bdf), "%s", share->uri) >=
@@ -533,6 +541,7 @@ cplane_serve_dispatch(struct xnvme_be_upcie_cplane_serve_conn *conn, struct nvme
 			break;
 		}
 		break;
+	}
 
 	default:
 		reply.result = -ENOSYS;
