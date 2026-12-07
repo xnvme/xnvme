@@ -378,7 +378,7 @@ platforms:
   alt:
   - [pip, [pipx]]
   aux:
-  - [sys, [bsd-compat-headers, build-base, coreutils, gawk, linux-headers, musl-dev, perl, util-linux-dev]]
+  - [sys, [build-base, coreutils, gawk, linux-headers, musl-dev, perl, util-linux-dev]]
 
 - alias: Arch Linux
   notes: |
