@@ -410,7 +410,7 @@ _xnvme_hip_queue_create(struct xnvme_dev *dev, uint16_t depth, int opts,
 	sq_iova = region_iova;
 
 	if (g_upcie_rte.connection.alive && hostmem) {
-		err = xnvme_be_upcie_cplane_alloc_qpair_at(
+		err = xnvme_be_upcie_cplane_alloc_qpair_reg(
 			state->ctrlr, slot->qpool_reg_offset, NVME_CPLANE_QUEUE_IN_HEAP,
 			region_offset + CQ_OFFSET, entries, &served, NULL);
 		if (!err) {
@@ -427,7 +427,7 @@ _xnvme_hip_queue_create(struct xnvme_dev *dev, uint16_t depth, int opts,
 			}
 		}
 	} else if (g_upcie_rte.connection.alive) {
-		err = xnvme_be_upcie_cplane_alloc_qpair_at(
+		err = xnvme_be_upcie_cplane_alloc_qpair_reg(
 			state->ctrlr, slot->qpool_reg_offset, region_offset,
 			region_offset + CQ_OFFSET, entries, NULL, &rec->qid);
 	} else {

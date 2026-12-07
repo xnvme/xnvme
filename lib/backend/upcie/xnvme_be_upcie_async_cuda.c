@@ -74,7 +74,7 @@ xnvme_be_upcie_cuda_queue_init(struct xnvme_queue *queue, int opts)
 			err = -ENOTCONN;
 			goto free_cq;
 		}
-		err = xnvme_be_upcie_cplane_alloc_qpair_at(
+		err = xnvme_be_upcie_cplane_alloc_qpair_reg(
 			state->ctrlr, slot->reg_offset, NVME_CPLANE_QUEUE_IN_HEAP,
 			(uint64_t)(uintptr_t)upcie_queue->cq_gpu -
 				g_upcie_cuda_rte.cuda_heap.vaddr,

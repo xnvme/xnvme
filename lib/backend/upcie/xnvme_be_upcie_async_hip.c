@@ -80,7 +80,7 @@ _queue_init_served(struct xnvme_queue *queue)
 		goto release_cq;
 	}
 
-	err = xnvme_be_upcie_cplane_alloc_qpair_at(
+	err = xnvme_be_upcie_cplane_alloc_qpair_reg(
 		state->ctrlr, slot->cqpool_reg_offset, NVME_CPLANE_QUEUE_IN_HEAP,
 		(uint64_t)((uint8_t *)upcie_queue->cq_gpu - (uint8_t *)pool), depth,
 		&upcie_queue->qpair, NULL);

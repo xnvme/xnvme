@@ -204,6 +204,48 @@ nvme_server_qpair_reply(struct nvme_ioqpair *out, const struct nvme_server_qpair
 }
 
 /**
+ * Resolve a run of a described region to one address the controller reaches
+ *
+ * hostmem_shared_desc_addr() refuses a run that leaves its granule. A queue may span granules of
+ * a LUT description where they are adjacent in physical memory, as in a hugepage-backed
+ * udmabuf mapped without an IOMMU; scattered granules are refused with -ERANGE.
+ */
+static inline int
+nvme_server_desc_run(const struct hostmem_shared_desc *desc, uint64_t offset, uint64_t nbytes,
+		     uint64_t *addr)
+{
+	uint64_t gran, at, next;
+	int err;
+
+	if (!desc || (HOSTMEM_SHARED_LUT != desc->kind)) {
+		return hostmem_shared_desc_addr(desc, offset, nbytes, addr);
+	}
+	if (!addr || !nbytes || (desc->gran_shift >= 64)) {
+		return -EINVAL;
+	}
+	if ((offset > desc->nbytes) || (nbytes > (desc->nbytes - offset))) {
+		return -ERANGE;
+	}
+
+	err = hostmem_shared_desc_addr(desc, offset, 1, addr);
+	if (err) {
+		return err;
+	}
+	gran = (uint64_t)1 << desc->gran_shift;
+	for (at = (offset | (gran - 1)) + 1; at < offset + nbytes; at += gran) {
+		err = hostmem_shared_desc_addr(desc, at, 1, &next);
+		if (err) {
+			return err;
+		}
+		if (next != *addr + (at - offset)) {
+			return -ERANGE;
+		}
+	}
+
+	return 0;
+}
+
+/**
  * Hold the region a placed queue lies in, at an address the controller reaches
  */
 static inline int
@@ -220,9 +262,15 @@ nvme_server_queue_hold(struct nvme_server *ns, struct upcie_server_conn *conn, u
 	if (err) {
 		return err;
 	}
-	if ((map->desc_offset != UPCIE_IPC_DMA_MAP_NO_DESC) ||
-	    (ns->srv->aspace_flags[map->status.aspace] & UPCIE_SERVER_ASPACE_UNTRANSLATED)) {
-		// Not contiguous at *iova
+	if (ns->srv->aspace_flags[map->status.aspace] & UPCIE_SERVER_ASPACE_UNTRANSLATED) {
+		upcie_server_region_put(map);
+		return -EOPNOTSUPP;
+	}
+	// A described mapping holds the queue only where the queue is physically contiguous
+	if ((map->desc_offset != UPCIE_IPC_DMA_MAP_NO_DESC) &&
+	    nvme_server_desc_run(
+		    (const void *)((char *)ns->srv->heap->dmem->base_va + map->desc_offset),
+		    offset, nbytes, iova)) {
 		upcie_server_region_put(map);
 		return -EOPNOTSUPP;
 	}
