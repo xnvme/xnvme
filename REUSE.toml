@@ -16,7 +16,7 @@ SPDX-FileCopyrightText = "2023 Fedor Uporov <fuporov.vstack@gmail.com>"
 SPDX-License-Identifier = "BSD-3-Clause"
 
 [[annotations]]
-path = "toolbox/third-party/windows/sys/queue.h"
+path = "toolbox/third-party/bsd/sys/queue.h"
 precedence = "aggregate"
 SPDX-FileCopyrightText = "1991, 1993, The Regents of the University of California."
 SPDX-License-Identifier = "BSD-3-Clause"
