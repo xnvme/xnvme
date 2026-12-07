@@ -12,6 +12,8 @@
 #include <xnvme_dev.h>
 #include <xnvme_be_upcie.h>
 #include <xnvme_be_upcie_cplane_client.h>
+#include <xnvme_be_upcie_ipc_client.h>
+#include <xnvme_be_upcie_ipc_serve.h>
 #include <xnvme_be_state.h>
 
 static _Atomic int g_ctrlr_count;
@@ -215,12 +217,18 @@ _rte_term(void)
 	xnvme_be_upcie_dmabufs_term(NULL);
 
 	if (g_upcie_rte.connection.alive) {
-		/* Nothing below this is ours to release: the memory belongs to
-		 * whoever is serving, and closing the socket is what tells it
-		 * to take back what this process still holds. */
+		/* Closing the connection is what tells the server to take back what this
+		 * process still holds. Unless the server is this process's own, nothing
+		 * below this is ours to release. */
 		xnvme_be_upcie_cplane_disconnect();
-		g_upcie_rte.is_initialized = 0;
-		return;
+		if (!g_upcie_rte.self_served) {
+			g_upcie_rte.is_initialized = 0;
+			return;
+		}
+	}
+	if (g_upcie_rte.self_served) {
+		xnvme_be_upcie_ipc_serve_stop();
+		g_upcie_rte.self_served = 0;
 	}
 
 	if (g_upcie_rte.mem.heap_alive) {
@@ -412,6 +420,7 @@ _rte_init(enum xnvme_be_upcie_mode mode, struct xnvme_opts *opts, const char *bd
 		_rte_term();
 		return err;
 	}
+	g_upcie_rte.self_served = !opts->homi_owner;
 
 	g_upcie_rte.is_initialized = 1;
 	return 0;
@@ -430,6 +439,92 @@ _ctrlr_close(struct xnvme_be_upcie_ctrlr *ctrlr)
 	nvme_controller_close(ctrlr->ctrl, &g_upcie_rte.mem.heap);
 	pthread_mutex_unlock(&g_upcie_rte.mem.lock);
 	upcie_aspace_device_close(&g_upcie_rte.aspace, &ctrlr->ctrl->dev);
+}
+
+/**
+ * Open the controller at `uri` as its owner and serve it to this process, in `ctrlr->owned`
+ *
+ * The first controller brings up the heap and the server; the process then reaches every
+ * controller as a client of that server, through the same requests as a client of HOMI.
+ */
+static int
+_owned_open(struct xnvme_be_upcie_ctrlr *ctrlr, const char *uri)
+{
+	struct nvme_controller *own;
+	int index, err;
+
+	own = calloc(1, sizeof(*own));
+	if (!own) {
+		return -ENOMEM;
+	}
+
+	err = upcie_aspace_device_open(&g_upcie_rte.aspace, &own->dev, uri);
+	if (err) {
+		XNVME_DEBUG("FAILED: upcie_aspace_device_open(%s); err(%d)", uri, err);
+		free(own);
+		return err;
+	}
+
+	err = _rte_heap_init();
+	if (!err) {
+		pthread_mutex_lock(&g_upcie_rte.mem.lock);
+		err = nvme_controller_open(own, &g_upcie_rte.mem.heap);
+		pthread_mutex_unlock(&g_upcie_rte.mem.lock);
+		if (err) {
+			XNVME_DEBUG("FAILED: nvme_controller_open(%s); err(%d)", uri, err);
+		}
+	}
+	if (err) {
+		upcie_aspace_device_close(&g_upcie_rte.aspace, &own->dev);
+		free(own);
+		return err;
+	}
+
+	err = xnvme_be_upcie_ipc_serve_local_start();
+	index = ((err == 0) || (err == -EBUSY)) ? xnvme_be_upcie_ipc_serve_ctrlr_add(own, uri)
+						: err;
+	if (index < 0) {
+		XNVME_DEBUG("FAILED: serving %s to this process; err(%d)", uri, index);
+		pthread_mutex_lock(&g_upcie_rte.mem.lock);
+		nvme_controller_close(own, &g_upcie_rte.mem.heap);
+		pthread_mutex_unlock(&g_upcie_rte.mem.lock);
+		upcie_aspace_device_close(&g_upcie_rte.aspace, &own->dev);
+		free(own);
+		return index;
+	}
+
+	ctrlr->owned = own;
+	ctrlr->owned_index = (uint32_t)index;
+
+	return 0;
+}
+
+/*
+ * Shut the controller down and stop serving it; kept open where a client still holds queue
+ * pairs on it, which only a client that failed to detach does
+ */
+static void
+_owned_close(struct xnvme_be_upcie_ctrlr *ctrlr)
+{
+	struct nvme_controller *own = ctrlr->owned;
+	int err;
+
+	if (!own) {
+		return;
+	}
+
+	err = xnvme_be_upcie_ipc_serve_ctrlr_remove(ctrlr->owned_index);
+	if (err) {
+		XNVME_DEBUG("FAILED: xnvme_be_upcie_ipc_serve_ctrlr_remove(%u); err(%d)",
+			    ctrlr->owned_index, err);
+		return;
+	}
+	pthread_mutex_lock(&g_upcie_rte.mem.lock);
+	nvme_controller_close(own, &g_upcie_rte.mem.heap);
+	pthread_mutex_unlock(&g_upcie_rte.mem.lock);
+	upcie_aspace_device_close(&g_upcie_rte.aspace, &own->dev);
+	free(own);
+	ctrlr->owned = NULL;
 }
 
 /**
@@ -480,9 +575,17 @@ xnvme_be_upcie_ctrlr_init(struct xnvme_dev *dev)
 		goto failed;
 	}
 
-	/* Connected: the controller is open in another process, so this builds a
-	 * description of it and asks that process for a queue to submit on. */
-	if (g_upcie_rte.connection.alive) {
+	if (g_upcie_rte.self_served) {
+		err = _owned_open(ctrlr, dev->ident.uri);
+		if (err) {
+			errno = -err;
+			goto failed;
+		}
+	}
+
+	/* Connected: the controller is open in another process, or served by this one, so this
+	 * builds a description of it and asks the server for a queue to submit on. */
+	if (g_upcie_rte.connection.alive || g_upcie_rte.self_served) {
 		ctrlr->ctrl = calloc(1, sizeof(*ctrlr->ctrl));
 		if (!ctrlr->ctrl) {
 			XNVME_DEBUG("FAILED: calloc(ctrl)");
@@ -566,6 +669,10 @@ failed:
 		if (ctrlr->bar0) {
 			munmap(ctrlr->bar0, ctrlr->bar0_nbytes);
 		}
+		if (ctrlr->attached) {
+			xnvme_be_upcie_ipc_client_detach(ctrlr);
+		}
+		_owned_close(ctrlr);
 		free(ctrlr->ctrl);
 		free(ctrlr);
 	}
@@ -593,9 +700,13 @@ xnvme_be_upcie_ctrlr_term(void *handle)
 		if (ctrlr->bar0) {
 			munmap(ctrlr->bar0, ctrlr->bar0_nbytes);
 		}
+		if (g_upcie_rte.connection.ipc) {
+			xnvme_be_upcie_ipc_client_detach(ctrlr);
+		}
 		/* The socket is not closed here: it is the process's rather
 		 * than this controller's, so it goes with the runtime, which
 		 * _rte_term() takes down when the last controller closes. */
+		_owned_close(ctrlr);
 		free(ctrlr->ctrl);
 		free(ctrlr);
 

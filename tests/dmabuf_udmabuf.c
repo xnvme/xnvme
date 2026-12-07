@@ -245,34 +245,49 @@ check_memfd(struct xnvme_dev *dev, int memfd, char *vaddr)
 	return 0;
 }
 
+/*
+ * A vector over a heap buffer and the dma-buf reads into both: the process reaches its
+ * controller as a client, which translates the heap and its dma-bufs through one table
+ */
 static int
-check_mixed_iov(struct xnvme_dev *dev, char *hbuf, char *vaddr)
+check_mixed_iov(struct xnvme_dev *dev, const char *expected, char *vaddr)
 {
 	const struct xnvme_geo *geo = xnvme_dev_get_geo(dev);
 	size_t nbytes = geo->lba_nbytes > 4096 ? geo->lba_nbytes : 4096;
-	struct iovec dvec[2] = {{.iov_base = hbuf, .iov_len = nbytes},
-				{.iov_base = vaddr, .iov_len = nbytes}};
 	struct xnvme_cmd_prep_nvm_read_args args = {
 		.nsid = xnvme_dev_get_nsid(dev),
 		.slba = 0,
 		.nlb = (uint16_t)(2 * nbytes / geo->lba_nbytes - 1),
 	};
 	struct xnvme_cmd_ctx ctx = {0};
+	struct iovec dvec[2];
+	char *hbuf;
 	int err;
 
+	hbuf = xnvme_buf_alloc(dev, nbytes);
+	if (!hbuf) {
+		xnvme_cli_perr("xnvme_buf_alloc()", -errno);
+		return -errno;
+	}
+	dvec[0] = (struct iovec){.iov_base = hbuf, .iov_len = nbytes};
+	dvec[1] = (struct iovec){.iov_base = vaddr, .iov_len = nbytes};
+
+	fill_complement(hbuf, expected, nbytes);
+	fill_complement(vaddr, expected + nbytes, nbytes);
 	xnvme_dev_get_cmd_ctx(dev, &ctx);
 	err = xnvme_cmd_prep_nvm_read(&ctx.cmd, &args);
-	if (err) {
-		xnvme_cli_perr("xnvme_cmd_prep_nvm_read()", err);
-		return err;
+	err = err ? err : xnvme_cmd_pass_iov(&ctx, dvec, 2, 2 * nbytes, NULL, 0);
+	if (err || xnvme_cmd_ctx_cpl_status(&ctx)) {
+		xnvme_cli_pinf("FAILED: a read into a vector over the heap and a dma-buf; err(%d)",
+			       err);
+		err = err ? err : -EIO;
+	} else if (memcmp(hbuf, expected, nbytes) || memcmp(vaddr, expected + nbytes, nbytes)) {
+		xnvme_cli_pinf("FAILED: the vector over the heap and a dma-buf differs");
+		err = -EIO;
 	}
-	err = xnvme_cmd_pass_iov(&ctx, dvec, 2, 2 * nbytes, NULL, 0);
-	if (err != -EINVAL) {
-		xnvme_cli_pinf("FAILED: a vector over the heap and a dma-buf; err(%d)", err);
-		return err ? err : -EIO;
-	}
+	xnvme_buf_free(dev, hbuf);
 
-	return 0;
+	return err;
 }
 
 static int
@@ -398,8 +413,8 @@ test_rw(struct xnvme_cli *cli)
 	if (err) {
 		goto exit;
 	}
-	xnvme_cli_pinf(
-		"LGTM: -EBUSY for a dma-buf inside it, -EINVAL for a vector over it and the heap");
+	xnvme_cli_pinf("LGTM: -EBUSY for a dma-buf inside it, read into a vector over it and the "
+		       "heap");
 
 	if (cli->args.alt_uri) {
 		struct xnvme_opts opts;
