@@ -15,6 +15,7 @@
 #include <linux/nvme_ioctl.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <string.h>
 #include <unistd.h>
 #include <xnvme_be_linux.h>
 #include <xnvme_spec.h>
@@ -24,20 +25,21 @@ static int
 _controller_get_registers(const struct xnvme_dev *dev, void *dbuf, size_t dbuf_nbytes)
 {
 	const struct xnvme_ident *ident = &dev->ident;
+	const char *name = strrchr(ident->uri, '/');
 	char path[512] = {0};
 	void *membase;
 	int err = 0;
 	int fd;
 
+	name = name ? name + 1 : ident->uri;
+
 	switch (ident->dtype) {
 	case XNVME_DEV_TYPE_NVME_NAMESPACE:
-		snprintf(path, sizeof(path), "/sys/block/%s/device/device/resource0",
-			 basename(ident->uri));
+		snprintf(path, sizeof(path), "/sys/block/%s/device/device/resource0", name);
 		break;
 
 	case XNVME_DEV_TYPE_NVME_CONTROLLER:
-		snprintf(path, sizeof(path), "/sys/class/nvme/%s/device/resource0",
-			 basename(ident->uri));
+		snprintf(path, sizeof(path), "/sys/class/nvme/%s/device/resource0", name);
 		break;
 
 	default:

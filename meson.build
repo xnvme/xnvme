@@ -324,8 +324,9 @@ conf = configure_file(
   output : 'xnvme_config.h',
 )
 conf_inc = [ include_directories('.') ]
-if is_windows
-  conf_inc += [ include_directories('toolbox' / 'third-party' / 'windows') ]
+# The C libraries of Windows and musl have no sys/queue.h
+if not cc.has_header('sys/queue.h')
+  conf_inc += [ include_directories('toolbox' / 'third-party' / 'bsd') ]
 endif
 if is_darwin
   conf_inc += [ include_directories('toolbox' / 'third-party' / 'macos') ]
