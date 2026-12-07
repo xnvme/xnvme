@@ -11,8 +11,17 @@
 #include <xnvme_be_cref.h>
 #include <xnvme_queue.h>
 
-#define _UPCIE_WITH_NVME
 #include <upcie/upcie.h>
+
+#include "nvme/nvme_command.h"
+#include "nvme/nvme_request.h"
+#include "nvme/nvme_mmio.h"
+#include "nvme/nvme_qid.h"
+#include "nvme/nvme_qpair.h"
+#include "nvme/nvme_controller.h"
+#include "nvme/nvme_cplane.h"
+#include "nvme/nvme_ipc_msg.h"
+#include "nvme/nvme_server.h"
 
 /**
  * Default size of the host DMA heap when xnvme_opts leaves the size unset (0)
