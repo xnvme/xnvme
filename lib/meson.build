@@ -96,6 +96,14 @@ xnvmelib = library(
   install: true,
 )
 
+# For a project that builds xNVMe as a subproject: dependency('xnvme') resolves to this
+xnvme_dep = declare_dependency(
+  link_with: xnvmelib,
+  include_directories: xnvme_inc,
+  dependencies: xnvmelib_deps,
+)
+meson.override_dependency('xnvme', xnvme_dep)
+
 subdir('cuse')
 
 # pkg-config -- describing how to consume the xNVMe library
