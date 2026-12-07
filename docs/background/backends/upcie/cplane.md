@@ -75,11 +75,9 @@ socket and without threads of its own. The process then reaches the
 controller through the requests of a client, as a client of **homi** does, so
 the two paths are one. A request completes on the thread that makes it.
 
-Two things follow. A queue placed in memory registered without a dma-buf
-fails with `-ENOTSUP`, since the server names memory by the region a client
-mapped through it, and memory the process mapped itself has none. An admin
-command holds every other request of the process until it completes, so a
-Format NVM holds up buffer allocation for as long as the format takes.
+An admin command holds every other request of the process until it
+completes, so a Format NVM holds up buffer allocation for as long as the
+format takes.
 
 **homi** opens its controllers with `xnvme_opts.homi_owner` set, which uses
 them directly, as the owner, without serving them to itself.
