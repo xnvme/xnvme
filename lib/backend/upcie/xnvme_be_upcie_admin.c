@@ -61,10 +61,13 @@ xnvme_be_upcie_sync_cmd_admin(struct xnvme_cmd_ctx *ctx, void *dbuf, size_t dbuf
 
 	nvme_qpair_sqdb_update(&ctrl->aq);
 
-	err = nvme_qpair_reap_cpl(&ctrl->aq, ctrl->base.admin_timeout_ms, cpl);
+	err = nvme_qpair_reap_cid(&ctrl->aq, req->cid, ctrl->base.admin_timeout_ms, cpl);
 	if (err) {
-		XNVME_DEBUG("FAILED: nvme_qpair_reap_cpl(); err(%d)", err);
-		goto exit;
+		XNVME_DEBUG("FAILED: nvme_qpair_reap_cid(); err(%d)", err);
+		/* The command may still complete; the reap that takes its completion frees it */
+		req->timedout = 1;
+		xnvme_unlock();
+		return err;
 	}
 
 	if (xnvme_cmd_ctx_cpl_status(ctx)) {
