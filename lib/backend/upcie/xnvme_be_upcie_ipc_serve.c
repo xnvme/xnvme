@@ -43,8 +43,9 @@ static int g_upcie_ipc_alive;
  * own mapper made, which the type1 mapper needs back
  */
 struct ipc_map {
-	struct xnvme_be_upcie_cplane_registration reg;
-	int registered;
+	struct xnvme_be_upcie_cplane_registration regs[XNVME_CPLANE_MAX_CTRLRS];
+	uint64_t registered; ///< A bit per controller in 'regs' registered through
+	uint64_t reaches;    ///< A bit per controller that reaches it, counted in 'ndmabufs'
 	uint64_t base_cookie;
 };
 
@@ -67,6 +68,7 @@ struct ipc_ctrlr {
 	struct nvme_controller *ctrl;
 	struct ipc_qpair *qpairs; ///< By qid, nqpairs of them
 	uint32_t nqpairs;
+	uint32_t ndmabufs; ///< Dma-bufs of DMA_MAP it reaches
 };
 
 /*
@@ -150,6 +152,74 @@ _heap_used(void *XNVME_UNUSED(arg))
 	return used;
 }
 
+static void
+_dma_count(const struct ipc_map *map, int delta)
+{
+	pthread_mutex_lock(&g_upcie_ipc_lock);
+	for (uint32_t i = 0; i < g_upcie_ipc_nctrlrs; ++i) {
+		if (map->reaches & (1ULL << i)) {
+			g_upcie_ipc_ctrlrs[i].ndmabufs += (uint32_t)delta;
+		}
+	}
+	pthread_mutex_unlock(&g_upcie_ipc_lock);
+}
+
+static void
+_dma_unregister(struct ipc_map *map)
+{
+	for (uint32_t i = 0; i < g_upcie_ipc_nctrlrs; ++i) {
+		if (map->registered & (1ULL << i)) {
+			xnvme_be_upcie_cplane_serve_unregister_mem(&map->regs[i]);
+		}
+	}
+	map->registered = 0;
+}
+
+/*
+ * The controllers may translate through IOMMU domains of their own, so a dma-buf is registered
+ * through every controller, at the IOVA of the first, as the heap is; a client may then point
+ * any controller it attaches at it. A registration lands in all domains or in none.
+ */
+static int
+_dma_register(struct ipc_map *map, int fd, const struct upcie_ipc_dma_map *cmd)
+{
+	uint32_t first = cmd->hdr.dev_index;
+	int err;
+
+	err = xnvme_be_upcie_cplane_serve_register_mem(fd, cmd->size, cmd->page_size,
+						       g_upcie_ipc_uris[first], &map->regs[first]);
+	if (err) {
+		XNVME_DEBUG("FAILED: xnvme_be_upcie_cplane_serve_register_mem(); err(%d)", err);
+		return err;
+	}
+	map->registered = 1ULL << first;
+
+	/* Only a registration in a region is installed per device; the IOAS and the
+	 * untranslated modes reach every controller through the one registration */
+	if (map->regs[first].region < 0) {
+		map->reaches =
+			(g_upcie_ipc_nctrlrs < 64) ? (1ULL << g_upcie_ipc_nctrlrs) - 1 : ~0ULL;
+		return 0;
+	}
+
+	for (uint32_t i = 0; i < g_upcie_ipc_nctrlrs; ++i) {
+		if (i == first) {
+			continue;
+		}
+		err = xnvme_be_upcie_cplane_serve_register_mem(fd, cmd->size, cmd->page_size,
+							       g_upcie_ipc_uris[i], &map->regs[i]);
+		if (err) {
+			XNVME_DEBUG("FAILED: register_mem(%s); err(%d)", g_upcie_ipc_uris[i], err);
+			_dma_unregister(map);
+			return err;
+		}
+		map->registered |= 1ULL << i;
+	}
+	map->reaches = map->registered;
+
+	return 0;
+}
+
 /*
  * A dma-buf at an IOVA the server chooses, or where no IOMMU translates, is registered as
  * nvme_cplane registers one: into the IOAS, or by the pages' addresses through dmabuf_import,
@@ -187,29 +257,27 @@ _dma_map(void *XNVME_UNUSED(arg), int fd, const struct upcie_ipc_dma_map *cmd, u
 		return 0;
 	}
 
-	if (cmd->offset || (cmd->hdr.dev_index >= XNVME_CPLANE_MAX_CTRLRS)) {
+	if (cmd->offset || (cmd->hdr.dev_index >= g_upcie_ipc_nctrlrs)) {
 		free(map);
 		return -EINVAL;
 	}
 
-	err = xnvme_be_upcie_cplane_serve_register_mem(
-		fd, cmd->size, cmd->page_size, g_upcie_ipc_uris[cmd->hdr.dev_index], &map->reg);
+	err = _dma_register(map, fd, cmd);
 	if (err) {
-		XNVME_DEBUG("FAILED: xnvme_be_upcie_cplane_serve_register_mem(); err(%d)", err);
 		free(map);
 		return err;
 	}
-	map->registered = 1;
 
-	desc = (const void *)((char *)g_upcie_rte.mem.dmem->base_va + map->reg.desc_offset);
+	*desc_offset = map->regs[cmd->hdr.dev_index].desc_offset;
+	desc = (const void *)((char *)g_upcie_rte.mem.dmem->base_va + *desc_offset);
 	err = hostmem_shared_desc_addr(desc, 0, 1, iova);
 	if (err) {
 		XNVME_DEBUG("FAILED: hostmem_shared_desc_addr(); err(%d)", err);
-		xnvme_be_upcie_cplane_serve_unregister_mem(&map->reg);
+		_dma_unregister(map);
 		free(map);
 		return err;
 	}
-	*desc_offset = map->reg.desc_offset;
+	_dma_count(map, 1);
 	*cookie = (uint64_t)(uintptr_t)map;
 
 	return 0;
@@ -230,7 +298,8 @@ _dma_unmap(void *XNVME_UNUSED(arg), const struct upcie_server_map *map)
 	}
 
 	if (ours->registered) {
-		xnvme_be_upcie_cplane_serve_unregister_mem(&ours->reg);
+		_dma_count(ours, -1);
+		_dma_unregister(ours);
 	} else if (g_upcie_ipc_base_ops.dma_unmap) {
 		base = *map;
 		base.cookie = ours->base_cookie;
@@ -696,6 +765,8 @@ _status(void *XNVME_UNUSED(arg), void *buf, size_t nbytes)
 		entries[i].nsqa = c->ctrl->base.nsqa;
 		entries[i].ncqa = c->ctrl->base.ncqa;
 		entries[i].nqpairs = n;
+		entries[i].ndmabufs = c->ndmabufs;
+		entries[i]._rsvd = 0;
 	}
 	pthread_mutex_unlock(&g_upcie_ipc_lock);
 
