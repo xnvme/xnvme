@@ -205,11 +205,12 @@ xnvme_transport_qpair_create(struct xnvme_transport_ctrlr *ctrlr, struct xnvme_d
 /**
  * Creates an I/O qpair on the controller association of @ns. The qid is taken from the namespace
  * and returned to it when the qpair is destroyed, so the qpair must be destroyed before @ns.
- * @qsize is bounded by CAP.MQES.
+ * @qsize is the number of queue entries. A @qsize of 0 or above CAP.MQES + 1 fails with
+ * -EINVAL.
  */
 int
 xnvme_transport_qpair_create_io(struct xnvme_transport_ns *ns, struct xnvme_dev *dev,
-				uint32_t qsize, struct xnvme_transport_qpair **qpair);
+				uint16_t qsize, struct xnvme_transport_qpair **qpair);
 
 int
 xnvme_transport_qpair_connect(struct xnvme_transport_qpair *qpair);

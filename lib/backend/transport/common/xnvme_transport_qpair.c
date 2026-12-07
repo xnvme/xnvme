@@ -78,7 +78,7 @@ xnvme_transport_qpair_create(struct xnvme_transport_ctrlr *ctrlr, struct xnvme_d
 
 int
 xnvme_transport_qpair_create_io(struct xnvme_transport_ns *ns, struct xnvme_dev *dev,
-				uint32_t qsize, struct xnvme_transport_qpair **qpair)
+				uint16_t qsize, struct xnvme_transport_qpair **qpair)
 {
 	struct xnvme_transport_qpair_attr attr = {
 		.capsule_size = NVME_CMD_CAPSULE_SIZE,
@@ -88,9 +88,18 @@ xnvme_transport_qpair_create_io(struct xnvme_transport_ns *ns, struct xnvme_dev 
 	struct xnvme_transport_qpair *tmp;
 	int err;
 
-	// The Connect command carries qsize as SQSIZE, which the controller bounds by CAP.MQES
-	if (!qsize || qsize > XNVME_TRANSPORT_MAX_QSIZE || qsize > (uint32_t)(ns->mqes + 1)) {
-		TRANSPORT_ERROR("FAILED: qsize: %" PRIu32 " exceeds MQES: %u", qsize, ns->mqes);
+	if (!qsize || qsize > XNVME_TRANSPORT_MAX_QSIZE) {
+		TRANSPORT_ERROR("FAILED: invalid qsize: %" PRIu32, qsize);
+		return -EINVAL;
+	}
+
+	// The Connect command carries qsize as SQSIZE, which the controller bounds by CAP.MQES.
+	// A larger qsize is rejected and not clamped, so the caller never gets a queue that
+	// holds fewer commands than requested.
+	if (qsize > (uint32_t)ns->mqes + 1) {
+		TRANSPORT_ERROR("FAILED: qsize: %" PRIu16 " exceeds the %u entries the controller "
+				"allows, MQES: %" PRIu32,
+				qsize, (uint32_t)(ns->mqes + 1), ns->mqes);
 		return -EINVAL;
 	}
 	attr.qsize = (uint16_t)qsize;

@@ -61,11 +61,9 @@ xnvme_be_rdma_queue_init(struct xnvme_queue *q, int opts)
 		return -ENOSYS; // Reap not supported
 	}
 
-	// Ensure the queue capacity is at least 2 to match NVMe IO queue size requirements
-	// Queue capacity is adjusted to meet the xNVMe queue core initialization, since
-	// the core queue initializes all queue entries and allocates 1 entry more than the
-	// user requests.
-	capacity = XNVME_MAX(q->base.capacity + 1, 2);
+	// The qpair gets as many entries as the capacity. An NVMe I/O queue has at least 2
+	// entries. A capacity above the MQES + 1 entries the controller allows fails with -EINVAL.
+	capacity = XNVME_MAX(q->base.capacity, 2);
 
 	err = xnvme_transport_qpair_create_io(state->ns, dev, capacity, &async_qpair);
 	if (err) {

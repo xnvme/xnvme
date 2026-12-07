@@ -45,3 +45,7 @@ The `hostnqn` option sets the host NQN used in the Fabrics Connect command.
 * `xnvme_queue_wait()` and `xnvme_queue_get_completion_fd()` are not supported,
   use `xnvme_queue_poke()` or `xnvme_queue_drain()`
 * The library is not thread-safe, which includes the queues of a device
+* The capacity given to `xnvme_queue_init()` must not exceed the queue size the
+  controller allows, which is its `MQES` plus one, otherwise it fails with
+  `-EINVAL`. The SPDK and Linux targets default to an `MQES` of 127, which
+  makes 128 the largest capacity.
