@@ -505,6 +505,7 @@ def _check_times(result, names, count, output):
         "--mib 3 --huge 2M",
         "--mib 2 --huge 4M",
         "--huge 2M --dmabuf-fd 999 --dmabuf-kind host",
+        "--dmabuf-fd 999 --dmabuf-kind host --cpulist 0",
     ],
 )
 @xnvme_parametrize(labels=["nvm"], opts=["be"])
@@ -718,3 +719,89 @@ def test_perf_buf_lookup_dmabuf(cijoe, device, be_opts, cli_args):
     _check_lookups(result["heap"], state.output())
     assert result["dmabuf"]["nbytes"] == 2 * 1024 * 1024, state.output()
     _check_lookups(result["dmabuf"], state.output())
+
+
+@pytest.mark.parametrize("command", ["register --mib 2", "lookup --mib 2 --huge 2M"])
+@xnvme_parametrize(labels=["nvm"], opts=["be"])
+def test_perf_buf_cpulist(cijoe, device, be_opts, cli_args, command):
+    """'perf-buf register' and 'lookup' with --cpulist time on a thread per CPU listed
+
+    Skipped where the guest has no free hugetlb pages of 2 MiB left for it.
+    """
+
+    if get_osname() != "linux":
+        pytest.skip(reason="Other platforms return -ENOTSUP for register and lookup")
+    if command.startswith("register") and be_opts["be"] == "spdk":
+        pytest.skip(reason="SPDK registers hugetlb memory only")
+    if command.startswith("register") and be_opts["be"] == "upcie":
+        if not _on_vfio_pci(cijoe, device):
+            pytest.skip(reason="uPCIe on uio_pci_generic registers hugetlb memory only")
+    if command.startswith("lookup") and be_opts["be"] not in (
+        "upcie",
+        "libvfn",
+        "spdk",
+    ):
+        pytest.skip(reason="The backend translates no addresses")
+
+    homi_id = get_homi_id()
+    homi_arg = f"--homi-id {homi_id}" if homi_id else ""
+    err, state = cijoe.run(
+        f"xnvme perf-buf {command} {device['uri']} --be {be_opts['be']} {homi_arg}"
+        " --count 4 --cpulist 0,1"
+    )
+    if err and "Cannot allocate memory" in state.output():
+        pytest.skip(reason="No free hugetlb pages of 2 MiB")
+    assert not err, state.output()
+
+    name = command.split()[0]
+    result = yaml.safe_load(state.output())[f"xnvme_perf_buf_{name}"]
+    assert result["nthreads"] == 2, state.output()
+    if name == "register":
+        for case in ("faulted", "untouched"):
+            _check_times(
+                result["sizes"][0][case], ("register", "unregister"), 4, state.output()
+            )
+    else:
+        _check_lookups(result["heap"], state.output())
+        _check_lookups(result["sizes"][0], state.output())
+
+
+@xnvme_parametrize(labels=["nvm"], opts=["be"])
+def test_perf_buf_alloc(cijoe, device, be_opts, cli_args):
+    """'perf-buf alloc' holds 1100 buffers on each of two threads, and frees them
+
+    More than the 1024 regions a uPCIe server allows a client: a client of HOMI, or a
+    process serving its own controllers, suballocates its buffers from chunks of the heap.
+    """
+
+    if get_osname() != "linux":
+        pytest.skip(reason="Other platforms return -ENOTSUP for alloc")
+
+    homi_id = get_homi_id()
+    homi_arg = f"--homi-id {homi_id}" if homi_id else ""
+    err, state = cijoe.run(
+        f"xnvme perf-buf alloc {device['uri']} --be {be_opts['be']} {homi_arg}"
+        " --count 1099 --cpulist 0,1"
+    )
+    assert not err, state.output()
+
+    result = yaml.safe_load(state.output())["xnvme_perf_buf_alloc"]
+    assert result["nbytes"] == 4096, state.output()
+    assert result["count"] == 1099, state.output()
+    assert result["nthreads"] == 2, state.output()
+    _check_times(result, ("alloc", "free"), 1099, state.output())
+
+
+@pytest.mark.parametrize("args", ["--count 0", "--iosize 0", "--cpulist 99999"])
+@xnvme_parametrize(labels=["nvm"], opts=["be"])
+def test_perf_buf_alloc_args(cijoe, device, be_opts, cli_args, args):
+    """'perf-buf alloc' fails, before opening the device, for arguments it cannot use"""
+
+    if get_osname() != "linux":
+        pytest.skip(reason="Other platforms return -ENOTSUP for alloc")
+
+    err, state = cijoe.run(
+        f"xnvme perf-buf alloc {device['uri']} --be {be_opts['be']} {args}"
+    )
+    assert err, f"allocated with {args}"
+    assert "Invalid argument" in state.output(), state.output()

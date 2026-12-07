@@ -14,8 +14,9 @@ bounce path described below.
 
 **xnvme perf-buf** measures what preparing memory for a device costs:
 ``register`` times registering a dma-buf or host memory with a device,
-``heap`` times opening a device with a host heap of a given size, and
-``lookup`` times looking up the device address of registered memory.
+``heap`` times opening a device with a host heap of a given size,
+``lookup`` times looking up the device address of registered memory, and
+``alloc`` times allocating buffers for I/O and freeing them.
 
 ``xnvme perf-xfer htod``, ``--buf-host-bounce`` and the GPU buffers of
 ``run`` on ``io_uring_dmabuf`` need a build with CUDA or HIP
@@ -172,6 +173,22 @@ releasing that lock. Backends that translate no addresses, such as the Linux
 kernel's, return ``-ENOSYS``::
 
    xnvme perf-buf lookup 0000:01:00.0 --be upcie --mib 2,1024 --huge 2M --count 100
+
+``xnvme perf-buf alloc`` times ``xnvme_buf_alloc()`` and ``xnvme_buf_free()``.
+It allocates a buffer of ``--iosize`` bytes, 4096 by default, and ``--count``
+more, holding them all, then frees them in the order they were allocated. It
+prints, as YAML, the microseconds of the first allocation and free, and the
+minimum, median and maximum of each call over the ``--count`` after them::
+
+   xnvme perf-buf alloc 0000:01:00.0 --be upcie --count 2000
+
+``register`` of host memory, ``lookup`` and ``alloc`` take ``--cpulist``: a
+thread pinned to each CPU it lists does the same as the one thread without it,
+on the same device, and the threads start together. The YAML gives
+``nthreads``, the minimum, median and maximum over the calls of every thread
+together, and the slowest first call of the threads::
+
+   xnvme perf-buf alloc 0000:01:00.0 --be upcie --count 2000 --cpulist 2-9
 
 ``verify`` — Data integrity check
 ==================================

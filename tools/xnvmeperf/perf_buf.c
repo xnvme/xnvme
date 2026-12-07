@@ -15,6 +15,8 @@
 #include <time.h>
 #include <unistd.h>
 #ifdef __linux__
+#include <pthread.h>
+#include <sched.h>
 #include <sys/mman.h>
 #endif
 
@@ -68,6 +70,159 @@ pr_times(int indent, const char *names[2], const double first[2], double *usecs[
 	}
 	for (int i = 0; i < 2; ++i) {
 		pr_usecs(indent, names[i], usecs[i], count);
+	}
+}
+
+/**
+ * A thread that times calls: one per CPU of --cpulist, pinned to it, or, without --cpulist, the
+ * calling thread, with cpu -1
+ */
+struct buf_thread {
+	pthread_t tid;
+	int cpu;
+	const int *go; ///< Set to 1 when every thread is created, to -1 when one is not
+	int (*fn)(struct buf_thread *thr);
+	const void *arg;  ///< What fn times, the same for every thread
+	double first[2];  ///< The first of each of two calls
+	double *usecs[2]; ///< The --count calls after the first, of each of two calls
+	int err;
+};
+
+static void
+threads_free(struct buf_thread *thrs, int nthrs)
+{
+	for (int i = 0; thrs && (i < nthrs); ++i) {
+		free(thrs[i].usecs[0]);
+		free(thrs[i].usecs[1]);
+	}
+	free(thrs);
+}
+
+/**
+ * The threads of --cpulist, or the calling thread alone, each with room for count times of two
+ * calls; merged gets room for the times of all of them
+ */
+static int
+threads_alloc(struct xnvme_cli *cli, uint32_t count, struct buf_thread **thrs, int *nthrs,
+	      double *merged[2])
+{
+	bool pinned = cli->given[XNVME_CLI_OPT_CPULIST];
+	int n = pinned ? cli->args.ncpus : 1;
+
+	*thrs = NULL;
+	*nthrs = 0;
+	if (n < 1) {
+		xnvme_cli_perr("Error: --cpulist names no CPU", -EINVAL);
+		return -EINVAL;
+	}
+
+	*thrs = calloc(n, sizeof(**thrs));
+	merged[0] = calloc((size_t)count * n, sizeof(double));
+	merged[1] = calloc((size_t)count * n, sizeof(double));
+	if (!*thrs || !merged[0] || !merged[1]) {
+		goto failed;
+	}
+	*nthrs = n;
+	for (int i = 0; i < n; ++i) {
+		struct buf_thread *thr = &(*thrs)[i];
+
+		thr->cpu = pinned ? cli->args.cpus[i] : -1;
+		thr->usecs[0] = calloc(count, sizeof(double));
+		thr->usecs[1] = calloc(count, sizeof(double));
+		if (!thr->usecs[0] || !thr->usecs[1]) {
+			goto failed;
+		}
+	}
+
+	return 0;
+
+failed:
+	threads_free(*thrs, *nthrs);
+	*thrs = NULL;
+	*nthrs = 0;
+	free(merged[0]);
+	free(merged[1]);
+	merged[0] = merged[1] = NULL;
+	xnvme_cli_perr("Error: no memory for the threads and their times", -ENOMEM);
+	return -ENOMEM;
+}
+
+static void *
+thread_main(void *arg)
+{
+	struct buf_thread *thr = arg;
+	cpu_set_t cpus;
+	int go;
+
+	CPU_ZERO(&cpus);
+	CPU_SET(thr->cpu, &cpus);
+	thr->err = -pthread_setaffinity_np(pthread_self(), sizeof(cpus), &cpus);
+
+	// spun on rather than a barrier, which a failed pthread_create() would leave waiting
+	while (!(go = __atomic_load_n(thr->go, __ATOMIC_ACQUIRE))) {
+		sched_yield();
+	}
+	if ((go > 0) && !thr->err) {
+		thr->err = thr->fn(thr);
+	}
+
+	return NULL;
+}
+
+/**
+ * Run fn on arg in every thread, the threads of --cpulist starting together
+ *
+ * @return 0 on success, the error of the first thread that failed otherwise
+ */
+static int
+threads_run(struct buf_thread *thrs, int nthrs, int (*fn)(struct buf_thread *), const void *arg)
+{
+	int go = 0, n, err = 0;
+
+	for (int i = 0; i < nthrs; ++i) {
+		thrs[i].fn = fn;
+		thrs[i].arg = arg;
+		thrs[i].go = &go;
+		thrs[i].err = 0;
+	}
+	if (thrs[0].cpu < 0) {
+		return fn(&thrs[0]);
+	}
+
+	for (n = 0; n < nthrs; ++n) {
+		err = -pthread_create(&thrs[n].tid, NULL, thread_main, &thrs[n]);
+		if (err) {
+			xnvme_cli_perr("pthread_create()", err);
+			break;
+		}
+	}
+	__atomic_store_n(&go, err ? -1 : 1, __ATOMIC_RELEASE);
+	for (int i = 0; i < n; ++i) {
+		pthread_join(thrs[i].tid, NULL);
+		if (thrs[i].err && !err) {
+			err = thrs[i].err;
+			xnvme_cli_perr("Error: a thread of --cpulist failed", err);
+		}
+	}
+
+	return err;
+}
+
+/**
+ * The times of every thread together: of each call, the slowest first call of the threads, and
+ * the count calls after it of every thread
+ */
+static void
+threads_merge(const struct buf_thread *thrs, int nthrs, uint32_t count, double first[2],
+	      double *merged[2])
+{
+	for (int c = 0; c < 2; ++c) {
+		first[c] = 0;
+		for (int i = 0; i < nthrs; ++i) {
+			first[c] = (thrs[i].first[c] > first[c]) ? thrs[i].first[c] : first[c];
+			memcpy(&merged[c][(size_t)i * count], thrs[i].usecs[c],
+			       count * sizeof(double));
+		}
 	}
 }
 
@@ -347,6 +502,23 @@ time_host(struct xnvme_dev *dev, size_t nbytes, int huge_shift, bool untouched, 
 	return err;
 }
 
+struct host_arg {
+	struct xnvme_dev *dev;
+	size_t nbytes;
+	int huge_shift;
+	bool untouched;
+	uint32_t count;
+};
+
+static int
+time_host_thread(struct buf_thread *thr)
+{
+	const struct host_arg *a = thr->arg;
+
+	return time_host(a->dev, a->nbytes, a->huge_shift, a->untouched, a->count, thr->first,
+			 thr->usecs);
+}
+
 static int
 register_host(struct xnvme_cli *cli, uint32_t count)
 {
@@ -354,10 +526,11 @@ register_host(struct xnvme_cli *cli, uint32_t count)
 	static const char *cases[2] = {"faulted", "untouched"};
 	struct xnvme_opts opts = {0};
 	struct xnvme_dev *dev = NULL;
+	struct buf_thread *thrs = NULL;
 	size_t sizes[BUF_NSIZES_MAX];
 	double *usecs[2] = {NULL, NULL};
 	size_t page_nbytes;
-	int huge_shift = 0, nsizes, err = 0;
+	int huge_shift = 0, nsizes, nthrs = 0, err = 0;
 
 	nsizes = get_sizes(cli, sizes);
 	if (nsizes < 0) {
@@ -368,12 +541,9 @@ register_host(struct xnvme_cli *cli, uint32_t count)
 		return err;
 	}
 
-	usecs[0] = calloc(count, sizeof(double));
-	usecs[1] = calloc(count, sizeof(double));
-	if (!usecs[0] || !usecs[1]) {
-		err = -ENOMEM;
-		xnvme_cli_perr("Error: no memory for the times", err);
-		goto exit;
+	err = threads_alloc(cli, count, &thrs, &nthrs, usecs);
+	if (err) {
+		return err;
 	}
 
 	xnvme_opts_set_defaults(&opts);
@@ -390,24 +560,28 @@ register_host(struct xnvme_cli *cli, uint32_t count)
 	printf("  homi_id: %u\n", opts.homi_id);
 	printf("  page_nbytes: %zu\n", page_nbytes);
 	printf("  count: %u\n", count);
+	printf("  nthreads: %d\n", nthrs);
 	printf("  sizes:\n");
 	for (int i = 0; i < nsizes; ++i) {
 		printf("  - nbytes: %zu\n", sizes[i]);
 		for (int untouched = 0; untouched < 2; ++untouched) {
+			struct host_arg arg = {dev, sizes[i], huge_shift, untouched, count};
 			double first[2];
 
-			err = time_host(dev, sizes[i], huge_shift, untouched, count, first, usecs);
+			err = threads_run(thrs, nthrs, time_host_thread, &arg);
 			if (err) {
 				goto exit;
 			}
+			threads_merge(thrs, nthrs, count, first, usecs);
 			printf("    %s:\n", cases[untouched]);
-			pr_times(6, names, first, usecs, count);
+			pr_times(6, names, first, usecs, count * nthrs);
 		}
 		fflush(stdout);
 	}
 
 exit:
 	xnvme_dev_close(dev);
+	threads_free(thrs, nthrs);
 	free(usecs[1]);
 	free(usecs[0]);
 
@@ -451,6 +625,11 @@ sub_register(struct xnvme_cli *cli)
 	err = check_memory(cli);
 	if (err) {
 		return err;
+	}
+
+	if (cli->given[XNVME_CLI_OPT_DMABUF_FD] && cli->given[XNVME_CLI_OPT_CPULIST]) {
+		xnvme_cli_perr("Error: --cpulist applies to the host memory of --mib", -EINVAL);
+		return -EINVAL;
 	}
 
 	return cli->given[XNVME_CLI_OPT_DMABUF_FD] ? register_dmabuf(cli, count)
@@ -556,22 +735,30 @@ struct lookup_times {
 	double max;
 };
 
+struct lookup_arg {
+	struct xnvme_dev *dev;
+	uint8_t *base;
+	size_t nbytes;
+	size_t page_nbytes;
+	uint32_t count;
+};
+
 /**
  * Time xnvme_buf_vtophys() of addresses in the nbytes at base, one per page of page_nbytes in
  * turn: one call first, then --count batches of LOOKUP_BATCH calls, as nanoseconds per call
  */
 static int
-time_lookups(struct xnvme_dev *dev, uint8_t *base, size_t nbytes, size_t page_nbytes,
-	     uint32_t count, double *nsecs, struct lookup_times *times)
+time_lookups(struct buf_thread *thr)
 {
-	size_t npages = nbytes / page_nbytes;
+	const struct lookup_arg *a = thr->arg;
+	size_t npages = a->nbytes / a->page_nbytes;
 	struct timespec t0;
 	uint64_t phys = 0;
 	int err;
 
 	clock_gettime(CLOCK_MONOTONIC, &t0);
-	err = xnvme_buf_vtophys(dev, base, &phys);
-	times->first = usecs_since(&t0) * 1e3;
+	err = xnvme_buf_vtophys(a->dev, a->base, &phys);
+	thr->first[0] = usecs_since(&t0) * 1e3;
 	if (err) {
 		xnvme_cli_perr("xnvme_buf_vtophys()", err);
 		return err;
@@ -581,26 +768,46 @@ time_lookups(struct xnvme_dev *dev, uint8_t *base, size_t nbytes, size_t page_nb
 		return -EINVAL;
 	}
 
-	for (uint32_t i = 0; i < count; ++i) {
+	for (uint32_t i = 0; i < a->count; ++i) {
 		clock_gettime(CLOCK_MONOTONIC, &t0);
 		for (uint32_t j = 0; j < LOOKUP_BATCH; ++j) {
 			size_t page = ((size_t)i * LOOKUP_BATCH + j) % npages;
 
-			err = xnvme_buf_vtophys(dev, base + page * page_nbytes, &phys);
+			err = xnvme_buf_vtophys(a->dev, a->base + page * a->page_nbytes, &phys);
 			if (err) {
 				xnvme_cli_perr("xnvme_buf_vtophys()", err);
 				return err;
 			}
 		}
-		nsecs[i] = usecs_since(&t0) * 1e3 / LOOKUP_BATCH;
+		thr->usecs[0][i] = usecs_since(&t0) * 1e3 / LOOKUP_BATCH;
 	}
 
-	qsort(nsecs, count, sizeof(*nsecs), cmp_double);
-	times->nbytes = nbytes;
-	times->min = nsecs[0];
-	times->median =
-		(count % 2) ? nsecs[count / 2] : (nsecs[count / 2 - 1] + nsecs[count / 2]) / 2;
-	times->max = nsecs[count - 1];
+	return 0;
+}
+
+/**
+ * Time the lookups of arg on every thread, and reduce the times of all of them to times
+ */
+static int
+run_lookups(struct buf_thread *thrs, int nthrs, const struct lookup_arg *arg, double *merged[2],
+	    struct lookup_times *times)
+{
+	uint32_t n = arg->count * (uint32_t)nthrs;
+	double first[2];
+	int err;
+
+	err = threads_run(thrs, nthrs, time_lookups, arg);
+	if (err) {
+		return err;
+	}
+	threads_merge(thrs, nthrs, arg->count, first, merged);
+
+	qsort(merged[0], n, sizeof(double), cmp_double);
+	times->nbytes = arg->nbytes;
+	times->first = first[0];
+	times->min = merged[0][0];
+	times->median = (n % 2) ? merged[0][n / 2] : (merged[0][n / 2 - 1] + merged[0][n / 2]) / 2;
+	times->max = merged[0][n - 1];
 
 	return 0;
 }
@@ -618,8 +825,8 @@ pr_lookups(int indent, const struct lookup_times *times)
  * PROT_NONE and registered with dev
  */
 static int
-lookup_dmabuf(struct xnvme_cli *cli, struct xnvme_dev *dev, uint32_t count, double *nsecs,
-	      struct lookup_times *times)
+lookup_dmabuf(struct xnvme_cli *cli, struct xnvme_dev *dev, uint32_t count,
+	      struct buf_thread *thrs, int nthrs, double *merged[2], struct lookup_times *times)
 {
 	struct xnvme_mem_info desc;
 	off_t nbytes;
@@ -648,8 +855,10 @@ lookup_dmabuf(struct xnvme_cli *cli, struct xnvme_dev *dev, uint32_t count, doub
 	if (err) {
 		xnvme_cli_perr("xnvme_buf_register_dmabuf()", err);
 	} else {
-		err = time_lookups(dev, vaddr, (size_t)nbytes, (size_t)sysconf(_SC_PAGESIZE),
-				   count, nsecs, times);
+		struct lookup_arg arg = {dev, vaddr, (size_t)nbytes, (size_t)sysconf(_SC_PAGESIZE),
+					 count};
+
+		err = run_lookups(thrs, nthrs, &arg, merged, times);
 		xnvme_buf_unregister(dev, vaddr);
 	}
 	munmap(vaddr, (size_t)nbytes);
@@ -663,7 +872,8 @@ lookup_dmabuf(struct xnvme_cli *cli, struct xnvme_dev *dev, uint32_t count, doub
  */
 static int
 lookup_host(struct xnvme_dev *dev, size_t nbytes, int huge_shift, size_t page_nbytes,
-	    uint32_t count, double *nsecs, struct lookup_times *times)
+	    uint32_t count, struct buf_thread *thrs, int nthrs, double *merged[2],
+	    struct lookup_times *times)
 {
 	void *vaddr = host_map(nbytes, huge_shift);
 	int err;
@@ -681,7 +891,9 @@ lookup_host(struct xnvme_dev *dev, size_t nbytes, int huge_shift, size_t page_nb
 	if (err) {
 		xnvme_cli_perr("xnvme_buf_register()", err);
 	} else {
-		err = time_lookups(dev, vaddr, nbytes, page_nbytes, count, nsecs, times);
+		struct lookup_arg arg = {dev, vaddr, nbytes, page_nbytes, count};
+
+		err = run_lookups(thrs, nthrs, &arg, merged, times);
 		xnvme_buf_unregister(dev, vaddr);
 	}
 	munmap(vaddr, nbytes);
@@ -700,9 +912,10 @@ sub_lookup(struct xnvme_cli *cli)
 	struct lookup_times times[BUF_NSIZES_MAX] = {0};
 	size_t sizes[BUF_NSIZES_MAX];
 	size_t page_nbytes = 0;
-	double *nsecs = NULL;
+	struct buf_thread *thrs = NULL;
+	double *merged[2] = {NULL, NULL};
 	void *heap = NULL;
-	int huge_shift = 0, nsizes = 0;
+	int huge_shift = 0, nsizes = 0, nthrs = 0;
 	uint32_t count;
 	int err;
 
@@ -722,10 +935,8 @@ sub_lookup(struct xnvme_cli *cli)
 		}
 	}
 
-	nsecs = calloc(count, sizeof(double));
-	if (!nsecs) {
-		err = -ENOMEM;
-		xnvme_cli_perr("Error: no memory for the times", err);
+	err = threads_alloc(cli, count, &thrs, &nthrs, merged);
+	if (err) {
 		return err;
 	}
 
@@ -743,19 +954,24 @@ sub_lookup(struct xnvme_cli *cli)
 		xnvme_cli_perr("xnvme_buf_alloc()", err);
 		goto exit;
 	}
-	err = time_lookups(dev, heap, LOOKUP_HEAP_NBYTES, (size_t)sysconf(_SC_PAGESIZE), count,
-			   nsecs, &heap_times);
-	if (err) {
-		goto exit;
+	{
+		struct lookup_arg arg = {dev, heap, LOOKUP_HEAP_NBYTES,
+					 (size_t)sysconf(_SC_PAGESIZE), count};
+
+		err = run_lookups(thrs, nthrs, &arg, merged, &heap_times);
+		if (err) {
+			goto exit;
+		}
 	}
 
 	// every lookup is timed before the first line of YAML, so that a runtime that prints as
 	// the memory is registered does not print into the YAML
 	if (cli->given[XNVME_CLI_OPT_DMABUF_FD]) {
-		err = lookup_dmabuf(cli, dev, count, nsecs, &times[0]);
+		err = lookup_dmabuf(cli, dev, count, thrs, nthrs, merged, &times[0]);
 	}
 	for (int i = 0; !err && (i < nsizes); ++i) {
-		err = lookup_host(dev, sizes[i], huge_shift, page_nbytes, count, nsecs, &times[i]);
+		err = lookup_host(dev, sizes[i], huge_shift, page_nbytes, count, thrs, nthrs,
+				  merged, &times[i]);
 	}
 	if (err) {
 		goto exit;
@@ -767,6 +983,7 @@ sub_lookup(struct xnvme_cli *cli)
 	printf("  homi_id: %u\n", opts.homi_id);
 	printf("  count: %u\n", count);
 	printf("  batch: %u\n", LOOKUP_BATCH);
+	printf("  nthreads: %d\n", nthrs);
 	printf("  heap:\n");
 	printf("    nbytes: %zu\n", heap_times.nbytes);
 	pr_lookups(4, &heap_times);
@@ -788,11 +1005,127 @@ exit:
 		xnvme_buf_free(dev, heap);
 	}
 	xnvme_dev_close(dev);
-	free(nsecs);
+	threads_free(thrs, nthrs);
+	free(merged[1]);
+	free(merged[0]);
 
 	return err;
 #else
 	xnvme_cli_perr("Error: lookup maps memory with the interfaces of Linux", -ENOTSUP);
+	return -ENOTSUP;
+#endif
+}
+
+#ifdef __linux__
+struct alloc_arg {
+	struct xnvme_dev *dev;
+	size_t nbytes;
+	uint32_t count;
+};
+
+/**
+ * Allocate a buffer and --count more, holding them all, then free them in the order they were
+ * allocated, timing each call
+ */
+static int
+time_alloc(struct buf_thread *thr)
+{
+	const struct alloc_arg *a = thr->arg;
+	void **bufs = calloc((size_t)a->count + 1, sizeof(*bufs));
+	struct timespec t0;
+	uint32_t n;
+	int err = 0;
+
+	if (!bufs) {
+		xnvme_cli_perr("Error: no memory for the buffer pointers", -ENOMEM);
+		return -ENOMEM;
+	}
+	for (n = 0; n <= a->count; ++n) {
+		double *usecs = n ? &thr->usecs[0][n - 1] : &thr->first[0];
+
+		errno = 0;
+		clock_gettime(CLOCK_MONOTONIC, &t0);
+		bufs[n] = xnvme_buf_alloc(a->dev, a->nbytes);
+		*usecs = usecs_since(&t0);
+		if (!bufs[n]) {
+			err = errno ? -errno : -ENOMEM;
+			xnvme_cli_perr("xnvme_buf_alloc()", err);
+			break;
+		}
+	}
+	for (uint32_t i = 0; i < n; ++i) {
+		double *usecs = i ? &thr->usecs[1][i - 1] : &thr->first[1];
+
+		clock_gettime(CLOCK_MONOTONIC, &t0);
+		xnvme_buf_free(a->dev, bufs[i]);
+		*usecs = usecs_since(&t0);
+	}
+	free(bufs);
+
+	return err;
+}
+#endif
+
+static int
+sub_alloc(struct xnvme_cli *cli)
+{
+#ifdef __linux__
+	static const char *names[2] = {"alloc", "free"};
+	struct xnvme_opts opts = {0};
+	struct xnvme_dev *dev = NULL;
+	struct buf_thread *thrs = NULL;
+	double *usecs[2] = {NULL, NULL};
+	struct alloc_arg arg = {0};
+	double first[2];
+	int nthrs = 0, err;
+
+	err = get_count(cli, &arg.count);
+	if (err) {
+		return err;
+	}
+	arg.nbytes = cli->given[XNVME_CLI_OPT_IOSIZE] ? cli->args.iosize : 4096;
+	if (!arg.nbytes) {
+		xnvme_cli_perr("Error: --iosize must be above 0", -EINVAL);
+		return -EINVAL;
+	}
+	err = threads_alloc(cli, arg.count, &thrs, &nthrs, usecs);
+	if (err) {
+		return err;
+	}
+
+	xnvme_opts_set_defaults(&opts);
+	err = xnvme_cli_to_opts(cli, &opts);
+	err = err ? err : xnvme_dev_open_uri(cli->args.uri, &opts, &dev);
+	if (err) {
+		xnvme_cli_perr("xnvme_dev_open_uri()", err);
+		goto exit;
+	}
+	arg.dev = dev;
+
+	err = threads_run(thrs, nthrs, time_alloc, &arg);
+	if (err) {
+		goto exit;
+	}
+	threads_merge(thrs, nthrs, arg.count, first, usecs);
+
+	printf("xnvme_perf_buf_alloc:\n");
+	printf("  uri: '%s'\n", cli->args.uri);
+	printf("  be: '%s'\n", cli->args.be ? cli->args.be : "");
+	printf("  homi_id: %u\n", opts.homi_id);
+	printf("  nbytes: %zu\n", arg.nbytes);
+	printf("  count: %u\n", arg.count);
+	printf("  nthreads: %d\n", nthrs);
+	pr_times(2, names, first, usecs, arg.count * nthrs);
+
+exit:
+	xnvme_dev_close(dev);
+	threads_free(thrs, nthrs);
+	free(usecs[1]);
+	free(usecs[0]);
+
+	return err;
+#else
+	xnvme_cli_perr("Error: alloc is implemented for Linux only", -ENOTSUP);
 	return -ENOTSUP;
 #endif
 }
@@ -811,8 +1144,11 @@ static struct xnvme_cli_sub g_subs[] = {
 		"memory of each size of --mib, of base pages or of the "
 		"hugetlb pages of --huge, timed twice: written before the first registration, so "
 		"that its pages are faulted in, and untouched, mapped afresh for each "
-		"registration and never written. With --homi-id the registrations go through the "
-		"server.",
+		"registration and never written. With --cpulist, a thread pinned to each CPU it "
+		"lists does the same, the threads "
+		"starting together, and the report takes the times of every thread together, with "
+		"the slowest first call of the threads. --cpulist applies to --mib. "
+		"With --homi-id the registrations go through the server.",
 		sub_register,
 		{
 			{XNVME_CLI_OPT_POSA_TITLE, XNVME_CLI_SKIP},
@@ -824,6 +1160,7 @@ static struct xnvme_cli_sub g_subs[] = {
 			{XNVME_CLI_OPT_MIB, XNVME_CLI_LOPT},
 			{XNVME_CLI_OPT_HUGE, XNVME_CLI_LOPT},
 			{XNVME_CLI_OPT_COUNT, XNVME_CLI_LOPT},
+			{XNVME_CLI_OPT_CPULIST, XNVME_CLI_LOPT},
 			{XNVME_CLI_OPT_BE, XNVME_CLI_LOPT},
 			{XNVME_CLI_OPT_HOMI_ID, XNVME_CLI_LOPT},
 		},
@@ -861,7 +1198,10 @@ static struct xnvme_cli_sub g_subs[] = {
 		"host memory of each size of --mib, of base pages or "
 		"of the hugetlb pages of --huge, registered with xnvme_buf_register(). A lookup "
 		"includes taking the lock of the control plane, which a command does not. "
-		"Backends that translate no addresses return -ENOSYS.",
+		"With --cpulist, a thread pinned to each CPU it lists does the same, the threads "
+		"starting together, and the report takes the times of every thread together, with "
+		"the slowest first call of the threads. Backends "
+		"that translate no addresses return -ENOSYS.",
 		sub_lookup,
 		{
 			{XNVME_CLI_OPT_POSA_TITLE, XNVME_CLI_SKIP},
@@ -873,6 +1213,32 @@ static struct xnvme_cli_sub g_subs[] = {
 			{XNVME_CLI_OPT_MIB, XNVME_CLI_LOPT},
 			{XNVME_CLI_OPT_HUGE, XNVME_CLI_LOPT},
 			{XNVME_CLI_OPT_COUNT, XNVME_CLI_LOPT},
+			{XNVME_CLI_OPT_CPULIST, XNVME_CLI_LOPT},
+			{XNVME_CLI_OPT_BE, XNVME_CLI_LOPT},
+			{XNVME_CLI_OPT_HOMI_ID, XNVME_CLI_LOPT},
+		},
+	},
+	{
+		"alloc",
+		"Time allocating buffers for I/O, and freeing them",
+		"Allocate a buffer of --iosize bytes, 4096 by default, with xnvme_buf_alloc(), "
+		"and then --count more, 100 by default, holding them all; then free them with "
+		"xnvme_buf_free() in the order they were allocated. Report the microseconds of "
+		"the first allocation and free apart, and the minimum, median and maximum of "
+		"the --count after them. With --cpulist, a thread pinned to each CPU it lists "
+		"does the same, the threads "
+		"starting together, and the report takes the times of every thread together, with "
+		"the slowest first call of the threads. With --homi-id the allocations go "
+		"through the server.",
+		sub_alloc,
+		{
+			{XNVME_CLI_OPT_POSA_TITLE, XNVME_CLI_SKIP},
+			{XNVME_CLI_OPT_URI, XNVME_CLI_POSA},
+			{XNVME_CLI_OPT_NON_POSA_TITLE, XNVME_CLI_SKIP},
+			{XNVME_CLI_OPT_IOSIZE, XNVME_CLI_LOPT},
+			{XNVME_CLI_OPT_COUNT, XNVME_CLI_LOPT},
+			{XNVME_CLI_OPT_CPULIST, XNVME_CLI_LOPT},
+			{XNVME_CLI_OPT_HOST_HEAP_SIZE, XNVME_CLI_LOPT},
 			{XNVME_CLI_OPT_BE, XNVME_CLI_LOPT},
 			{XNVME_CLI_OPT_HOMI_ID, XNVME_CLI_LOPT},
 		},
