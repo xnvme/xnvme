@@ -26,14 +26,14 @@ ipc_path, cplane_path, case = sys.argv[1], sys.argv[2], sys.argv[3]
 HDR = struct.Struct("<HHIIIII Q")  # msg_id, op, nbytes, flags, error, dev_index, nfds
 OP_VERSION, OP_REGION_INFO, OP_DMA_MAP, OP_DMA_UNMAP = 1, 3, 5, 6
 OP_ATTACH, OP_HEAP_ALLOC, OP_HEAP_FREE, OP_STATUS, OP_DOMAIN = 7, 8, 9, 11, 12
-OP_REGION_EXPORT = 15
+OP_REGION_EXPORT, OP_DETACH = 15, 16
 NVME_CTRLR, NVME_ADMIN_CMD, NVME_QPAIR_ALLOC, NVME_QPAIR_FREE = 1, 2, 3, 5
 DMA_MAP_RW_DMABUF_ANY_IOVA = 0x1 | 0x2 | 0x4 | 0x8
 DMA_MAP_NO_DESC = 0xFFFFFFFFFFFFFFFF
 MAP_KIND_DMABUF = 4
 TYPE_REPLY, FLAG_ERROR = 0x1, 0x20
 ASPACE_NONE, ASPACE_IOMMUFD, ASPACE_TYPE1 = 1, 2, 3
-ENODEV, EINVAL, ENOENT, EPERM = 19, 22, 2, 1
+ENODEV, EINVAL, ENOENT, EPERM, EBUSY = 19, 22, 2, 1, 16
 HOSTMEM_SHARED_LUT, HOSTMEM_SHARED_ARITHMETIC = 1, 2
 
 msg_id = 0
@@ -515,6 +515,20 @@ elif case == "release":
     assert not qpair_free(o, again["qid"])
     print(f"released qid {qp['qid']}")
 
+elif case == "detach":
+    s = connect()
+    err, _, _ = attach(s)
+    assert not err, f"ATTACH: error({err})"
+    err, qp = qpair_alloc(s, 64)
+    assert not err, f"QPAIR_ALLOC: error({err})"
+    assert ask(s, OP_DETACH)[0] == EBUSY, "DETACH while holding a queue pair"
+    assert not qpair_free(s, qp["qid"]), "QPAIR_FREE after the refused DETACH"
+    assert not ask(s, OP_DETACH)[0], "DETACH without queue pairs"
+    assert ask(s, OP_DETACH)[0] == EPERM, "a second DETACH"
+    err, _, _ = attach(s)
+    assert not err, f"ATTACH after DETACH: error({err})"
+    print("detached")
+
 elif case == "disconnect":
     s = connect()
     err, _, _ = attach(s)
@@ -699,6 +713,19 @@ def test_upcie_ipc_nvme_qpair_placed_in_heap_allocations(
     homi_id = _served(cijoe, be_opts)
 
     assert "placed qid" in _run_client(cijoe, homi_id, "placed")
+
+
+@xnvme_parametrize(labels=["pcie"], opts=["be"])
+def test_upcie_ipc_nvme_detach_waits_for_the_qpairs(cijoe, device, be_opts, cli_args):
+    """
+    DETACH is refused with EBUSY while the client holds a queue pair on the
+    controller and the client stays attached; after QPAIR_FREE it detaches, a
+    second DETACH is refused with EPERM, and the client can attach again
+    """
+
+    homi_id = _served(cijoe, be_opts)
+
+    assert "detached" in _run_client(cijoe, homi_id, "detach")
 
 
 @xnvme_parametrize(labels=["pcie"], opts=["be"])

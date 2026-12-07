@@ -97,6 +97,14 @@ xnvme_be_upcie_cplane_serve_post(int devidx, void (*fn)(void *arg, struct xnvme_
 				 void *arg);
 
 /**
+ * Run an admin command on the admin queue of `ctrl`; the caller serialises the admin queue
+ *
+ * @return 0 when the command completed, its status in `cpl`; negative errno when it did not
+ */
+int
+xnvme_be_upcie_ctrl_admin_sync(struct nvme_controller *ctrl, void *cmd, void *cpl);
+
+/**
  * Run an admin command on the admin queue of `dev`, under xnvme_lock()
  *
  * @return 0 when the command completed, its status in `cpl`; negative errno when it did not

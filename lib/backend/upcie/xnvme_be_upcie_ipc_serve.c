@@ -12,6 +12,12 @@
  * the admin queue, never under the base's lock. Locks are taken in the order: the base's lock,
  * g_upcie_ipc_lock, g_upcie_rte.mem.lock; xnvme_lock(), which serialises the admin queue, is
  * taken without either of the first two.
+ *
+ * A process that serves its own controllers runs the same server without a socket and without
+ * controller threads: its one client connects with upcie_server_connect_local(), and handle and
+ * release complete on the thread that steps, under the base's lock. The base's lock then
+ * serialises the admin queues, and xnvme_lock() is not taken, since a thread in
+ * xnvme_buf_alloc() holds it while it waits for the client's lock.
  */
 #include <errno.h>
 
@@ -37,6 +43,8 @@ static struct upcie_server g_upcie_ipc_srv;
 static struct upcie_server_aspace_ops g_upcie_ipc_base_ops;
 static char g_upcie_ipc_uris[XNVME_CPLANE_MAX_CTRLRS][XNVME_IDENT_URI_LEN];
 static int g_upcie_ipc_alive;
+/* Whether no controller threads run, so handle and release complete on the thread that steps */
+static int g_upcie_ipc_threadless;
 
 /*
  * A mapping's cookie: HOMI's registration of a dma-buf, or the cookie of a mapping the base's
@@ -63,8 +71,10 @@ struct ipc_qpair {
 	int stuck; ///< Its delete failed, so the controller may still reach its memory
 };
 
+/*
+ * A served controller, by its device index; ctrl is NULL for an index no controller has
+ */
 struct ipc_ctrlr {
-	struct xnvme_dev *dev;
 	struct nvme_controller *ctrl;
 	struct ipc_qpair *qpairs; ///< By qid, nqpairs of them
 	uint32_t nqpairs;
@@ -104,7 +114,9 @@ struct ipc_conn {
 /* nvme_server_qpair_hold() takes the NVMe domain of uPCIe, of which it reads only srv */
 static struct nvme_server g_upcie_ipc_ns;
 static struct ipc_ctrlr g_upcie_ipc_ctrlrs[XNVME_CPLANE_MAX_CTRLRS];
-static uint32_t g_upcie_ipc_nctrlrs;
+static uint32_t g_upcie_ipc_nctrlrs;     ///< One past the highest index a controller has
+static uint64_t g_upcie_ipc_desc_offset; ///< The heap's description, served without a socket
+static int g_upcie_ipc_desc_alive;
 static struct ipc_conn g_upcie_ipc_conns[UPCIE_SERVER_CONNS_MAX];
 
 /* Guards g_upcie_ipc_ctrlrs[].qpairs and the release counts */
@@ -114,6 +126,36 @@ static struct ipc_conn *
 _ipc_conn(const struct upcie_server_conn *conn)
 {
 	return &g_upcie_ipc_conns[conn - g_upcie_ipc_srv.conns];
+}
+
+/* Serialise the admin queue against the controllers' threads; see the locking above */
+static void
+_aq_lock(void)
+{
+	if (!g_upcie_ipc_threadless) {
+		xnvme_lock();
+	}
+}
+
+static void
+_aq_unlock(void)
+{
+	if (!g_upcie_ipc_threadless) {
+		xnvme_unlock();
+	}
+}
+
+/* The controllers served, one bit per index */
+static uint64_t
+_ctrlrs_mask(void)
+{
+	uint64_t mask = 0;
+
+	for (uint32_t i = 0; i < g_upcie_ipc_nctrlrs; ++i) {
+		mask |= g_upcie_ipc_ctrlrs[i].ctrl ? (1ULL << i) : 0;
+	}
+
+	return mask;
 }
 
 void
@@ -197,13 +239,12 @@ _dma_register(struct ipc_map *map, int fd, const struct upcie_ipc_dma_map *cmd)
 	/* Only a registration in a region is installed per device; the IOAS and the
 	 * untranslated modes reach every controller through the one registration */
 	if (map->regs[first].region < 0) {
-		map->reaches =
-			(g_upcie_ipc_nctrlrs < 64) ? (1ULL << g_upcie_ipc_nctrlrs) - 1 : ~0ULL;
+		map->reaches = _ctrlrs_mask();
 		return 0;
 	}
 
 	for (uint32_t i = 0; i < g_upcie_ipc_nctrlrs; ++i) {
-		if (i == first) {
+		if ((i == first) || !g_upcie_ipc_ctrlrs[i].ctrl) {
 			continue;
 		}
 		err = xnvme_be_upcie_cplane_serve_register_mem(fd, cmd->size, cmd->page_size,
@@ -257,7 +298,8 @@ _dma_map(void *XNVME_UNUSED(arg), int fd, const struct upcie_ipc_dma_map *cmd, u
 		return 0;
 	}
 
-	if (cmd->offset || (cmd->hdr.dev_index >= g_upcie_ipc_nctrlrs)) {
+	if (cmd->offset || (cmd->hdr.dev_index >= g_upcie_ipc_nctrlrs) ||
+	    !g_upcie_ipc_ctrlrs[cmd->hdr.dev_index].ctrl) {
 		free(map);
 		return -EINVAL;
 	}
@@ -269,7 +311,9 @@ _dma_map(void *XNVME_UNUSED(arg), int fd, const struct upcie_ipc_dma_map *cmd, u
 	}
 
 	*desc_offset = map->regs[cmd->hdr.dev_index].desc_offset;
-	desc = (const void *)((char *)g_upcie_rte.mem.dmem->base_va + *desc_offset);
+	/* The heap's own dmamem: a process serving itself points g_upcie_rte.mem.dmem at its
+	 * client */
+	desc = (const void *)((char *)g_upcie_rte.aspace.mem.dmem.base_va + *desc_offset);
 	err = hostmem_shared_desc_addr(desc, 0, 1, iova);
 	if (err) {
 		XNVME_DEBUG("FAILED: hostmem_shared_desc_addr(); err(%d)", err);
@@ -335,7 +379,9 @@ _op_admin_cmd(struct ipc_ctrlr *c, uint32_t dev_index, struct nvme_ipc_admin_cmd
 	struct nvme_completion cpl = {0};
 	int err;
 
-	err = xnvme_be_upcie_cplane_serve_admin_cmd(c->dev, &a->cmd, &cpl);
+	_aq_lock();
+	err = xnvme_be_upcie_ctrl_admin_sync(c->ctrl, &a->cmd, &cpl);
+	_aq_unlock();
 	if ((err == -EAGAIN) || (err == -ETIMEDOUT)) {
 		/* A late completion would answer the next command on the admin queue */
 		pthread_mutex_lock(&g_upcie_ipc_srv.lock);
@@ -361,10 +407,10 @@ _op_qpair_create(struct ipc_cmd *cmd, struct ipc_ctrlr *c)
 	struct ipc_qpair *e;
 	int err;
 
-	xnvme_lock();
+	_aq_lock();
 	err = xnvme_be_upcie_qpair_create(c->ctrl, &qp, hold->depth, &sq_offset, &cq_offset,
 					  &prp_offset, hold->sq_iova, hold->cq_iova);
-	xnvme_unlock();
+	_aq_unlock();
 	if (err) {
 		nvme_server_qpair_unhold(hold);
 		return err;
@@ -372,9 +418,9 @@ _op_qpair_create(struct ipc_cmd *cmd, struct ipc_ctrlr *c)
 
 	if (qp.qid >= c->nqpairs) {
 		XNVME_DEBUG("FAILED: qid(%u) beyond the %u entries", qp.qid, c->nqpairs);
-		xnvme_lock();
+		_aq_lock();
 		err = xnvme_be_upcie_qpair_delete(c->ctrl, &qp, sq_offset, cq_offset, prp_offset);
-		xnvme_unlock();
+		_aq_unlock();
 		if (!err) {
 			nvme_server_qpair_unhold(hold);
 		}
@@ -428,9 +474,9 @@ _qpair_delete(struct ipc_ctrlr *c, struct upcie_server_conn *conn, uint32_t qid)
 	e = c->qpairs[qid];
 	pthread_mutex_unlock(&g_upcie_ipc_lock);
 
-	xnvme_lock();
+	_aq_lock();
 	err = xnvme_be_upcie_qpair_delete(c->ctrl, &e.qp, e.sq_offset, e.cq_offset, e.prp_offset);
-	xnvme_unlock();
+	_aq_unlock();
 
 	pthread_mutex_lock(&g_upcie_ipc_lock);
 	if (err) {
@@ -451,10 +497,10 @@ _qpair_delete(struct ipc_ctrlr *c, struct upcie_server_conn *conn, uint32_t qid)
 	return err;
 }
 
-static void
-_cmd_work(void *arg, struct xnvme_dev *XNVME_UNUSED(dev))
+/* Run the command; returns the reply's nbytes, in cmd->msg, or a negative errno */
+static int
+_cmd_run(struct ipc_cmd *cmd)
 {
-	struct ipc_cmd *cmd = arg;
 	const uint32_t dev_index = cmd->msg.hdr.dev_index;
 	struct ipc_ctrlr *c = &g_upcie_ipc_ctrlrs[dev_index];
 	int ret;
@@ -475,12 +521,23 @@ _cmd_work(void *arg, struct xnvme_dev *XNVME_UNUSED(dev))
 		break;
 	}
 
-	_answer(cmd->conn, &cmd->msg.hdr, ret);
+	return ret;
+}
+
+static void
+_cmd_work(void *arg, struct xnvme_dev *XNVME_UNUSED(dev))
+{
+	struct ipc_cmd *cmd = arg;
+
+	_answer(cmd->conn, &cmd->msg.hdr, _cmd_run(cmd));
 }
 
 /*
  * The domain's handle: answer NVME_IPC_OP_CTRLR and what is refused at once, and hand the rest
- * to the controller's thread
+ * to the controller's thread, or run it here when no controller threads run
+ *
+ * Run here, under the base's lock, an admin command such as Format NVM holds every other request
+ * of the process until it completes.
  */
 static int
 _handle(void *XNVME_UNUSED(arg), struct upcie_server_conn *conn, struct upcie_ipc_hdr *msg,
@@ -549,6 +606,18 @@ _handle(void *XNVME_UNUSED(arg), struct upcie_server_conn *conn, struct upcie_ip
 
 	memcpy(&cmd->msg, msg, nbytes);
 	cmd->conn = conn;
+	if (g_upcie_ipc_threadless) {
+		err = _cmd_run(cmd);
+		if (err < 0) {
+			return err;
+		}
+		if ((size_t)err > buf_nbytes) {
+			return -EMSGSIZE;
+		}
+		memcpy(msg, &cmd->msg, (size_t)err);
+
+		return err;
+	}
 	err = xnvme_be_upcie_cplane_serve_post((int)msg->dev_index, _cmd_work, cmd);
 	if (err) {
 		nvme_server_qpair_unhold(&cmd->hold);
@@ -580,31 +649,40 @@ _release_part_done(struct upcie_server_conn *conn, int failed)
 	}
 }
 
-static void
-_release_work(void *arg, struct xnvme_dev *XNVME_UNUSED(dev))
+/* Delete the queue pairs `conn` holds on `c`; returns whether a delete failed */
+static int
+_release_ctrlr(struct ipc_ctrlr *c, struct upcie_server_conn *conn)
 {
-	struct ipc_release *rel = arg;
-	struct ipc_ctrlr *c = &g_upcie_ipc_ctrlrs[rel->dev_index];
 	int failed = 0;
 
 	for (uint32_t qid = 1; qid < c->nqpairs; ++qid) {
 		int held;
 
 		pthread_mutex_lock(&g_upcie_ipc_lock);
-		held = (c->qpairs[qid].conn == rel->conn) && !c->qpairs[qid].stuck;
+		held = (c->qpairs[qid].conn == conn) && !c->qpairs[qid].stuck;
 		pthread_mutex_unlock(&g_upcie_ipc_lock);
 
-		if (held && _qpair_delete(c, rel->conn, qid)) {
+		if (held && _qpair_delete(c, conn, qid)) {
 			failed = 1;
 		}
 	}
 
-	_release_part_done(rel->conn, failed);
+	return failed;
+}
+
+static void
+_release_work(void *arg, struct xnvme_dev *XNVME_UNUSED(dev))
+{
+	struct ipc_release *rel = arg;
+
+	_release_part_done(rel->conn,
+			   _release_ctrlr(&g_upcie_ipc_ctrlrs[rel->dev_index], rel->conn));
 }
 
 /*
  * Delete the client's queue pairs on each controller's thread; the last to finish ends the
- * release. A failed delete has the base stop the controller before it frees the client's memory.
+ * release. A failed delete, or a queue pair whose delete failed before, has the base stop the
+ * controller before it frees the client's memory.
  */
 static int
 _release(void *XNVME_UNUSED(arg), struct upcie_server_conn *conn)
@@ -612,25 +690,42 @@ _release(void *XNVME_UNUSED(arg), struct upcie_server_conn *conn)
 	struct ipc_conn *ic = _ipc_conn(conn);
 	uint32_t devs[XNVME_CPLANE_MAX_CTRLRS];
 	uint32_t ndevs = 0;
-	int last = 0;
+	int stuck = 0, last = 0;
 
 	pthread_mutex_lock(&g_upcie_ipc_lock);
 	for (uint32_t i = 0; i < g_upcie_ipc_nctrlrs; ++i) {
 		const struct ipc_ctrlr *c = &g_upcie_ipc_ctrlrs[i];
+		int held = 0;
 
 		for (uint32_t qid = 1; qid < c->nqpairs; ++qid) {
-			if ((c->qpairs[qid].conn == conn) && !c->qpairs[qid].stuck) {
-				devs[ndevs++] = i;
-				break;
+			if (c->qpairs[qid].conn != conn) {
+				continue;
 			}
+			if (c->qpairs[qid].stuck) {
+				stuck = 1;
+			} else {
+				held = 1;
+			}
+		}
+		if (held) {
+			devs[ndevs++] = i;
 		}
 	}
 	ic->rel_pending = (int)ndevs;
-	ic->rel_failed = 0;
+	ic->rel_failed = stuck;
 	pthread_mutex_unlock(&g_upcie_ipc_lock);
 
 	if (!ndevs) {
-		return 0;
+		return stuck ? -EIO : 0;
+	}
+	if (g_upcie_ipc_threadless) {
+		int failed = stuck;
+
+		for (uint32_t i = 0; i < ndevs; ++i) {
+			failed |= _release_ctrlr(&g_upcie_ipc_ctrlrs[devs[i]], conn);
+		}
+
+		return failed ? -EIO : 0;
 	}
 
 	for (uint32_t i = 0; i < ndevs; ++i) {
@@ -699,6 +794,30 @@ _released(void *XNVME_UNUSED(arg), struct upcie_server_conn *conn)
 	pthread_mutex_unlock(&g_upcie_ipc_lock);
 }
 
+/* A client detaches from a controller only once it has handed back its queue pairs there */
+static int
+_detach(void *XNVME_UNUSED(arg), struct upcie_server_conn *conn, uint32_t dev_index)
+{
+	const struct ipc_ctrlr *c;
+	int err = 0;
+
+	if (dev_index >= g_upcie_ipc_nctrlrs) {
+		return 0;
+	}
+	c = &g_upcie_ipc_ctrlrs[dev_index];
+
+	pthread_mutex_lock(&g_upcie_ipc_lock);
+	for (uint32_t qid = 1; qid < c->nqpairs; ++qid) {
+		if (c->qpairs[qid].conn == conn) {
+			err = -EBUSY;
+			break;
+		}
+	}
+	pthread_mutex_unlock(&g_upcie_ipc_lock);
+
+	return err;
+}
+
 /* HOMI cannot yet set a controller up again after a reset */
 static int
 _reset(void *XNVME_UNUSED(arg), uint32_t XNVME_UNUSED(dev_index))
@@ -720,7 +839,7 @@ _region_export(void *XNVME_UNUSED(arg), struct upcie_server_conn *XNVME_UNUSED(c
 	uint64_t end;
 	int err;
 
-	if (dev_index >= g_upcie_ipc_nctrlrs) {
+	if ((dev_index >= g_upcie_ipc_nctrlrs) || !g_upcie_ipc_ctrlrs[dev_index].ctrl) {
 		return -ENODEV;
 	}
 	ctrl = g_upcie_ipc_ctrlrs[dev_index].ctrl;
@@ -759,6 +878,10 @@ _status(void *XNVME_UNUSED(arg), void *buf, size_t nbytes)
 		const struct ipc_ctrlr *c = &g_upcie_ipc_ctrlrs[i];
 		uint32_t n = 0;
 
+		memset(&entries[i], 0, sizeof(entries[i]));
+		if (!c->ctrl) {
+			continue;
+		}
 		for (uint32_t qid = 1; qid < c->nqpairs; ++qid) {
 			n += c->qpairs[qid].conn ? 1 : 0;
 		}
@@ -794,21 +917,12 @@ _ctrlrs_free(void)
 	g_upcie_ipc_nctrlrs = 0;
 }
 
-int
-xnvme_be_upcie_ipc_serve_start(struct xnvme_dev **devs, int ndevs, uint32_t homi_id,
-			       uint64_t desc_offset)
+/* Set up the server around the heap; the caller adds the controllers and starts serving */
+static int
+_srv_init(uint64_t desc_offset)
 {
 	struct upcie_server *srv = &g_upcie_ipc_srv;
-	char path[sizeof(srv->path)];
 	int err;
-
-	if (g_upcie_ipc_alive) {
-		return -EBUSY;
-	}
-	if (!devs || (ndevs < 1) || (ndevs > XNVME_CPLANE_MAX_CTRLRS) ||
-	    !g_upcie_rte.aspace_alive || !g_upcie_rte.mem.heap_alive) {
-		return -EINVAL;
-	}
 
 	err = upcie_server_init(srv);
 	if (err) {
@@ -827,41 +941,16 @@ xnvme_be_upcie_ipc_serve_start(struct xnvme_dev **devs, int ndevs, uint32_t homi
 		.release = _release,
 		.released = _released,
 		.stop = _stop,
+		.detach = _detach,
 		.reset = _reset,
 		.region_export = _region_export,
 		.status = _status,
-		.status_nbytes = (uint32_t)(sizeof(struct nvme_ipc_status) +
-					    (size_t)ndevs * sizeof(struct nvme_ipc_status_ctrlr)),
+		.status_nbytes =
+			(uint32_t)(sizeof(struct nvme_ipc_status) +
+				   XNVME_CPLANE_MAX_CTRLRS * sizeof(struct nvme_ipc_status_ctrlr)),
 	};
 	srv->admit = _admit;
 	g_upcie_ipc_ns.srv = srv;
-
-	for (int i = 0; i < ndevs; ++i) {
-		struct xnvme_be_upcie_state *state = &xnvme_be_state(devs[i])->upcie_state;
-
-		snprintf(g_upcie_ipc_uris[i], sizeof(g_upcie_ipc_uris[i]), "%s",
-			 devs[i]->ident.uri);
-		g_upcie_ipc_ctrlrs[i].dev = devs[i];
-		g_upcie_ipc_ctrlrs[i].ctrl = state->ctrlr->ctrl;
-		g_upcie_ipc_ctrlrs[i].nqpairs = nvme_server_nqpairs(state->ctrlr->ctrl);
-		g_upcie_ipc_ctrlrs[i].qpairs =
-			calloc(g_upcie_ipc_ctrlrs[i].nqpairs, sizeof(struct ipc_qpair));
-		g_upcie_ipc_nctrlrs = (uint32_t)i + 1;
-		if (!g_upcie_ipc_ctrlrs[i].qpairs) {
-			_ctrlrs_free();
-			upcie_server_term(srv);
-			return -ENOMEM;
-		}
-
-		err = upcie_server_dev_add(srv, &state->ctrlr->ctrl->dev);
-		if (err != i) {
-			XNVME_DEBUG("FAILED: upcie_server_dev_add(%s); err(%d)",
-				    devs[i]->ident.uri, err);
-			_ctrlrs_free();
-			upcie_server_term(srv);
-			return (err < 0) ? err : -EIO;
-		}
-	}
 
 	upcie_server_use_aspace(srv, &g_upcie_rte.aspace, UPCIE_IPC_IOVA_POLICY_VA, 1);
 	g_upcie_ipc_base_ops = srv->ops;
@@ -869,18 +958,211 @@ xnvme_be_upcie_ipc_serve_start(struct xnvme_dev **devs, int ndevs, uint32_t homi
 	srv->ops.dma_unmap = _dma_unmap;
 	srv->ops.arg = NULL;
 
+	return 0;
+}
+
+/* Every index upcie_server_dev_add() gives has an entry */
+XNVME_STATIC_ASSERT(XNVME_CPLANE_MAX_CTRLRS >= UPCIE_SERVER_DEVS_MAX,
+		    "g_upcie_ipc_ctrlrs must cover every device index of the server");
+
+int
+xnvme_be_upcie_ipc_serve_ctrlr_add(struct nvme_controller *ctrl, const char *uri)
+{
+	struct ipc_qpair *qpairs;
+	uint32_t nqpairs;
+	int index;
+
+	if (!g_upcie_ipc_alive || !ctrl || !uri) {
+		return -EINVAL;
+	}
+
+	nqpairs = nvme_server_nqpairs(ctrl);
+	qpairs = calloc(nqpairs, sizeof(*qpairs));
+	if (!qpairs) {
+		return -ENOMEM;
+	}
+
+	index = upcie_server_dev_add(&g_upcie_ipc_srv, &ctrl->dev);
+	if (index < 0) {
+		XNVME_DEBUG("FAILED: upcie_server_dev_add(%s); err(%d)", uri, index);
+		free(qpairs);
+		return index;
+	}
+
+	pthread_mutex_lock(&g_upcie_ipc_lock);
+	snprintf(g_upcie_ipc_uris[index], sizeof(g_upcie_ipc_uris[index]), "%s", uri);
+	g_upcie_ipc_ctrlrs[index] = (struct ipc_ctrlr){
+		.ctrl = ctrl,
+		.qpairs = qpairs,
+		.nqpairs = nqpairs,
+	};
+	g_upcie_ipc_nctrlrs = XNVME_MAX(g_upcie_ipc_nctrlrs, (uint32_t)index + 1);
+	pthread_mutex_unlock(&g_upcie_ipc_lock);
+
+	return index;
+}
+
+int
+xnvme_be_upcie_ipc_serve_ctrlr_remove(uint32_t dev_index)
+{
+	struct ipc_ctrlr *c;
+	int err;
+
+	if (!g_upcie_ipc_alive || (dev_index >= g_upcie_ipc_nctrlrs) ||
+	    !g_upcie_ipc_ctrlrs[dev_index].ctrl) {
+		return -ENODEV;
+	}
+	c = &g_upcie_ipc_ctrlrs[dev_index];
+
+	pthread_mutex_lock(&g_upcie_ipc_lock);
+	for (uint32_t qid = 1; qid < c->nqpairs; ++qid) {
+		if (c->qpairs[qid].conn || c->qpairs[qid].stuck) {
+			pthread_mutex_unlock(&g_upcie_ipc_lock);
+			return -EBUSY;
+		}
+	}
+	pthread_mutex_unlock(&g_upcie_ipc_lock);
+
+	err = upcie_server_dev_remove(&g_upcie_ipc_srv, dev_index);
+	if (err) {
+		XNVME_DEBUG("FAILED: upcie_server_dev_remove(%u); err(%d)", dev_index, err);
+		return err;
+	}
+
+	pthread_mutex_lock(&g_upcie_ipc_lock);
+	free(c->qpairs);
+	memset(c, 0, sizeof(*c));
+	g_upcie_ipc_uris[dev_index][0] = '\0';
+	while (g_upcie_ipc_nctrlrs && !g_upcie_ipc_ctrlrs[g_upcie_ipc_nctrlrs - 1].ctrl) {
+		g_upcie_ipc_nctrlrs -= 1;
+	}
+	pthread_mutex_unlock(&g_upcie_ipc_lock);
+
+	return 0;
+}
+
+int
+xnvme_be_upcie_ipc_serve_start(struct xnvme_dev **devs, int ndevs, uint32_t homi_id,
+			       uint64_t desc_offset)
+{
+	struct upcie_server *srv = &g_upcie_ipc_srv;
+	char path[sizeof(srv->path)];
+	int err;
+
+	if (g_upcie_ipc_alive) {
+		return -EBUSY;
+	}
+	if (!devs || (ndevs < 1) || (ndevs > XNVME_CPLANE_MAX_CTRLRS) ||
+	    !g_upcie_rte.aspace_alive || !g_upcie_rte.mem.heap_alive) {
+		return -EINVAL;
+	}
+
+	err = _srv_init(desc_offset);
+	if (err) {
+		return err;
+	}
+	g_upcie_ipc_threadless = 0;
+	g_upcie_ipc_alive = 1;
+
+	for (int i = 0; i < ndevs; ++i) {
+		struct xnvme_be_upcie_state *state = &xnvme_be_state(devs[i])->upcie_state;
+
+		err = xnvme_be_upcie_ipc_serve_ctrlr_add(state->ctrlr->ctrl, devs[i]->ident.uri);
+		if (err != i) {
+			xnvme_be_upcie_ipc_serve_stop();
+			return (err < 0) ? err : -EIO;
+		}
+	}
+
 	xnvme_be_upcie_ipc_serve_path(homi_id, path, sizeof(path));
 	err = upcie_server_listen(srv, path);
 	if (err) {
 		XNVME_DEBUG("FAILED: upcie_server_listen(%s); err(%d)", path, err);
-		upcie_server_term(srv);
-		_ctrlrs_free();
+		xnvme_be_upcie_ipc_serve_stop();
 		return err;
 	}
 
+	return 0;
+}
+
+/*
+ * Describe the heap in the heap, for a client to rebuild its translation from: one base per
+ * granule for physical addresses, the header alone behind an IOMMU
+ */
+static int
+_heap_desc_alloc(uint64_t *desc_offset)
+{
+	const struct dmamem *dmem = &g_upcie_rte.aspace.mem.dmem;
+	const int uio = g_upcie_rte.mode == XNVME_BE_UPCIE_MODE_UIO_LUT;
+	struct hostmem_shared_desc *desc;
+	size_t offset;
+	int err;
+
+	err = xnvme_be_upcie_heap_alloc(
+		uio ? hostmem_shared_desc_nbytes(g_upcie_rte.aspace.mem.hp.nphys) : sizeof(*desc),
+		0, &offset);
+	if (err) {
+		return err;
+	}
+	desc = (void *)((char *)dmem->base_va + offset);
+	err = uio ? hostmem_shared_desc_fill(desc, &g_upcie_rte.aspace.mem.hp)
+		  : hostmem_shared_desc_fill_arithmetic(desc, dmem->size, dmem->base_iova);
+	if (err) {
+		xnvme_be_upcie_heap_free(offset);
+		return err;
+	}
+	*desc_offset = offset;
+
+	return 0;
+}
+
+int
+xnvme_be_upcie_ipc_serve_local_start(void)
+{
+	uint64_t desc_offset = 0;
+	int err;
+
+	if (g_upcie_ipc_alive) {
+		return -EBUSY;
+	}
+	if (!g_upcie_rte.aspace_alive || !g_upcie_rte.mem.heap_alive) {
+		return -EINVAL;
+	}
+
+	err = _heap_desc_alloc(&desc_offset);
+	if (err) {
+		XNVME_DEBUG("FAILED: describing the heap; err(%d)", err);
+		return err;
+	}
+	err = _srv_init(desc_offset);
+	if (err) {
+		xnvme_be_upcie_heap_free(desc_offset);
+		return err;
+	}
+	g_upcie_ipc_desc_offset = desc_offset;
+	g_upcie_ipc_desc_alive = 1;
+	g_upcie_ipc_threadless = 1;
 	g_upcie_ipc_alive = 1;
 
 	return 0;
+}
+
+int
+xnvme_be_upcie_ipc_serve_connect_local(struct upcie_ipc_conn *conn)
+{
+	if (!g_upcie_ipc_alive || !g_upcie_ipc_threadless) {
+		return -ENOTCONN;
+	}
+
+	return upcie_server_connect_local(&g_upcie_ipc_srv, conn, 0);
+}
+
+void
+xnvme_be_upcie_ipc_serve_disconnect_local(struct upcie_ipc_conn *conn)
+{
+	if (g_upcie_ipc_alive && g_upcie_ipc_threadless) {
+		upcie_server_disconnect_local(&g_upcie_ipc_srv, conn);
+	}
 }
 
 int
@@ -909,6 +1191,10 @@ xnvme_be_upcie_ipc_serve_counts(uint32_t dev_index, uint32_t *nclients, uint32_t
 	*nclients_ctrlr = 0;
 	*nqpairs = 0;
 	if (!g_upcie_ipc_alive || (dev_index >= g_upcie_ipc_nctrlrs)) {
+		return;
+	}
+
+	if (!g_upcie_ipc_ctrlrs[dev_index].ctrl) {
 		return;
 	}
 
@@ -941,6 +1227,11 @@ xnvme_be_upcie_ipc_serve_stop(void)
 	/* Waits for the releases owed to the controllers' threads, which still run */
 	upcie_server_term(&g_upcie_ipc_srv);
 	_ctrlrs_free();
+	if (g_upcie_ipc_desc_alive) {
+		xnvme_be_upcie_heap_free(g_upcie_ipc_desc_offset);
+		g_upcie_ipc_desc_alive = 0;
+	}
+	g_upcie_ipc_threadless = 0;
 	g_upcie_ipc_alive = 0;
 }
 
