@@ -297,6 +297,7 @@ struct xnvme_be_async g_xnvme_be_iocp_async = {
 	.id = "iocp",
 #ifdef XNVME_BE_IOCP_ENABLED
 	.cmd_io = _windows_async_iocp_cmd_io,
+	.cmd_iov = xnvme_be_nosys_queue_cmd_iov,
 	.poke = _windows_async_iocp_poke,
 	.reap = _windows_async_iocp_reap,
 	.wait = xnvme_be_nosys_queue_wait,
@@ -305,6 +306,7 @@ struct xnvme_be_async g_xnvme_be_iocp_async = {
 	.get_completion_fd = xnvme_be_nosys_queue_get_completion_fd,
 #else
 	.cmd_io = xnvme_be_nosys_queue_cmd_io,
+	.cmd_iov = xnvme_be_nosys_queue_cmd_iov,
 	.poke = xnvme_be_nosys_queue_poke,
 	.reap = xnvme_be_nosys_queue_reap,
 	.wait = xnvme_be_nosys_queue_wait,
