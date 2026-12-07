@@ -28,6 +28,16 @@ Unreleased
     memory or the memory of a device, and the PCI address of that device,
     which the description of a queue in the dma-buf gives
 
+* Backends
+
+  - ``xnvme homi serve`` and its clients on ``upcie`` speak uPCIe's device
+    server protocol, ``upcie_ipc``, at ``/tmp/xnvme-homi-<id>-upcie.sock``.
+    The ``nvme_cplane`` protocol and its socket
+    ``/tmp/xnvme-homi-<id>.sock`` are removed, so a client and a server of
+    different xNVMe releases do not connect. ``xnvme_cplane_server_alive()``,
+    ``xnvme_cplane_get_info()`` and ``xnvme_cplane_get_ctrlr_info()`` keep
+    their signatures and ask the server's status over ``upcie_ipc``
+
 * Library and build
 
   - ``libxnvme-cuda`` and its header ``xnvme_cuda.h`` are added, built with

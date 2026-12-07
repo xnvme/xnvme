@@ -38,8 +38,7 @@ _db_stride(uint64_t cap)
 
 /*
  * The page of doorbells as a dma-buf, which vfio-pci exports from Linux 6.19, or which a server
- * exports over upcie_ipc; -1 where the controller is attached otherwise, is served over
- * nvme_cplane, or nothing is exported
+ * exports over upcie_ipc; -1 where the controller is attached otherwise or nothing is exported
  */
 static int
 _export_doorbells(struct xnvme_dev *dev)
@@ -47,7 +46,7 @@ _export_doorbells(struct xnvme_dev *dev)
 	struct xnvme_be_upcie_state *state = &xnvme_be_state(dev)->upcie_state;
 	int device_fd, fd, err;
 
-	if (g_upcie_rte.connection.alive && g_upcie_rte.connection.ipc) {
+	if (g_upcie_rte.connection.alive) {
 		err = xnvme_be_upcie_ipc_client_doorbells_export(
 			state->ctrlr, XNVME_BE_UPCIE_DOORBELL_OFFSET, DOORBELLS_NBYTES, &fd);
 		if (err) {
@@ -100,26 +99,12 @@ _init_external(struct xnvme_queue *queue, const struct xnvme_queue_opts *opts, u
 		return -ERANGE;
 	}
 
-	if (g_upcie_rte.connection.alive && g_upcie_rte.connection.ipc) {
+	if (g_upcie_rte.connection.alive) {
 		struct nvme_ioqpair allocation = {0};
 
 		err = xnvme_be_upcie_ipc_client_qpair_alloc_at(ctrlr, (uint16_t)depth, opts->sq,
 							       opts->cq, &allocation);
 		qid = allocation.qid;
-	} else if (g_upcie_rte.connection.alive) {
-		uint64_t sq_desc, cq_desc, sq_offset, cq_offset;
-
-		err = xnvme_be_upcie_served_mem_locate(ctrlr, opts->sq, (size_t)depth * 64,
-						       &sq_desc, &sq_offset);
-		err = err ? err
-			  : xnvme_be_upcie_served_mem_locate(ctrlr, opts->cq, (size_t)depth * 16,
-							     &cq_desc, &cq_offset);
-		if (err || (sq_desc != cq_desc)) {
-			XNVME_DEBUG("FAILED: the queues lie in no one dma-buf registration");
-			return err ? err : -ENOTSUP;
-		}
-		err = xnvme_be_upcie_cplane_alloc_qpair_reg(ctrlr, sq_desc, sq_offset, cq_offset,
-							    (uint16_t)depth, NULL, &qid);
 	} else {
 		err = xnvme_be_upcie_ctrlr_qpair_create_at(dev, sq_iova, cq_iova, (uint16_t)depth,
 							   &qid);
@@ -220,37 +205,6 @@ xnvme_be_upcie_queue_get_info(struct xnvme_queue *queue, struct xnvme_queue_info
 	return 0;
 }
 
-/* A served controller: the server creates the pair in the registration the CQ lies in */
-static int
-_init_placed_served(struct xnvme_queue *queue, const struct xnvme_queue_opts *opts)
-{
-	struct xnvme_queue_upcie *upcie_queue = (void *)queue;
-	struct xnvme_be_upcie_state *state = &xnvme_be_state(queue->base.dev)->upcie_state;
-	uint16_t depth = queue->base.capacity + 1;
-	uint64_t desc_offset, cq_offset;
-	int err;
-
-	if (opts->sq) {
-		XNVME_DEBUG("FAILED: a served controller places no submission queue that xNVMe "
-			    "drives");
-		return -ENOTSUP;
-	}
-	err = xnvme_be_upcie_served_mem_locate(state->ctrlr, opts->cq, (size_t)depth * 16,
-					       &desc_offset, &cq_offset);
-	if (err) {
-		return err;
-	}
-	err = xnvme_be_upcie_cplane_alloc_qpair_reg(state->ctrlr, desc_offset,
-						    NVME_CPLANE_QUEUE_IN_HEAP, cq_offset, depth,
-						    &upcie_queue->qpair, NULL);
-	if (err) {
-		XNVME_DEBUG("FAILED: creating a placed queue of %u; err(%d)", depth, err);
-		return err;
-	}
-
-	return 0;
-}
-
 int
 xnvme_be_upcie_queue_init_placed(struct xnvme_queue *queue, const struct xnvme_queue_opts *opts)
 {
@@ -271,14 +225,9 @@ xnvme_be_upcie_queue_init_placed(struct xnvme_queue *queue, const struct xnvme_q
 		if (queue->base.opts & XNVME_QUEUE_EXTERNAL) {
 			return _init_external(queue, opts, 0, 0);
 		}
-		if (g_upcie_rte.connection.ipc) {
-			/* The server translates the placement; xNVMe drives the queues it gets
-			 * back */
-			err = xnvme_be_upcie_cplane_alloc_qpair_at(
-				state->ctrlr, &upcie_queue->qpair, depth, opts->sq, opts->cq);
-		} else {
-			err = _init_placed_served(queue, opts);
-		}
+		/* The server translates the placement; xNVMe drives the queues it gets back */
+		err = xnvme_be_upcie_cplane_alloc_qpair_at(state->ctrlr, &upcie_queue->qpair,
+							   depth, opts->sq, opts->cq);
 		if (err) {
 			XNVME_DEBUG("FAILED: creating a placed queue of %u; err(%d)", depth, err);
 			return err;

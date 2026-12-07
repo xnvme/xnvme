@@ -315,10 +315,6 @@ xnvme_be_upcie_hip_dev_open(struct xnvme_dev *dev)
 	if (err) {
 		return err;
 	}
-	if (g_upcie_rte.connection.alive && !g_upcie_rte.connection.ipc) {
-		XNVME_DEBUG("FAILED: the server does not speak the uPCIe device server protocol");
-		return -ENOTSUP;
-	}
 
 	{
 		struct xnvme_be_upcie_state *state = &xnvme_be_state(dev)->upcie_state;
@@ -384,7 +380,6 @@ xnvme_be_upcie_hip_dev_close(struct xnvme_dev *dev)
 	 * match the slot, and take its doorbells */
 	if (slot && !--slot->ndevs) {
 		xnvme_be_upcie_hip_gpu_dev_term(dev);
-		xnvme_be_upcie_served_mem_unmap_all(&g_upcie_hip_rte.dmem, state->ctrlr);
 		_hip_ctrlr_term(slot);
 	}
 	_hip_dev_dmem_term(dev);
