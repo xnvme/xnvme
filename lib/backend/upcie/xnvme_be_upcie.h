@@ -156,10 +156,11 @@ struct xnvme_be_upcie_rte_mem {
  * socket closes.
  */
 struct xnvme_be_upcie_rte_connection {
-	int alive;                             ///< Whether this process is a client of a server
-	void *heap_base;                       ///< This process's mapping of the server's heap
-	uint64_t heap_nbytes;                  ///< How much of it
-	int sock;                              ///< To the server; 0 when not connected
+	int alive;            ///< Whether this process is a client of a server
+	int ipc;              ///< Whether over the uPCIe device server protocol
+	void *heap_base;      ///< This process's mapping of the server's heap
+	uint64_t heap_nbytes; ///< How much of it
+	int sock;             ///< To the server over nvme_cplane; 0 when not connected that way
 	struct nvme_cplane_iommu_handle iommu; ///< The server's, where the heap sits at its IOVA
 	struct dmamem dmem;                    ///< The server's heap, as this process maps it
 };

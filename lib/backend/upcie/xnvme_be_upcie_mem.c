@@ -13,6 +13,7 @@
 #include <unistd.h>
 #include <xnvme_be_upcie.h>
 #include <xnvme_be_upcie_cplane_client.h>
+#include <xnvme_be_upcie_ipc_client.h>
 #include <xnvme_be_upcie_cplane_serve_mem.h>
 #include <xnvme_be_state.h>
 #include <xnvme_dev.h>
@@ -555,12 +556,14 @@ xnvme_be_upcie_mem_map_iommu(struct nvme_cplane_iommu_handle *iommu)
  *
  * Through an IOMMU it is mapped at an IOVA equal to its address, in this
  * process's IOAS or container or the server's. Without one the device takes physical
- * addresses, which the heap's registry reads from pagemap.
+ * addresses, which the heap's registry reads from pagemap. A client over the uPCIe device server
+ * protocol has xnvme_be_upcie_ipc_client_register() do either.
  */
 enum _map_via {
 	_MAP_VIA_NONE,
 	_MAP_VIA_IOMMU,
 	_MAP_VIA_REGISTRY,
+	_MAP_VIA_IPC,
 };
 
 static enum _map_via
@@ -568,6 +571,9 @@ _map_via(struct nvme_cplane_iommu_handle *iommu)
 {
 	const struct dmamem *dmem = g_upcie_rte.mem.dmem;
 
+	if (g_upcie_rte.connection.ipc) {
+		return _MAP_VIA_IPC;
+	}
 	if (xnvme_be_upcie_mem_map_iommu(iommu)) {
 		return _MAP_VIA_IOMMU;
 	}
@@ -591,6 +597,9 @@ _map(void *vaddr, size_t nbytes)
 	case _MAP_VIA_REGISTRY:
 		return xnvme_be_upcie_dmamem_map(g_upcie_rte.mem.dmem, vaddr, nbytes, NULL);
 
+	case _MAP_VIA_IPC:
+		return xnvme_be_upcie_ipc_client_register(vaddr, nbytes, -1);
+
 	case _MAP_VIA_NONE:
 		break;
 	}
@@ -609,6 +618,9 @@ _unmap(void *vaddr, size_t nbytes)
 
 	case _MAP_VIA_REGISTRY:
 		return xnvme_be_upcie_dmamem_unmap(g_upcie_rte.mem.dmem, vaddr);
+
+	case _MAP_VIA_IPC:
+		return xnvme_be_upcie_ipc_client_unregister(vaddr);
 
 	case _MAP_VIA_NONE:
 		break;
@@ -682,6 +694,9 @@ xnvme_be_upcie_buf_get_alignment(const struct xnvme_dev *XNVME_UNUSED(dev), size
 		/* Whole hugepages, see dmamem_hostmem_pagemap_populate() */
 		*align = g_upcie_rte.mem.dmem->registry.gran_mask + 1;
 		return 0;
+
+	case _MAP_VIA_IPC:
+		return xnvme_be_upcie_ipc_client_alignment(align);
 
 	case _MAP_VIA_IOMMU:
 		break;
@@ -1021,6 +1036,9 @@ _dmabuf_map(const struct xnvme_dev *dev, int fd, void *vaddr, size_t nbytes)
 {
 	const struct xnvme_be_upcie_state *state = &xnvme_be_state(dev)->upcie_state;
 
+	if (g_upcie_rte.connection.ipc) {
+		return xnvme_be_upcie_ipc_client_register(vaddr, nbytes, fd);
+	}
 	if (g_upcie_rte.connection.alive) {
 		return xnvme_be_upcie_served_mem_map(&g_dmabuf_dmem, state->ctrlr, fd, vaddr,
 						     nbytes, 4096);
@@ -1034,6 +1052,10 @@ _dmabuf_reaches(const struct xnvme_dev *dev, void *vaddr)
 {
 	const struct xnvme_be_upcie_state *state = &xnvme_be_state(dev)->upcie_state;
 
+	/* The server of the uPCIe device server protocol maps it for every controller it serves */
+	if (g_upcie_rte.connection.ipc) {
+		return 1;
+	}
 	if (g_upcie_rte.connection.alive) {
 		return xnvme_be_upcie_served_mem_reaches(state->ctrlr, vaddr);
 	}
@@ -1046,6 +1068,9 @@ _dmabuf_unmap(void *vaddr)
 {
 	int at;
 
+	if (g_upcie_rte.connection.ipc) {
+		return xnvme_be_upcie_ipc_client_unregister(vaddr);
+	}
 	if (g_upcie_rte.connection.alive) {
 		return xnvme_be_upcie_served_mem_unmap(&g_dmabuf_dmem, vaddr);
 	}
