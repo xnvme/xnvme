@@ -389,10 +389,39 @@ info_in_gpu_a(struct xnvme_queue_info *info)
 						  .dmabuf_fd = -1};
 }
 
+/* Leaves the stack below the caller filled with ones, where a callee's locals land next */
+static __attribute__((noinline)) void
+stack_dirty(void)
+{
+	volatile uint8_t junk[4096];
+
+	for (size_t i = 0; i < sizeof(junk); ++i) {
+		junk[i] = 0xFF;
+	}
+}
+
+/* A thread of a group that has no command to submit, 'tid' past 'n'; touches no queue memory */
+static __attribute__((noinline)) int
+group_past_n(void)
+{
+	struct xnvme_aisio_queue queue = {0};
+	struct xnvme_aisio_sqe sqe = {0};
+	int err;
+
+	if (pthread_barrier_init(&g_barrier, NULL, 1)) {
+		return -ENOMEM;
+	}
+	err = xnvme_aisio_io_group(&queue, &sqe, 1, 1, TIMEOUT_NS);
+	pthread_barrier_destroy(&g_barrier);
+
+	return err;
+}
+
 /*
  * xnvme_aisio_queue_check() on descriptions an accelerator reaches and does not reach: memory of
  * its own, of another device with and without a dma-buf to import, host memory, and doorbells
- * with and without a mapping of its own; no device needed
+ * with and without a mapping of its own; and xnvme_aisio_io_group() of a thread past the
+ * threads that submit; no device needed
  */
 static int
 test_check(struct xnvme_cli *XNVME_UNUSED(cli))
@@ -446,6 +475,9 @@ test_check(struct xnvme_cli *XNVME_UNUSED(cli))
 	info.iface = XNVME_QUEUE_IFACE_IO_URING;
 	fails += expect("a queue of io_uring", xnvme_aisio_queue_check(&info, GPU_A, mmio),
 			XNVME_AISIO_EINVAL);
+
+	stack_dirty();
+	fails += expect("xnvme_aisio_io_group() of a thread without a command", group_past_n(), 0);
 
 	return fails ? -EIO : 0;
 }
