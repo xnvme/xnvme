@@ -43,6 +43,10 @@ Expect \fB-EINVAL\fP for a metadata buffer that ends past a registered dma-buf
 Read into two dma-bufs of one memfd that share their first page
 .TP
 .B
+\fBxnvme-test-dmabuf-udmabuf-close-registered\fP(1)
+Close the controller while a dma-buf is registered through it
+.TP
+.B
 \fBxnvme-test-dmabuf-udmabuf-many\fP(1)
 Register more dma-bufs than a registration table starts out with
 .RE
