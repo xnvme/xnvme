@@ -8,6 +8,7 @@
  * 'none' takes the events that wait, then expects none. 'temperature' sets the Temperature
  * Threshold below the Composite Temperature, which has the controller report a SMART / Health
  * critical warning; the test waits for the event on the descriptor and restores the threshold.
+ * 'removed' waits for the removal of the controller, as when its device is unbound from vfio-pci.
  */
 #include <errno.h>
 #include <libxnvme.h>
@@ -16,6 +17,7 @@
 #include <time.h>
 
 #define EVENT_TIMEOUT_MS 10000
+#define REMOVAL_TIMEOUT_MS 120000
 
 static int
 get_features(struct xnvme_dev *dev, uint8_t fid, uint32_t *cdw0)
@@ -90,9 +92,9 @@ smart_read(struct xnvme_dev *dev, uint16_t *kelvin, uint8_t *cw)
 	return err;
 }
 
-/** Wait on `fd` for an event and take it; -ETIMEDOUT when none came */
+/** Wait on `fd` for an event and take it; -ETIMEDOUT when none came in `timeout_ms` */
 static int
-event_wait(struct xnvme_dev *dev, int fd, struct xnvme_dev_event *ev)
+event_wait(struct xnvme_dev *dev, int fd, struct xnvme_dev_event *ev, long timeout_ms)
 {
 	struct timespec t0, now;
 
@@ -109,10 +111,10 @@ event_wait(struct xnvme_dev *dev, int fd, struct xnvme_dev_event *ev)
 		clock_gettime(CLOCK_MONOTONIC, &now);
 		elapsed_ms =
 			(now.tv_sec - t0.tv_sec) * 1000 + (now.tv_nsec - t0.tv_nsec) / 1000000;
-		if (elapsed_ms >= EVENT_TIMEOUT_MS) {
+		if (elapsed_ms >= timeout_ms) {
 			return -ETIMEDOUT;
 		}
-		if (poll(&pfd, 1, (int)(EVENT_TIMEOUT_MS - elapsed_ms)) < 0) {
+		if (poll(&pfd, 1, (int)(timeout_ms - elapsed_ms)) < 0) {
 			return -errno;
 		}
 	}
@@ -178,7 +180,7 @@ sub_temperature(struct xnvme_cli *cli)
 	/* Over Temperature Threshold of the Composite Temperature: THSEL and TMPSEL zero */
 	err = set_features(dev, XNVME_SPEC_BASE_FEATURE_TEMPERATURE_THRESHOLD, kelvin - 1U);
 	if (!err) {
-		err = event_wait(dev, fd, &ev);
+		err = event_wait(dev, fd, &ev, EVENT_TIMEOUT_MS);
 	}
 	if (err == -ETIMEDOUT) {
 		uint16_t now = 0;
@@ -213,6 +215,43 @@ sub_temperature(struct xnvme_cli *cli)
 	return 0;
 }
 
+static int
+sub_removed(struct xnvme_cli *cli)
+{
+	struct xnvme_cmd_prep_adm_get_features_args args = {.fid = 0x7};
+	struct xnvme_dev *dev = cli->args.dev;
+	struct xnvme_dev_event ev = {0};
+	struct xnvme_cmd_ctx ctx = {0};
+	int fd, err;
+
+	fd = xnvme_dev_event_fd(dev);
+	if (fd < 0) {
+		xnvme_cli_perr("xnvme_dev_event_fd()", fd);
+		return fd;
+	}
+	xnvme_cli_pinf("waiting for the removal");
+
+	do {
+		err = event_wait(dev, fd, &ev, REMOVAL_TIMEOUT_MS);
+	} while (!err && (ev.kind != XNVME_DEV_EVENT_REMOVED));
+	if (err) {
+		xnvme_cli_perr("waiting for the removal", err);
+		return err;
+	}
+	xnvme_cli_pinf("event: kind(%u)", ev.kind);
+
+	xnvme_dev_get_cmd_ctx(dev, &ctx);
+	err = xnvme_cmd_prep_adm_get_features(&ctx.cmd, &args);
+	err = err ? err : xnvme_cmd_pass_admin(&ctx, NULL, 0, NULL, 0);
+	if (!err && !xnvme_cmd_ctx_cpl_status(&ctx)) {
+		xnvme_cli_pinf("FAILED: an admin command to the removed controller completed");
+		return -EIO;
+	}
+	xnvme_cli_pinf("an admin command to the removed controller: err(%d)", err);
+
+	return 0;
+}
+
 static struct xnvme_cli_sub g_subs[] = {
 	{
 		"none",
@@ -235,6 +274,20 @@ static struct xnvme_cli_sub g_subs[] = {
 		"descriptor of xnvme_dev_event_fd() for the event, check it with "
 		"xnvme_dev_event_get(), and restore the threshold",
 		sub_temperature,
+		{
+			{XNVME_CLI_OPT_POSA_TITLE, XNVME_CLI_SKIP},
+			{XNVME_CLI_OPT_URI, XNVME_CLI_POSA},
+
+			XNVME_CLI_ADMIN_OPTS,
+		},
+	},
+	{
+		"removed",
+		"Wait for the removal of the controller",
+		"Wait on the descriptor of xnvme_dev_event_fd() for XNVME_DEV_EVENT_REMOVED, as "
+		"when "
+		"the device is unbound from its driver, then check that an admin command fails",
+		sub_removed,
 		{
 			{XNVME_CLI_OPT_POSA_TITLE, XNVME_CLI_SKIP},
 			{XNVME_CLI_OPT_URI, XNVME_CLI_POSA},

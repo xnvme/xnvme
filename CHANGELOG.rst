@@ -68,8 +68,8 @@ of libxnvme.
     ``gpu_id``
   - ``xnvme_dev_event_fd()`` and ``xnvme_dev_event_get()`` are added. They
     give the events of the controller of a device as a ``struct
-    xnvme_dev_event``, such as an Asynchronous Event Request completion with
-    the log page it names. The descriptor is readable while an event waits.
+    xnvme_dev_event``: an Asynchronous Event Request completion with the log
+    page it names, or the removal or failure of the controller. The descriptor is readable while an event waits.
     On ``upcie`` a client of ``xnvme homi serve`` takes the events the
     server sends; other backends return ``-ENOSYS``
 
@@ -103,6 +103,13 @@ of libxnvme.
     notices of OAES enabled, and sends each event, with the log page it
     names, to the clients attached to the controller as the notice
     ``NVME_IPC_OP_ASYNC_EVENT``
+  - ``xnvme homi serve`` closes a controller whose device is unbound from
+    vfio-pci, at the kernel's request, so the unbind no longer waits for the
+    server to end, and sends ``UPCIE_IPC_DEVICE_EVENT_REMOVED`` to its
+    clients. It marks a controller failed, and sends
+    ``UPCIE_IPC_DEVICE_EVENT_FAILED``, when CSTS reports Controller Fatal
+    Status, or when an admin command does not complete, which before marked
+    it failed without telling the clients
 
 * Command line
 

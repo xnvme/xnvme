@@ -488,6 +488,10 @@ _rte_init(enum xnvme_be_upcie_mode mode, struct xnvme_opts *opts, const char *bd
 static void
 _ctrlr_close(struct xnvme_be_upcie_ctrlr *ctrlr)
 {
+	/* The server closed it with its device */
+	if (ctrlr->ctrl->removed) {
+		return;
+	}
 	pthread_mutex_lock(&g_upcie_rte.mem.lock);
 	nvme_controller_close(ctrlr->ctrl, &g_upcie_rte.mem.heap);
 	pthread_mutex_unlock(&g_upcie_rte.mem.lock);
@@ -838,7 +842,8 @@ xnvme_be_upcie_qpair_delete(struct nvme_controller *ctrl, struct nvme_qpair *qp,
 {
 	int err;
 
-	err = nvme_controller_io_qpair_delete_cmds(ctrl, qp);
+	/* A removed controller has no queues left to delete */
+	err = ctrl->removed ? 0 : nvme_controller_io_qpair_delete_cmds(ctrl, qp);
 	if (err) {
 		XNVME_DEBUG("FAILED: delete(qid=%u); err(%d), keeping its memory and its id",
 			    qp->qid, err);

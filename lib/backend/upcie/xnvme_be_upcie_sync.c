@@ -11,6 +11,7 @@
 #include <xnvme_be_upcie.h>
 #include <xnvme_be_upcie_cplane_client.h>
 #include <xnvme_be_state.h>
+#include <xnvme_lock.h>
 
 /**
  * Submit cmd with the request req and wait for its completion, then free req; after -EAGAIN req
@@ -42,8 +43,7 @@ _submit_sync(struct nvme_qpair *qp, struct nvme_request *req, struct nvme_comman
 }
 
 static int
-xnvme_be_upcie_sync_cmd_io(struct xnvme_cmd_ctx *ctx, void *dbuf, size_t dbuf_nbytes, void *mbuf,
-			   size_t XNVME_UNUSED(mbuf_nbytes))
+_cmd_io(struct xnvme_cmd_ctx *ctx, void *dbuf, size_t dbuf_nbytes, void *mbuf)
 {
 	struct xnvme_be_upcie_state *state = &xnvme_be_state(ctx->dev)->upcie_state;
 	struct nvme_controller *ctrl = state->ctrlr->ctrl;
@@ -116,9 +116,7 @@ xnvme_be_upcie_sync_cmd_io(struct xnvme_cmd_ctx *ctx, void *dbuf, size_t dbuf_nb
 }
 
 static int
-xnvme_be_upcie_sync_cmd_iov(struct xnvme_cmd_ctx *ctx, struct iovec *dvec, size_t dvec_cnt,
-			    size_t XNVME_UNUSED(dvec_nbytes), void *mbuf,
-			    size_t XNVME_UNUSED(mbuf_nbytes))
+_cmd_iov(struct xnvme_cmd_ctx *ctx, struct iovec *dvec, size_t dvec_cnt, void *mbuf)
 {
 	struct xnvme_be_upcie_state *state = &xnvme_be_state(ctx->dev)->upcie_state;
 	struct nvme_controller *ctrl = state->ctrlr->ctrl;
@@ -196,6 +194,63 @@ xnvme_be_upcie_sync_cmd_iov(struct xnvme_cmd_ctx *ctx, struct iovec *dvec, size_
 	return 0;
 }
 
+/*
+ * The owner of a controller, the server, removes it and unmaps its BAR0 under xnvme_lock(), so
+ * the owner submits under it too; a client's queue pairs are on its own mapping
+ */
+static int
+_owner_removed(struct xnvme_cmd_ctx *ctx)
+{
+	if (g_upcie_rte.connection.alive) {
+		return 0;
+	}
+	xnvme_lock();
+	if (xnvme_be_state(ctx->dev)->upcie_state.ctrlr->ctrl->removed) {
+		xnvme_unlock();
+		return 1;
+	}
+
+	return 0;
+}
+
+static void
+_owner_done(void)
+{
+	if (!g_upcie_rte.connection.alive) {
+		xnvme_unlock();
+	}
+}
+
+static int
+xnvme_be_upcie_sync_cmd_io(struct xnvme_cmd_ctx *ctx, void *dbuf, size_t dbuf_nbytes, void *mbuf,
+			   size_t XNVME_UNUSED(mbuf_nbytes))
+{
+	int err;
+
+	if (_owner_removed(ctx)) {
+		return -ENODEV;
+	}
+	err = _cmd_io(ctx, dbuf, dbuf_nbytes, mbuf);
+	_owner_done();
+
+	return err;
+}
+
+static int
+xnvme_be_upcie_sync_cmd_iov(struct xnvme_cmd_ctx *ctx, struct iovec *dvec, size_t dvec_cnt,
+			    size_t XNVME_UNUSED(dvec_nbytes), void *mbuf,
+			    size_t XNVME_UNUSED(mbuf_nbytes))
+{
+	int err;
+
+	if (_owner_removed(ctx)) {
+		return -ENODEV;
+	}
+	err = _cmd_iov(ctx, dvec, dvec_cnt, mbuf);
+	_owner_done();
+
+	return err;
+}
 #endif
 
 struct xnvme_be_sync g_xnvme_be_upcie_sync = {

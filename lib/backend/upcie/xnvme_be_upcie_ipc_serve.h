@@ -86,7 +86,8 @@ xnvme_be_upcie_ipc_serve_disconnect_local(struct upcie_ipc_conn *conn);
 
 /**
  * Take what the admin queue of the controller at `dev_index` completed while no command was in
- * flight, and handle an asynchronous event; on the controller's thread, while it has no work
+ * flight, and handle an asynchronous event; on the controller's thread, while it has no work.
+ * A controller whose CSTS reports Controller Fatal Status, or reads as all ones, is marked failed.
  */
 void
 xnvme_be_upcie_ipc_serve_idle(uint32_t dev_index);
@@ -94,10 +95,25 @@ xnvme_be_upcie_ipc_serve_idle(uint32_t dev_index);
 /**
  * Take what the admin queues completed while no command was in flight, and send the clients the
  * asynchronous events; for the server of xnvme_be_upcie_ipc_serve_local_start(), which has no
- * controller threads to do so
+ * controller threads to do so. Marks a controller failed as xnvme_be_upcie_ipc_serve_idle() does.
  */
 void
 xnvme_be_upcie_ipc_serve_poll(void);
+
+/**
+ * Remove the controller at `dev_index`, as when the kernel asks its device back
+ *
+ * The controller is shut down first, and nvme_controller.removed is set, for its owner to free
+ * only its memory. The base then refuses what names the controller and sends the clients
+ * UPCIE_IPC_DEVICE_EVENT_REMOVED, and the device is closed. The queue pairs of the clients keep
+ * their memory until each client releases them. On the controller's thread, or with the base's
+ * lock for the server of xnvme_be_upcie_ipc_serve_local_start().
+ *
+ * @return 0 on success, also for a controller already removed; -ENODEV for an index without a
+ *         controller; as upcie_server_dev_remove() otherwise
+ */
+int
+xnvme_be_upcie_ipc_serve_ctrlr_gone(uint32_t dev_index);
 
 /**
  * Disconnect every client, release what they held, and stop listening
