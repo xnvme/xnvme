@@ -15,6 +15,10 @@ Test queue pairs created in memory the caller provides
 .SH COMMANDS
 .TP
 .B
+\fBxnvme-test-queue-info-homi-id\fP(1)
+Open the device a second time with a homi_id one above the first: the open returns \fB-EINVAL\fP, as the runtime of the process was set up for the first
+.TP
+.B
 \fBxnvme-test-queue-info-owner\fP(1)
 Open the controller with 'homi_owner', as 'xnvme homi serve' does: an admin command and a read on the sync queue complete, and a queue and memory to register return \fB-ENOTSUP\fP
 .TP
