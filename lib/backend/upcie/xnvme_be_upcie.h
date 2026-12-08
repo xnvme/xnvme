@@ -122,7 +122,8 @@ xnvme_be_upcie_heap_free(size_t offset);
  * @param sq_iova Where the SQ is, 0 for the SQ in the heap
  * @param cq_iova Where the CQ is, 0 for the CQ in the heap
  *
- * @return 0 on success, negative errno on error
+ * @return 0 on success, negative errno on error. On an error other than -EIO, the controller may
+ *         still reach the queues, so `qp`, its memory at the offsets and its qid are kept.
  */
 int
 xnvme_be_upcie_qpair_create(struct nvme_controller *ctrl, struct nvme_qpair *qp, uint16_t depth,
