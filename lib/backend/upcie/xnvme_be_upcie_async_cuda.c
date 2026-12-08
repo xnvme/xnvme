@@ -21,13 +21,16 @@ xnvme_be_upcie_cuda_queue_init(struct xnvme_queue *queue, int opts)
 	struct dmamem *host = g_upcie_rte.mem.dmem;
 	uint16_t depth = queue->base.capacity + 1;
 	size_t nbytes;
-	uint64_t cq_iova;
 	CUcontext prev;
 	CUresult res;
 	int err;
 
 	if (!(opts & XNVME_QUEUE_P2P_CQ_MIRROR)) {
 		return xnvme_be_upcie_queue_init(queue, opts);
+	}
+	/* Only a client of a server creates queues; the process that serves uses its sync pair */
+	if (!g_upcie_rte.connection.alive) {
+		return -ENOTSUP;
 	}
 	/* A GPU-issued queue synchronises the device, which a resident kernel never lets idle */
 	if (xnvme_be_upcie_cuda_gpu_nqueues()) {
@@ -56,24 +59,9 @@ xnvme_be_upcie_cuda_queue_init(struct xnvme_queue *queue, int opts)
 		goto free_cq;
 	}
 
-	/* Served: the server resolves the address itself */
-	cq_iova = g_upcie_rte.connection.alive
-			  ? 0
-			  : dmamem_va_to_iova(state->dmem, upcie_queue->cq_gpu);
-	if (!cq_iova && !g_upcie_rte.connection.alive) {
-		XNVME_DEBUG("FAILED: the CQ has no address the controller can reach");
-		err = -EFAULT;
-		goto free_cq;
-	}
-
-	if (g_upcie_rte.connection.alive) {
-		err = xnvme_be_upcie_cplane_alloc_qpair_at(state->ctrlr, &upcie_queue->qpair,
-							   depth, NULL, upcie_queue->cq_gpu);
-	} else {
-		err = xnvme_be_upcie_qpair_create(
-			state->ctrlr->ctrl, &upcie_queue->qpair, depth, &upcie_queue->offsets.sq,
-			&upcie_queue->offsets.cq, &upcie_queue->offsets.prp, 0, cq_iova);
-	}
+	/* The server resolves the address of the CQ itself */
+	err = xnvme_be_upcie_cplane_alloc_qpair_at(state->ctrlr, &upcie_queue->qpair, depth, NULL,
+						   upcie_queue->cq_gpu);
 	if (err) {
 		XNVME_DEBUG("FAILED: creating a queue of %u; err(%d)", depth, err);
 		goto free_cq;
@@ -91,13 +79,7 @@ xnvme_be_upcie_cuda_queue_init(struct xnvme_queue *queue, int opts)
 	return 0;
 
 delete_qpair:
-	if (g_upcie_rte.connection.alive) {
-		xnvme_be_upcie_cplane_free_qpair(state->ctrlr, &upcie_queue->qpair);
-	} else {
-		xnvme_be_upcie_qpair_delete(state->ctrlr->ctrl, &upcie_queue->qpair,
-					    upcie_queue->offsets.sq, upcie_queue->offsets.cq,
-					    upcie_queue->offsets.prp);
-	}
+	xnvme_be_upcie_cplane_free_qpair(state->ctrlr, &upcie_queue->qpair);
 free_cq:
 	cudamem_heap_block_free(&g_upcie_cuda_rte.cuda_heap, upcie_queue->cq_gpu);
 	upcie_queue->cq_gpu = NULL;
@@ -122,13 +104,7 @@ xnvme_be_upcie_cuda_queue_term(struct xnvme_queue *queue)
 	/* The warp first, so nothing reads the CQ after the controller lets go; the memory
 	 * last, since a failed delete keeps it */
 	xnvme_be_upcie_cuda_cqmirror_detach(upcie_queue->cqmirror_slot);
-	if (g_upcie_rte.connection.alive) {
-		err = xnvme_be_upcie_cplane_free_qpair(state->ctrlr, &upcie_queue->qpair);
-	} else {
-		err = xnvme_be_upcie_qpair_delete(state->ctrlr->ctrl, &upcie_queue->qpair,
-						  upcie_queue->offsets.sq, upcie_queue->offsets.cq,
-						  upcie_queue->offsets.prp);
-	}
+	err = xnvme_be_upcie_cplane_free_qpair(state->ctrlr, &upcie_queue->qpair);
 	if (err) {
 		XNVME_DEBUG("FAILED: deleting qid %u; err(%d), keeping its GPU memory too", qid,
 			    err);

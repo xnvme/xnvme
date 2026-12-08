@@ -53,14 +53,14 @@ xnvme_be_upcie_cuda_buf_vtophys(const struct xnvme_dev *dev, void *buf, uint64_t
 }
 
 static int
-_map(const struct xnvme_dev *dev, void *vaddr, size_t nbytes)
+_map(void *vaddr, size_t nbytes)
 {
-	const struct xnvme_be_upcie_state *state = &xnvme_be_state(dev)->upcie_state;
 	int dmabuf_fd = -1;
 	int err;
 
+	/* Only a client of a server registers memory */
 	if (!g_upcie_rte.connection.alive) {
-		return xnvme_be_upcie_dmamem_map(state->dmem, vaddr, nbytes, NULL);
+		return -ENOTSUP;
 	}
 
 	err = xnvme_cuda_buf_export_dmabuf(vaddr, nbytes, &dmabuf_fd);
@@ -75,15 +75,9 @@ _map(const struct xnvme_dev *dev, void *vaddr, size_t nbytes)
 }
 
 static int
-_unmap(const struct xnvme_dev *dev, void *vaddr)
+_unmap(void *vaddr)
 {
-	const struct xnvme_be_upcie_state *state = &xnvme_be_state(dev)->upcie_state;
-
-	if (g_upcie_rte.connection.alive) {
-		return xnvme_be_upcie_ipc_client_unregister(vaddr);
-	}
-
-	return xnvme_be_upcie_dmamem_unmap(state->dmem, vaddr);
+	return xnvme_be_upcie_ipc_client_unregister(vaddr);
 }
 
 static int
@@ -94,7 +88,7 @@ _add(const struct xnvme_dev *dev, void *vaddr, size_t nbytes, enum xnvme_buf_xfe
 
 	err = xnvme_buf_reg_add_xfer(state->dmem, vaddr, nbytes, 0, xfer);
 	if (err) {
-		_unmap(dev, vaddr);
+		_unmap(vaddr);
 	}
 
 	return err;
@@ -159,7 +153,7 @@ xnvme_be_upcie_cuda_buf_register(const struct xnvme_dev *dev, void *vaddr, size_
 		return g_xnvme_be_upcie_mem.buf_register(dev, vaddr, nbytes);
 	}
 
-	err = _map(dev, vaddr, nbytes);
+	err = _map(vaddr, nbytes);
 	if (err) {
 		return err;
 	}
@@ -184,7 +178,7 @@ xnvme_be_upcie_cuda_buf_unregister(const struct xnvme_dev *dev, void *vaddr)
 		return err;
 	}
 
-	err = _unmap(dev, last->vaddr);
+	err = _unmap(last->vaddr);
 	/* Served, the range is forgotten even when the server keeps it */
 	if (err && !g_upcie_rte.connection.alive) {
 		return err;

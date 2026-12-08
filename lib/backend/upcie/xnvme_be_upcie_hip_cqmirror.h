@@ -11,9 +11,8 @@
 
 /*
  * The CQs are regions of one pool, as the controller's writes to a buffer object registered after
- * another one do not reach the addresses the GPU reads; the pool is mapped once in the HIP dmem,
- * or, for a client of a HOMI server, registered with the server once for each controller. A region
- * holds a CQ of at most 16384 entries.
+ * another one do not reach the addresses the GPU reads; the pool is registered with the server
+ * once. A region holds a CQ of at most 16384 entries.
  */
 #define XNVME_BE_UPCIE_HIP_CQMIRROR_CQ_NBYTES (256UL << 10)
 #define XNVME_BE_UPCIE_HIP_CQMIRROR_POOL_NBYTES \

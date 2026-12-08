@@ -1,11 +1,26 @@
 import pytest
 
-from ..conftest import xnvme_parametrize
+from ..conftest import get_homi_id, xnvme_parametrize
 
 
 def _skip_unless_placing(be_opts):
     if be_opts["be"] != "upcie":
         pytest.skip(reason="Placing a queue is implemented by upcie alone")
+
+
+@xnvme_parametrize(labels=["pcie"], opts=["be"])
+def test_queue_info_owner(cijoe, device, be_opts, cli_args):
+    """
+    A controller opened with homi_owner takes an admin command and a read on its
+    sync queue, and returns -ENOTSUP for a queue and for memory to register
+    """
+
+    _skip_unless_placing(be_opts)
+    if get_homi_id():
+        pytest.skip(reason="The owner opens the controller that the homi server holds")
+
+    err, state = cijoe.run(f"xnvme test queue-info owner {cli_args}")
+    assert not err, state.output()
 
 
 @xnvme_parametrize(labels=["pcie"], opts=["be"])

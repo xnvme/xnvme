@@ -59,18 +59,18 @@ extern "C" {
  * same device, queue or buffer; see Thread Safety in the API documentation
  *
  * @param dev   An xnvme_dev opened on an ``upcie-hip`` device
- * @param depth Number of IO slots in the queue, at most 2047; for a client of a HOMI server,
- *              at most 63, or 255 with ``XNVME_QUEUE_SQ_HOSTMEM``, as each queue in GPU memory
- *              must fit a GPU page of 4 KiB, else -ERANGE
+ * @param depth Number of IO slots in the queue, at most 63, or 255 with
+ *              ``XNVME_QUEUE_SQ_HOSTMEM``, as each queue in GPU memory must fit a GPU page of
+ *              4 KiB, else -ERANGE
  * @param opts  Queue options, see ::xnvme_queue_opts; 0 for the defaults
  * @param queue On success, set to a device pointer to the GPU queue
  *
  * @return 0 on success, -ENOTCONN when no ``upcie-hip`` device is open, -ENOTSUP where the GPU
- * driver does not register the doorbell page of BAR0, -EBUSY while a queue with
+ * driver does not register the doorbell page of BAR0 or for a controller opened with
+ * xnvme_opts.homi_owner, -EBUSY while a queue with
  * ``XNVME_QUEUE_P2P_CQ_MIRROR`` is open, -ENOSPC when the process holds 64 queues, -EINVAL for
- * a depth of 0 or above 2047, -ERANGE for a depth above the limit of a client of a HOMI server
- * or, without a HOMI server, for a queue whose memory is not contiguous in IOVA space, another
- * negative error code on failure
+ * a depth of 0 or above 2047, -ERANGE for a depth above the limit of a queue in GPU memory,
+ * another negative error code on failure
  */
 int
 xnvme_hip_queue_create(struct xnvme_dev *dev, uint16_t depth, int opts,

@@ -75,9 +75,8 @@ _hip_rte_term(void)
 		g_upcie_hip_rte.cqpool_registered = 0;
 	}
 	xnvme_be_upcie_hip_cqmirror_term();
-	/* The last upcie-hip device of each controller deleted its GPU-issued queues when it
-	 * closed; the records left are forgotten here, before xnvme_be_upcie_hip_gpu_term(), see
-	 * xnvme_be_upcie_hip_gpu_ctrlr_term() for which of them are deleted */
+	/* xnvme_dev_close() closes the last device before its controller, so the GPU-issued
+	 * queues of each controller are deleted here, before xnvme_be_upcie_hip_gpu_term() */
 	for (int i = 0; i < XNVME_BE_CREF_MAX_ENTRIES; ++i) {
 		if (g_upcie_hip_rte.ctrlrs[i].ctrlr) {
 			xnvme_be_upcie_hip_gpu_ctrlr_term(g_upcie_hip_rte.ctrlrs[i].ctrlr);
@@ -88,7 +87,6 @@ _hip_rte_term(void)
 		xnvme_buf_reg_remove(reg);
 	}
 	dmamem_destroy(&g_upcie_hip_rte.dmem);
-	g_upcie_hip_rte.cqpool_dmem = 0;
 	for (int i = 0; i < XNVME_BE_CREF_MAX_ENTRIES; ++i) {
 		_hip_ctrlr_term(&g_upcie_hip_rte.ctrlrs[i]);
 	}
@@ -376,10 +374,10 @@ xnvme_be_upcie_hip_dev_close(struct xnvme_dev *dev)
 	struct xnvme_be_upcie_hip_ctrlr *slot = _hip_ctrlr_slot_of(state->ctrlr);
 
 	/* xnvme_be_upcie_hip_ctrlr_term() runs only for a controller that upcie-hip opened, so the
-	 * slot is cleared here; a controller allocated later at the same address would otherwise
-	 * match the slot, and take its doorbells */
+	 * GPU-issued queues are deleted and the slot is cleared here; a controller allocated later
+	 * at the same address would otherwise match the slot, and take its doorbells */
 	if (slot && !--slot->ndevs) {
-		xnvme_be_upcie_hip_gpu_dev_term(dev);
+		xnvme_be_upcie_hip_gpu_ctrlr_term(state->ctrlr);
 		_hip_ctrlr_term(slot);
 	}
 	_hip_dev_dmem_term(dev);

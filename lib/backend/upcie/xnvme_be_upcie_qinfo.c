@@ -37,41 +37,19 @@ _db_stride(uint64_t cap)
 }
 
 /*
- * The page of doorbells as a dma-buf, which vfio-pci exports from Linux 6.19, or which a server
- * exports over upcie_ipc; -1 where the controller is attached otherwise or nothing is exported
+ * The page of doorbells as a dma-buf, which the server exports where vfio-pci exports it, from
+ * Linux 6.19; -1 where nothing is exported
  */
 static int
 _export_doorbells(struct xnvme_dev *dev)
 {
 	struct xnvme_be_upcie_state *state = &xnvme_be_state(dev)->upcie_state;
-	int device_fd, fd, err;
+	int fd, err;
 
-	if (g_upcie_rte.connection.alive) {
-		err = xnvme_be_upcie_ipc_client_doorbells_export(
-			state->ctrlr, XNVME_BE_UPCIE_DOORBELL_OFFSET, DOORBELLS_NBYTES, &fd);
-		if (err) {
-			XNVME_DEBUG("INFO: xnvme_be_upcie_ipc_client_doorbells_export(); err(%d)",
-				    err);
-			return -1;
-		}
-		return fd;
-	}
-
-	if (g_upcie_rte.connection.alive) {
-		return -1;
-	}
-	switch (g_upcie_rte.mode) {
-	case XNVME_BE_UPCIE_MODE_VFIO_CDEV:
-	case XNVME_BE_UPCIE_MODE_VFIO_TYPE1:
-		device_fd = state->ctrlr->ctrl->dev.device_fd;
-		break;
-	default:
-		return -1;
-	}
-	fd = vfio_device_bar_export_dmabuf(device_fd, VFIO_PCI_BAR0_REGION_INDEX,
-					   XNVME_BE_UPCIE_DOORBELL_OFFSET, DOORBELLS_NBYTES);
-	if (fd < 0) {
-		XNVME_DEBUG("INFO: vfio_device_bar_export_dmabuf(); err(%d)", fd);
+	err = xnvme_be_upcie_ipc_client_doorbells_export(
+		state->ctrlr, XNVME_BE_UPCIE_DOORBELL_OFFSET, DOORBELLS_NBYTES, &fd);
+	if (err) {
+		XNVME_DEBUG("INFO: xnvme_be_upcie_ipc_client_doorbells_export(); err(%d)", err);
 		return -1;
 	}
 
@@ -83,14 +61,14 @@ _export_doorbells(struct xnvme_dev *dev)
  * client of a server has the server create it, with both queues in one dma-buf registration.
  */
 static int
-_init_external(struct xnvme_queue *queue, const struct xnvme_queue_opts *opts, uint64_t sq_iova,
-	       uint64_t cq_iova)
+_init_external(struct xnvme_queue *queue, const struct xnvme_queue_opts *opts)
 {
 	struct xnvme_queue_upcie *upcie_queue = (void *)queue;
 	struct xnvme_dev *dev = queue->base.dev;
 	struct xnvme_be_upcie_ctrlr *ctrlr = xnvme_be_state(dev)->upcie_state.ctrlr;
 	uint32_t depth = queue->base.capacity + 1, qid = 0, stride;
 	uint64_t cap = nvme_mmio_cap_read(_bar0(dev));
+	struct nvme_ioqpair allocation = {0};
 	int err;
 
 	if (depth - 1 > nvme_reg_cap_get_mqes(cap)) {
@@ -99,16 +77,9 @@ _init_external(struct xnvme_queue *queue, const struct xnvme_queue_opts *opts, u
 		return -ERANGE;
 	}
 
-	if (g_upcie_rte.connection.alive) {
-		struct nvme_ioqpair allocation = {0};
-
-		err = xnvme_be_upcie_ipc_client_qpair_alloc_at(ctrlr, (uint16_t)depth, opts->sq,
-							       opts->cq, &allocation);
-		qid = allocation.qid;
-	} else {
-		err = xnvme_be_upcie_ctrlr_qpair_create_at(dev, sq_iova, cq_iova, (uint16_t)depth,
-							   &qid);
-	}
+	err = xnvme_be_upcie_ipc_client_qpair_alloc_at(ctrlr, (uint16_t)depth, opts->sq, opts->cq,
+						       &allocation);
+	qid = allocation.qid;
 	if (err) {
 		XNVME_DEBUG("FAILED: creating an external queue of %u; err(%d)", depth, err);
 		return err;
@@ -117,11 +88,7 @@ _init_external(struct xnvme_queue *queue, const struct xnvme_queue_opts *opts, u
 	stride = _db_stride(cap);
 	if ((2 * qid + 1) * stride + 4 > DOORBELLS_NBYTES) {
 		XNVME_DEBUG("FAILED: the doorbells of qid(%u) lie past the first page", qid);
-		if (g_upcie_rte.connection.alive) {
-			xnvme_be_upcie_cplane_free_qpair_at(ctrlr, qid);
-		} else {
-			xnvme_be_upcie_ctrlr_qpair_delete_id(dev, qid);
-		}
+		xnvme_be_upcie_cplane_free_qpair_at(ctrlr, qid);
 		return -EPROTO;
 	}
 
@@ -149,12 +116,8 @@ xnvme_be_upcie_queue_term_external(struct xnvme_queue *queue)
 		close(upcie_queue->doorbells_fd);
 		upcie_queue->doorbells_fd = -1;
 	}
-	if (g_upcie_rte.connection.alive) {
-		err = xnvme_be_upcie_cplane_free_qpair_at(xnvme_be_state(dev)->upcie_state.ctrlr,
-							  upcie_queue->qpair.qid);
-	} else {
-		err = xnvme_be_upcie_ctrlr_qpair_delete_id(dev, upcie_queue->qpair.qid);
-	}
+	err = xnvme_be_upcie_cplane_free_qpair_at(xnvme_be_state(dev)->upcie_state.ctrlr,
+						  upcie_queue->qpair.qid);
 	memset(&upcie_queue->qpair, 0, sizeof(upcie_queue->qpair));
 
 	return err;
@@ -211,7 +174,6 @@ xnvme_be_upcie_queue_init_placed(struct xnvme_queue *queue, const struct xnvme_q
 	struct xnvme_queue_upcie *upcie_queue = (void *)queue;
 	struct xnvme_be_upcie_state *state = &xnvme_be_state(queue->base.dev)->upcie_state;
 	uint16_t depth = queue->base.capacity + 1;
-	uint64_t sq_iova = 0, cq_iova = 0;
 	int err;
 
 	if (((uintptr_t)opts->sq & 0xFFF) || ((uintptr_t)opts->cq & 0xFFF) ||
@@ -221,48 +183,21 @@ xnvme_be_upcie_queue_init_placed(struct xnvme_queue *queue, const struct xnvme_q
 	}
 
 	upcie_queue->doorbells_fd = -1;
-	if (g_upcie_rte.connection.alive) {
-		if (queue->base.opts & XNVME_QUEUE_EXTERNAL) {
-			return _init_external(queue, opts, 0, 0);
-		}
-		/* The server translates the placement; xNVMe drives the queues it gets back */
-		err = xnvme_be_upcie_cplane_alloc_qpair_at(state->ctrlr, &upcie_queue->qpair,
-							   depth, opts->sq, opts->cq);
-		if (err) {
-			XNVME_DEBUG("FAILED: creating a placed queue of %u; err(%d)", depth, err);
-			return err;
-		}
-		goto placed;
+	/* Only a client of a server creates queues; the server translates the placement, and xNVMe
+	 * drives the queues it gets back */
+	if (!g_upcie_rte.connection.alive) {
+		return -ENOTSUP;
 	}
-
-	if (opts->sq) {
-		err = xnvme_be_upcie_mem_iova_contiguous(opts->sq, (size_t)depth * 64, &sq_iova);
-		if (err) {
-			XNVME_DEBUG("FAILED: the submission queue; err(%d)", err);
-			return err;
-		}
-	}
-	if (opts->cq) {
-		err = xnvme_be_upcie_mem_iova_contiguous(opts->cq, (size_t)depth * 16, &cq_iova);
-		if (err) {
-			XNVME_DEBUG("FAILED: the completion queue; err(%d)", err);
-			return err;
-		}
-	}
-
 	if (queue->base.opts & XNVME_QUEUE_EXTERNAL) {
-		return _init_external(queue, opts, sq_iova, cq_iova);
+		return _init_external(queue, opts);
 	}
-
-	err = xnvme_be_upcie_qpair_create(state->ctrlr->ctrl, &upcie_queue->qpair, depth,
-					  &upcie_queue->offsets.sq, &upcie_queue->offsets.cq,
-					  &upcie_queue->offsets.prp, sq_iova, cq_iova);
+	err = xnvme_be_upcie_cplane_alloc_qpair_at(state->ctrlr, &upcie_queue->qpair, depth,
+						   opts->sq, opts->cq);
 	if (err) {
-		XNVME_DEBUG("FAILED: creating a queue of %u; err(%d)", depth, err);
+		XNVME_DEBUG("FAILED: creating a placed queue of %u; err(%d)", depth, err);
 		return err;
 	}
 
-placed:
 	/* The heap's queues stay allocated, for the delete to hand back, and are never used */
 	if (opts->sq) {
 		upcie_queue->qpair.sq = opts->sq;

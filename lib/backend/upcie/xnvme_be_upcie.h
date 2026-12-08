@@ -32,7 +32,7 @@
 #define XNVME_BE_UPCIE_DOORBELL_OFFSET 0x1000
 
 /**
- * Heap offsets of a queue-pair's allocations
+ * Heap offsets of the allocations of the sync queue pair
  *
  * Recorded at create so delete can hand the same offsets back to the heap.
  */
@@ -45,13 +45,12 @@ struct xnvme_be_upcie_qpair_offsets {
 struct xnvme_queue_upcie {
 	struct xnvme_queue_base base;
 	struct nvme_qpair qpair;
-	struct xnvme_be_upcie_qpair_offsets offsets;
 	uint64_t served_gone_ns; ///< When the server was found gone; 0 while it answers
 	void *cq_gpu;            ///< XNVME_QUEUE_P2P_CQ_MIRROR: the CQ the controller writes
 	uint32_t pokes_idle;     ///< Pokes since the last completion
 	int cqmirror_slot;
 	int32_t doorbells_fd; ///< An external queue's doorbell dma-buf; -1 when there is none
-	uint8_t _rvds[108];
+	uint8_t _rvds[132];
 };
 XNVME_STATIC_ASSERT(sizeof(struct xnvme_queue_upcie) == XNVME_BE_QUEUE_STATE_NBYTES,
 		    "Incorrect size")
@@ -100,10 +99,6 @@ struct xnvme_be_upcie_ctrlr {
 
 #include <xnvme_be_upcie_state.h>
 
-int
-xnvme_be_upcie_ctrlr_qpair_create_at(struct xnvme_dev *dev, uint64_t sq_addr, uint64_t cq_addr,
-				     uint16_t depth, uint32_t *qid);
-
 /**
  * Allocate `nbytes` of g_upcie_rte.mem.heap under g_upcie_rte.mem.lock
  *
@@ -143,7 +138,7 @@ int
 xnvme_be_upcie_qpair_delete(struct nvme_controller *ctrl, struct nvme_qpair *qp, size_t sq_offset,
 			    size_t cq_offset, size_t prp_offset);
 
-/** Delete a pair from xnvme_be_upcie_ctrlr_qpair_create_at(), or hand a client's back by qid */
+/** Hand back the queue pair `qid` that a client allocated from the server */
 int
 xnvme_be_upcie_ctrlr_qpair_delete_id(struct xnvme_dev *dev, uint32_t qid);
 
@@ -294,20 +289,6 @@ xnvme_be_upcie_dev_event_fd(struct xnvme_dev *dev);
 int
 xnvme_be_upcie_dev_event_get(struct xnvme_dev *dev, struct xnvme_dev_event *event);
 
-/**
- * The admin, sync and async paths, shared by `upcie`, `upcie-cuda` and `upcie-hip`
- *
- * They translate payloads through the per-device dmamem in
- * xnvme_be_upcie_state, so the same implementation serves host and device
- * memory. The GPU backends wire these into their own xnvme_be_{admin,sync,
- * async} in xnvme_be_upcie_{cuda,hip}.c.
- */
-int
-xnvme_be_upcie_dmamem_map(struct dmamem *dmem, void *vaddr, size_t nbytes, uint64_t *phys);
-
-int
-xnvme_be_upcie_dmamem_unmap(struct dmamem *dmem, void *vaddr);
-
 struct xnvme_buf_reg;
 
 /**
@@ -319,27 +300,20 @@ xnvme_be_upcie_dmem_of(struct dmamem *dmem, void *buf);
 
 /**
  * Describe [vaddr, vaddr + nbytes) of the heap or of a registration: host memory, or for a
- * dma-buf registration, the kind its exporter gives and the offset in the dma-buf
+ * dma-buf registration, the kind and owner it was registered with and the offset in the dma-buf
  */
 void
 xnvme_be_upcie_mem_describe(void *vaddr, size_t nbytes, struct xnvme_mem_info *mem);
-
-/**
- * The device address of [vaddr, vaddr + nbytes), which must lie in the heap or in one
- * registration and occupy contiguous device addresses; -EINVAL where it does not
- */
-int
-xnvme_be_upcie_mem_iova_contiguous(void *vaddr, size_t nbytes, uint64_t *iova);
 
 /** The dmamem every payload of `dvec` translates through, as xnvme_be_upcie_dmem_of() gives it;
  * NULL when they translate through different ones */
 struct dmamem *
 xnvme_be_upcie_dmem_of_iov(struct dmamem *dmem, struct iovec *dvec, size_t dvec_cnt);
 
-/** Give back the dma-bufs the upcie interface registered through `ctrlr`, or all of them where
- * `ctrlr` is NULL */
+/** Forget the dma-bufs registered on the upcie interface; the connection holding them is going
+ * away */
 void
-xnvme_be_upcie_dmabufs_term(struct xnvme_be_upcie_ctrlr *ctrlr);
+xnvme_be_upcie_dmabufs_term(void);
 
 /** Count a registration of `dmem` holding the range, or leave memory in the heap at `heap` be;
  * -ENOENT when the range is to be registered */
@@ -363,15 +337,6 @@ xnvme_be_upcie_dmabuf_set_ident(struct dmamem *dmem, int fd, void *vaddr, size_t
 int
 xnvme_be_upcie_buf_reg_unref(struct dmamem *dmem, uint64_t heap, size_t heap_nbytes, void *vaddr,
 			     struct xnvme_buf_reg **last);
-
-/**
- * The IOAS or container that memory of this process maps into, at an IOVA equal to its address
- *
- * @return 1 with iommu filled where the heap sits in it that way, through this process's
- * IOAS or container or the server's, 0 otherwise
- */
-int
-xnvme_be_upcie_mem_map_iommu(struct nvme_iommu_handle *iommu);
 
 /** Unregister what is still registered; the IOAS or the connection holding it is going away */
 void
