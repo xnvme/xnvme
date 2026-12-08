@@ -47,7 +47,8 @@ struct xnvme_queue_upcie {
 	uint64_t served_gone_ns; ///< When the server was found gone; 0 while it answers
 	uint32_t pokes_idle;     ///< Pokes since the last completion
 	int32_t doorbells_fd;    ///< An external queue's doorbell dma-buf; -1 when there is none
-	uint8_t _rvds[144];
+	uint32_t lost_seen; ///< xnvme_be_upcie_ipc_client_lost() of the controller at its creation
+	uint8_t _rvds[140];
 };
 XNVME_STATIC_ASSERT(sizeof(struct xnvme_queue_upcie) == XNVME_BE_QUEUE_STATE_NBYTES,
 		    "Incorrect size")
@@ -82,6 +83,8 @@ struct xnvme_be_upcie_ctrlr {
 	struct nvme_qpair sync; ///< Shared submission/completion queue for synchronous IOs
 	struct xnvme_be_upcie_qpair_offsets sync_offsets; ///< Heap offsets of the sync qpair
 	struct nvme_request admin_prp; ///< PRP scratch for admin payloads, this controller's own
+	int sync_served;               ///< Whether the server created sync for this client
+	uint32_t sync_lost_seen;       ///< xnvme_be_upcie_ipc_client_lost() at its creation
 
 	int index;                        ///< The server's index for it, which requests name
 	void *bar0;                       ///< This process's mapping of this BAR0
@@ -163,6 +166,7 @@ struct xnvme_be_upcie_rte_mem {
  */
 struct xnvme_be_upcie_rte_connection {
 	int alive;            ///< Whether this process is a client of a server
+	int gone;             ///< Whether the server went away; the client submits no command then
 	void *heap_base;      ///< This process's mapping of the server's heap
 	uint64_t heap_nbytes; ///< How much of it
 };

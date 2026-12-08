@@ -45,6 +45,17 @@ static struct {
 
 static pthread_mutex_t g_ipc_lock = PTHREAD_MUTEX_INITIALIZER;
 
+/* Mark the server gone when `err` says the connection closed, and return `err` */
+static int
+_noted(int err)
+{
+	if ((err == -ENOTCONN) || (err == -EPIPE) || (err == -ECONNRESET)) {
+		__atomic_store_n(&g_upcie_rte.connection.gone, 1, __ATOMIC_RELAXED);
+	}
+
+	return err;
+}
+
 #define IPC_EVENTS_MAX 16 ///< Events a controller's queue holds
 
 /*
@@ -62,6 +73,38 @@ static struct ipc_events {
 } g_ipc_events[XNVME_CPLANE_MAX_CTRLRS];
 
 static pthread_mutex_t g_ipc_events_lock = PTHREAD_MUTEX_INITIALIZER;
+
+/* The RESET and REMOVED notices of each controller; each takes the controller's queues */
+static uint32_t g_ipc_lost[XNVME_CPLANE_MAX_CTRLRS];
+
+/* This process's mapping of each controller's BAR0, under g_ipc_lock */
+static struct ipc_bar0 {
+	void *va;
+	uint64_t nbytes;
+} g_ipc_bar0[XNVME_CPLANE_MAX_CTRLRS];
+
+/*
+ * Put anonymous memory reading all ones, as a removed device reads, in place of the BAR0 mapping
+ * of `index`, so the vfio-pci device the mapping holds is released, and a doorbell written after
+ * the removal lands nowhere; under g_ipc_lock
+ */
+static void
+_bar0_retire(uint32_t index)
+{
+	struct ipc_bar0 *b = &g_ipc_bar0[index];
+	void *va;
+
+	if (!b->va) {
+		return;
+	}
+	va = mmap(b->va, b->nbytes, PROT_READ | PROT_WRITE,
+		  MAP_FIXED | MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	if (va == MAP_FAILED) {
+		XNVME_DEBUG("FAILED: mmap(MAP_FIXED) over BAR0 of %u; errno(%d)", index, errno);
+		return;
+	}
+	memset(va, 0xFF, b->nbytes);
+}
 
 /* Whether the connection is attached to the device at `index`; callers hold g_ipc_lock */
 static int
@@ -159,6 +202,12 @@ _on_notice(void *XNVME_UNUSED(arg), const struct upcie_ipc_hdr *msg)
 	if (!kind) {
 		return;
 	}
+	if ((kind == XNVME_DEV_EVENT_RESET) || (kind == XNVME_DEV_EVENT_REMOVED)) {
+		__atomic_add_fetch(&g_ipc_lost[msg->dev_index], 1, __ATOMIC_RELEASE);
+	}
+	if (kind == XNVME_DEV_EVENT_REMOVED) {
+		_bar0_retire(msg->dev_index);
+	}
 
 	pthread_mutex_lock(&g_ipc_events_lock);
 	e = &g_ipc_events[msg->dev_index];
@@ -197,9 +246,13 @@ _on_notice(void *XNVME_UNUSED(arg), const struct upcie_ipc_hdr *msg)
 }
 
 /* Send the command `h` of the NVMe domain about `ctrlr`, and take the reply in it */
+/*
+ * `lost`, when not NULL, takes the count of xnvme_be_upcie_ipc_client_lost() at the reply, before
+ * another thread can take a later notice
+ */
 static int
-_nvme_request(struct xnvme_be_upcie_ctrlr *ctrlr, struct nvme_ipc_hdr *h, uint32_t op,
-	      uint32_t nbytes)
+_nvme_request_lost(struct xnvme_be_upcie_ctrlr *ctrlr, struct nvme_ipc_hdr *h, uint32_t op,
+		   uint32_t nbytes, uint32_t *lost)
 {
 	int err;
 
@@ -209,9 +262,12 @@ _nvme_request(struct xnvme_be_upcie_ctrlr *ctrlr, struct nvme_ipc_hdr *h, uint32
 	h->op = op;
 
 	pthread_mutex_lock(&g_ipc_lock);
-	err = g_ipc.open
-		      ? upcie_ipc_conn_request(&g_ipc.conn, &h->hdr, nbytes, NULL, 0, NULL, NULL)
-		      : -ENOTCONN;
+	err = _noted(g_ipc.open ? upcie_ipc_conn_request(&g_ipc.conn, &h->hdr, nbytes, NULL, 0,
+							 NULL, NULL)
+				: -ENOTCONN);
+	if (lost && (ctrlr->index >= 0) && (ctrlr->index < XNVME_CPLANE_MAX_CTRLRS)) {
+		*lost = __atomic_load_n(&g_ipc_lost[ctrlr->index], __ATOMIC_ACQUIRE);
+	}
 	pthread_mutex_unlock(&g_ipc_lock);
 
 	if (!err && (h->hdr.nbytes != nbytes)) {
@@ -220,6 +276,13 @@ _nvme_request(struct xnvme_be_upcie_ctrlr *ctrlr, struct nvme_ipc_hdr *h, uint32
 	}
 
 	return err;
+}
+
+static int
+_nvme_request(struct xnvme_be_upcie_ctrlr *ctrlr, struct nvme_ipc_hdr *h, uint32_t op,
+	      uint32_t nbytes)
+{
+	return _nvme_request_lost(ctrlr, h, op, nbytes, NULL);
 }
 
 /* The in-process server releases what the connection held as it closes */
@@ -478,6 +541,7 @@ xnvme_be_upcie_ipc_client_init_connection(uint32_t homi_id, const char *bdf,
 		g_upcie_rte.mem.dmem_alive = 1;
 		g_upcie_rte.connection.heap_base = g_ipc.mem.heap;
 		g_upcie_rte.connection.heap_nbytes = g_ipc.mem.attach.heap_nbytes;
+		__atomic_store_n(&g_upcie_rte.connection.gone, 0, __ATOMIC_RELAXED);
 		g_upcie_rte.connection.alive = 1;
 	}
 	pthread_mutex_unlock(&g_ipc_lock);
@@ -509,6 +573,9 @@ xnvme_be_upcie_ipc_client_init_connection(uint32_t homi_id, const char *bdf,
 		return err;
 	}
 
+	pthread_mutex_lock(&g_ipc_lock);
+	g_ipc_bar0[index] = (struct ipc_bar0){.va = bar0, .nbytes = bar0_nbytes};
+	pthread_mutex_unlock(&g_ipc_lock);
 	ctrlr->bar0 = bar0;
 	ctrlr->bar0_nbytes = bar0_nbytes;
 	ctrlr->base = c.base;
@@ -516,6 +583,35 @@ xnvme_be_upcie_ipc_client_init_connection(uint32_t homi_id, const char *bdf,
 	ctrlr->attached = 1;
 
 	return 0;
+}
+
+void
+xnvme_be_upcie_ipc_client_bar0_unmap(struct xnvme_be_upcie_ctrlr *ctrlr)
+{
+	if (!ctrlr->bar0) {
+		return;
+	}
+
+	/* Under the lock, so a removal does not map over the range once it is unmapped */
+	pthread_mutex_lock(&g_ipc_lock);
+	if ((ctrlr->index >= 0) && (ctrlr->index < XNVME_CPLANE_MAX_CTRLRS) &&
+	    (g_ipc_bar0[ctrlr->index].va == ctrlr->bar0)) {
+		memset(&g_ipc_bar0[ctrlr->index], 0, sizeof(g_ipc_bar0[ctrlr->index]));
+	}
+	munmap(ctrlr->bar0, ctrlr->bar0_nbytes);
+	pthread_mutex_unlock(&g_ipc_lock);
+	ctrlr->bar0 = NULL;
+	ctrlr->bar0_nbytes = 0;
+}
+
+uint32_t
+xnvme_be_upcie_ipc_client_lost(uint32_t index)
+{
+	if (index >= XNVME_CPLANE_MAX_CTRLRS) {
+		return 0;
+	}
+
+	return __atomic_load_n(&g_ipc_lost[index], __ATOMIC_ACQUIRE);
 }
 
 int
@@ -577,15 +673,16 @@ _place(const void *va, size_t nbytes, struct nvme_ipc_queue_place *place)
 
 int
 xnvme_be_upcie_ipc_client_qpair_alloc(struct xnvme_be_upcie_ctrlr *ctrlr, uint16_t depth,
-				      struct nvme_ioqpair *allocation)
+				      struct nvme_ioqpair *allocation, uint32_t *lost)
 {
-	return xnvme_be_upcie_ipc_client_qpair_alloc_at(ctrlr, depth, NULL, NULL, allocation);
+	return xnvme_be_upcie_ipc_client_qpair_alloc_at(ctrlr, depth, NULL, NULL, allocation,
+							lost);
 }
 
 int
 xnvme_be_upcie_ipc_client_qpair_alloc_at(struct xnvme_be_upcie_ctrlr *ctrlr, uint16_t depth,
 					 const void *sq, const void *cq,
-					 struct nvme_ioqpair *allocation)
+					 struct nvme_ioqpair *allocation, uint32_t *lost)
 {
 	struct nvme_ipc_qpair_alloc q = {
 		.sq = {.region = NVME_IPC_QUEUE_IN_HEAP},
@@ -611,7 +708,7 @@ xnvme_be_upcie_ipc_client_qpair_alloc_at(struct xnvme_be_upcie_ctrlr *ctrlr, uin
 		}
 	}
 
-	err = _nvme_request(ctrlr, &q.hdr, NVME_IPC_OP_QPAIR_ALLOC, sizeof(q));
+	err = _nvme_request_lost(ctrlr, &q.hdr, NVME_IPC_OP_QPAIR_ALLOC, sizeof(q), lost);
 	if (err) {
 		return err;
 	}
@@ -726,7 +823,7 @@ xnvme_be_upcie_ipc_client_unregister(void *vaddr)
 	int err;
 
 	pthread_mutex_lock(&g_ipc_lock);
-	err = g_ipc.open ? upcie_ipc_mem_unregister(&g_ipc.mem, vaddr) : -ENOTCONN;
+	err = _noted(g_ipc.open ? upcie_ipc_mem_unregister(&g_ipc.mem, vaddr) : -ENOTCONN);
 	pthread_mutex_unlock(&g_ipc_lock);
 
 	return err;
@@ -769,7 +866,7 @@ xnvme_be_upcie_ipc_client_server_gone(void)
 	if (pthread_mutex_trylock(&g_ipc_lock)) {
 		return 0;
 	}
-	err = g_ipc.open ? upcie_ipc_conn_alive(&g_ipc.conn) : -ENOTCONN;
+	err = _noted(g_ipc.open ? upcie_ipc_conn_alive(&g_ipc.conn) : -ENOTCONN);
 	pthread_mutex_unlock(&g_ipc_lock);
 
 	return err != 0;
@@ -834,7 +931,7 @@ xnvme_be_upcie_ipc_client_event_get(uint32_t index, struct xnvme_dev_event *even
 			if (g_upcie_rte.self_served) {
 				xnvme_be_upcie_ipc_serve_poll();
 			}
-			gone = upcie_ipc_conn_alive(&g_ipc.conn) == -ENOTCONN;
+			gone = _noted(upcie_ipc_conn_alive(&g_ipc.conn)) == -ENOTCONN;
 		}
 		pthread_mutex_unlock(&g_ipc_lock);
 	}

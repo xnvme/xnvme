@@ -10,6 +10,7 @@
 #include <xnvme_dev.h>
 #include <xnvme_be_upcie.h>
 #include <xnvme_be_upcie_cplane_client.h>
+#include <xnvme_be_upcie_ipc_client.h>
 #include <xnvme_be_state.h>
 #include <xnvme_lock.h>
 
@@ -18,11 +19,20 @@
  * is marked as timed out instead, and the reap that takes its late completion frees it
  */
 static int
-_submit_sync(struct nvme_qpair *qp, struct nvme_request *req, struct nvme_command *cmd,
-	     uint32_t timeout_ms, struct nvme_completion *cpl)
+_submit_sync(const struct xnvme_be_upcie_ctrlr *ctrlr, struct nvme_qpair *qp,
+	     struct nvme_request *req, struct nvme_command *cmd, uint32_t timeout_ms,
+	     struct nvme_completion *cpl)
 {
 	int err;
 
+	/* The doorbells are of a controller that the server no longer holds, or of a queue pair
+	 * that a reset or a removal took from the controller */
+	if (__atomic_load_n(&g_upcie_rte.connection.gone, __ATOMIC_RELAXED) ||
+	    (ctrlr->sync_served &&
+	     (xnvme_be_upcie_ipc_client_lost((uint32_t)ctrlr->index) != ctrlr->sync_lost_seen))) {
+		nvme_request_free(qp->rpool, req->cid);
+		return -ENXIO;
+	}
 	err = nvme_qpair_enqueue(qp, cmd);
 	if (err) {
 		XNVME_DEBUG("FAILED: nvme_qpair_enqueue(); err(%d)", err);
@@ -100,7 +110,7 @@ _cmd_io(struct xnvme_cmd_ctx *ctx, void *dbuf, size_t dbuf_nbytes, void *mbuf)
 		}
 	}
 
-	err = _submit_sync(qp, req, cmd, ctrl->base.timeout_ms, cpl);
+	err = _submit_sync(state->ctrlr, qp, req, cmd, ctrl->base.timeout_ms, cpl);
 
 	if (err || xnvme_cmd_ctx_cpl_status(ctx)) {
 		XNVME_DEBUG(
@@ -179,7 +189,7 @@ _cmd_iov(struct xnvme_cmd_ctx *ctx, struct iovec *dvec, size_t dvec_cnt, void *m
 		}
 	}
 
-	err = _submit_sync(qp, req, cmd, ctrl->base.timeout_ms, cpl);
+	err = _submit_sync(state->ctrlr, qp, req, cmd, ctrl->base.timeout_ms, cpl);
 
 	if (err || xnvme_cmd_ctx_cpl_status(ctx)) {
 		XNVME_DEBUG(
