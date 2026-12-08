@@ -37,6 +37,10 @@ Unreleased
     different xNVMe releases do not connect. ``xnvme_cplane_server_alive()``,
     ``xnvme_cplane_get_info()`` and ``xnvme_cplane_get_ctrlr_info()`` keep
     their signatures and ask the server's status over ``upcie_ipc``
+  - A value the caller leaves in ``opts.spdk_fabrics`` no longer caps the
+    MDTS of the device geometry at 16 KiB. The device's copy of the options
+    starts with the field at zero, and the ``spdk`` backend sets it at every
+    open, also of a controller it reuses
 
 * Library and build
 
