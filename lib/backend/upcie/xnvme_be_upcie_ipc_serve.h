@@ -85,6 +85,21 @@ void
 xnvme_be_upcie_ipc_serve_disconnect_local(struct upcie_ipc_conn *conn);
 
 /**
+ * Take what the admin queue of the controller at `dev_index` completed while no command was in
+ * flight, and handle an asynchronous event; on the controller's thread, while it has no work
+ */
+void
+xnvme_be_upcie_ipc_serve_idle(uint32_t dev_index);
+
+/**
+ * Take what the admin queues completed while no command was in flight, and send the clients the
+ * asynchronous events; for the server of xnvme_be_upcie_ipc_serve_local_start(), which has no
+ * controller threads to do so
+ */
+void
+xnvme_be_upcie_ipc_serve_poll(void);
+
+/**
  * Disconnect every client, release what they held, and stop listening
  */
 void

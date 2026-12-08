@@ -121,6 +121,20 @@ Everything else is a request, because the resources belong to the server:
   client, since a late completion would answer the next command. The server
   cannot yet reset a controller, so a failed controller is served again
   only after **homi** is restarted.
+- **Asynchronous events.** The server enables the SMART / Health critical
+  warnings and the notices the controller reports in OAES, and keeps an
+  Asynchronous Event Request of its own in flight. When it completes, the
+  server reads the log page the event names, so the controller reports
+  that type of event again, submits the request again, and sends the event
+  with the log page to every client attached to the controller, as
+  `NVME_IPC_OP_ASYNC_EVENT`. It reads the log page for Error Information,
+  SMART / Health Information, Firmware Slot Information and the Changed
+  Namespace List; for any other page, the client reads the page itself
+  with an admin command. The notice carries only the bytes of the page
+  that the server read, and a client that agreed to messages shorter than
+  the notice gets the event without the page. A controller's thread takes
+  an event while it runs a client's command, and polls the admin queue
+  every 100 ms while it has none.
 
 ### Threads
 
