@@ -503,6 +503,12 @@ exit:
 }
 
 static int
+test_register_packed(struct xnvme_cli *cli)
+{
+	return register_packed(cli, read_lbas);
+}
+
+static int
 test_register_packed_async(struct xnvme_cli *cli)
 {
 	return register_packed(cli, read_lbas_queued);
@@ -638,6 +644,18 @@ static struct xnvme_cli_sub g_subs[] = {
 		"Read several pages into registered memory and compare",
 		"Read several pages into registered memory and compare",
 		test_register_read,
+		{
+			{XNVME_CLI_OPT_POSA_TITLE, XNVME_CLI_SKIP},
+			{XNVME_CLI_OPT_URI, XNVME_CLI_POSA},
+
+			XNVME_CLI_SYNC_OPTS,
+		},
+	},
+	{
+		"register_packed",
+		"Read into device memory packed behind another allocation and compare",
+		"Read into device memory packed behind another allocation and compare",
+		test_register_packed,
 		{
 			{XNVME_CLI_OPT_POSA_TITLE, XNVME_CLI_SKIP},
 			{XNVME_CLI_OPT_URI, XNVME_CLI_POSA},
