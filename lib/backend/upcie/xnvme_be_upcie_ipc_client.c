@@ -28,6 +28,10 @@
 #include <xnvme_be_upcie_ipc_client.h>
 #include <xnvme_be_upcie_ipc_serve.h>
 
+#ifndef MADV_POPULATE_WRITE
+#define MADV_POPULATE_WRITE 23
+#endif
+
 /*
  * The process's one connection and the memory it reaches through it. The connection carries
  * one request at a time, and neither registration in the registry nor allocation from the heap
@@ -516,6 +520,14 @@ xnvme_be_upcie_ipc_client_register(void *vaddr, size_t nbytes, int fd)
 		err = -ENOTCONN;
 	} else if ((fd < 0) && !_reports_own()) {
 		err = -EOPNOTSUPP;
+	} else if ((fd < 0) && (g_ipc.mem.attach.aspace_kind == UPCIE_IPC_ASPACE_KIND_NONE) &&
+		   madvise(vaddr, nbytes, MADV_POPULATE_WRITE) && (errno != EINVAL)) {
+		// pagemap gives no frame for a page never touched, and the shared zero page for
+		// anonymous memory read but never written; a write fault gives each page its own frame.
+		// A kernel before 5.14 returns EINVAL for MADV_POPULATE_WRITE; the pages are then read
+		// as they are.
+		err = -errno;
+		XNVME_DEBUG("FAILED: populating vaddr(%p) nbytes(%zu); err(%d)", vaddr, nbytes, err);
 	} else if ((fd < 0) && _maps_own() &&
 		   (g_ipc.mem.attach.iova_policy == UPCIE_IPC_IOVA_POLICY_VA) &&
 		   xnvme_be_upcie_iova_window_clear((uint64_t)vaddr, nbytes)) {
