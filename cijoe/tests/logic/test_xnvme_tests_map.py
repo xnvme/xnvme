@@ -71,6 +71,14 @@ def test_register_read(cijoe, device, be_opts, cli_args):
     assert not err
 
 
+@xnvme_parametrize(labels=["dmabuf"], opts=["be"])
+def test_register_packed_async(cijoe, device, be_opts, cli_args):
+    """io_uring_dmabuf looks registered device memory up for a command on a queue"""
+
+    err, _ = cijoe.run(f"xnvme test map register_packed_async {cli_args} --direct 1")
+    assert not err
+
+
 @xnvme_parametrize(labels=["pcie"], opts=["be"])
 def test_mem_map_iova_pa(cijoe, device, be_opts, cli_args):
     """SPDK behind an IOMMU in iova_mode=pa refuses memory not in hugetlb pages"""

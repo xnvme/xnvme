@@ -43,7 +43,8 @@ XNVME_STATIC_ASSERT(sizeof(struct xnvme_io_uring_regbuf_desc) == 80, "Incorrect 
 struct xnvme_be_liburing_dmabuf_entry {
 	void *vaddr;
 	size_t nbytes;
-	int fd; ///< -1 when the entry is free
+	uint64_t offset; ///< Of 'vaddr' in the dma-buf
+	int fd;          ///< -1 when the entry is free
 	uint32_t refs;
 };
 
@@ -103,7 +104,8 @@ _registry(const struct xnvme_dev *dev, bool create, struct xnvme_be_liburing_dma
 }
 
 static int
-_registry_add(struct xnvme_be_liburing_dmabuf *registry, void *vaddr, size_t nbytes, int fd)
+_registry_add(struct xnvme_be_liburing_dmabuf *registry, void *vaddr, size_t nbytes, int fd,
+	      uint64_t offset)
 {
 	struct xnvme_be_liburing_dmabuf_entry *entry;
 	uint32_t i;
@@ -123,6 +125,7 @@ _registry_add(struct xnvme_be_liburing_dmabuf *registry, void *vaddr, size_t nby
 	entry->vaddr = vaddr;
 	entry->fd = fd;
 	entry->nbytes = nbytes;
+	entry->offset = offset;
 	entry->refs = 1;
 	if (i >= registry->nentries) {
 		registry->nentries = i + 1;
@@ -153,7 +156,7 @@ _registry_lookup(struct xnvme_be_liburing_dmabuf *registry, const void *buf, siz
 		}
 
 		*entry = ent;
-		*offset = off;
+		*offset = ent->offset + off;
 
 		return 0;
 	}
@@ -311,7 +314,8 @@ exit:
 }
 
 int
-xnvme_be_liburing_dmabuf_add(const struct xnvme_dev *dev, void *vaddr, size_t nbytes, int fd)
+xnvme_be_liburing_dmabuf_add(const struct xnvme_dev *dev, void *vaddr, size_t nbytes, int fd,
+			     uint64_t dmabuf_offset)
 {
 	struct xnvme_be_liburing_dmabuf_entry *entry;
 	struct xnvme_be_liburing_dmabuf *registry;
@@ -343,7 +347,7 @@ xnvme_be_liburing_dmabuf_add(const struct xnvme_dev *dev, void *vaddr, size_t nb
 		goto exit;
 	}
 
-	index = _registry_add(registry, vaddr, nbytes, fd);
+	index = _registry_add(registry, vaddr, nbytes, fd, dmabuf_offset);
 	if (index < 0) {
 		XNVME_DEBUG("FAILED: _registry_add(), err: %d", index);
 		err = index;
