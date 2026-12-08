@@ -134,7 +134,11 @@ Everything else is a request, because the resources belong to the server:
   that the server read, and a client that agreed to messages shorter than
   the notice gets the event without the page. A controller's thread takes
   an event while it runs a client's command, and polls the admin queue
-  every 100 ms while it has none.
+  every 100 ms while it has none. A client of libxnvme takes the events with
+  `xnvme_dev_event_get()`, and waits for them on the descriptor of
+  `xnvme_dev_event_fd()`. Each controller queues 16 events in the client;
+  an asynchronous event arriving at a full queue is dropped, and a removal,
+  failure or reset is returned once the queue is empty.
 
 ### Threads
 
