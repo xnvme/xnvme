@@ -287,6 +287,11 @@ void *
 xnvme_be_upcie_ctrlr_init(struct xnvme_dev *dev);
 int
 xnvme_be_upcie_ctrlr_term(void *handle);
+/** The controller's events; upcie-cuda and upcie-hip reach them through the same client */
+int
+xnvme_be_upcie_dev_event_fd(struct xnvme_dev *dev);
+int
+xnvme_be_upcie_dev_event_get(struct xnvme_dev *dev, struct xnvme_dev_event *event);
 
 /**
  * The admin, sync and async paths, shared by `upcie`, `upcie-cuda` and `upcie-hip`

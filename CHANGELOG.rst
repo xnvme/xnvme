@@ -27,6 +27,12 @@ Unreleased
     xnvme_mem_info``: its descriptor, address and size, whether it holds host
     memory or the memory of a device, and the PCI address of that device,
     which the description of a queue in the dma-buf gives
+  - ``xnvme_dev_event_fd()`` and ``xnvme_dev_event_get()`` are added. They
+    give the events of the controller of a device as a ``struct
+    xnvme_dev_event``, such as an Asynchronous Event Request completion with
+    the log page it names. The descriptor is readable while an event waits.
+    On ``upcie`` a client of ``xnvme homi serve`` takes the events the
+    server sends; other backends return ``-ENOSYS``
 
 * Backends
 

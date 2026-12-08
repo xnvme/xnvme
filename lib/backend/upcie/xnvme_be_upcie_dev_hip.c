@@ -399,6 +399,8 @@ struct xnvme_be_dev g_xnvme_be_upcie_dev_hip = {
 	.id = "upcie-hip",
 	.ctrlr_init = xnvme_be_upcie_ctrlr_init,
 	.ctrlr_term = xnvme_be_upcie_hip_ctrlr_term,
+	.event_fd = xnvme_be_upcie_dev_event_fd,
+	.event_get = xnvme_be_upcie_dev_event_get,
 #else
 	.dev_open = xnvme_be_nosys_dev_open,
 	.dev_close = xnvme_be_nosys_dev_close,

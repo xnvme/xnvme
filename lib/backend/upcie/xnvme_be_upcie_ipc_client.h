@@ -144,6 +144,26 @@ xnvme_be_upcie_ipc_client_alignment(size_t *align);
 int
 xnvme_be_upcie_ipc_client_server_gone(void);
 
+/**
+ * A descriptor that polls readable while an event of the controller at the server's `index` may
+ * wait: an epoll of the queue's eventfd and of the connection's socket
+ *
+ * @return The descriptor, which the queue owns, -ENOTSUP in a process that serves itself,
+ *         -ENOTCONN while not attached to `index`, negative errno on error
+ */
+int
+xnvme_be_upcie_ipc_client_event_fd(uint32_t index);
+
+/**
+ * Take the notices that wait on the connection, then the oldest event of the controller at the
+ * server's `index`
+ *
+ * @return 0 on success, -EAGAIN when no event waits, -ENOTCONN when none waits and the server
+ *         ended the connection, or while not attached to `index`
+ */
+int
+xnvme_be_upcie_ipc_client_event_get(uint32_t index, struct xnvme_dev_event *event);
+
 /** Undo the registrations, unmap the heap, and close the connection */
 void
 xnvme_be_upcie_ipc_client_disconnect(void);

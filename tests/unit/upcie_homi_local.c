@@ -23,12 +23,17 @@
  *   the log page the event names, submits the request again, and sends the client
  *   NVME_IPC_OP_ASYNC_EVENT, both when the event completes during a request of the client and
  *   when it completes while the admin queue is idle;
+ * - the client of xnvme_be_upcie_ipc_client_init_connection() queues the event for
+ *   xnvme_be_upcie_ipc_client_event_get(), and the descriptor of
+ *   xnvme_be_upcie_ipc_client_event_fd() polls readable while it waits;
  * - an admin command the controller does not complete within the admin timeout returns -ETIMEDOUT.
  *
  * No device is needed.
  */
 #include <xnvme_be_upcie.h>
+#include <xnvme_be_upcie_ipc_client.h>
 #include <xnvme_be_upcie_ipc_serve.h>
+#include <poll.h>
 #include <pthread.h>
 
 #define HEAP_NBYTES (8UL << 20)
@@ -532,6 +537,102 @@ test_aer_idle(struct upcie_ipc_conn *conn)
 	return 0;
 }
 
+/** Whether `fd` polls readable */
+static int
+readable(int fd)
+{
+	struct pollfd pfd = {.fd = fd, .events = POLLIN};
+
+	return poll(&pfd, 1, 0) == 1;
+}
+
+/** Whether `ev` is an ASYNC event of `cdw0` with `nbytes` of the log page the thread wrote */
+static int
+dev_event_is(const struct xnvme_dev_event *ev, uint32_t cdw0, uint32_t nbytes)
+{
+	if ((ev->kind != XNVME_DEV_EVENT_ASYNC) || (ev->cdw0 != cdw0) ||
+	    (ev->log_nbytes != nbytes) || (nbytes && (ev->log[nbytes - 1] != LOG_FILL))) {
+		printf("  kind(%u) cdw0(0x%x) log_nbytes(%u), expected ASYNC cdw0(0x%x) "
+		       "log_nbytes(%u)\n",
+		       ev->kind, ev->cdw0, ev->log_nbytes, cdw0, nbytes);
+		return 0;
+	}
+
+	return 1;
+}
+
+/*
+ * The client of libxnvme: a process serving itself takes events with event_get alone, and a
+ * client of homi polls the descriptor of event_fd, which this process stands in for by clearing
+ * self_served while it asks for one
+ */
+static int
+test_client_events(void)
+{
+	const uint32_t smart = (0x02U << 16) | 0x01U;
+	const uint32_t changed = (0x04U << 16) | 0x02U;
+	struct xnvme_dev_event ev = {0};
+	int err, fd, failed = 0;
+
+	g_upcie_rte.self_served = 1;
+	err = xnvme_be_upcie_ipc_client_init_connection(0, URI, NULL);
+	if (err) {
+		printf("FAILED: xnvme_be_upcie_ipc_client_init_connection(); err(%d)\n", err);
+		g_upcie_rte.self_served = 0;
+		return 1;
+	}
+
+	fd = xnvme_be_upcie_ipc_client_event_fd(0);
+	err = xnvme_be_upcie_ipc_client_event_get(0, &ev);
+	if ((fd != -ENOTSUP) || (err != -EAGAIN)) {
+		printf("FAILED: serving itself, event_fd(%d) and event_get(%d) before an event\n",
+		       fd, err);
+		failed = 1;
+	}
+
+	fake_event(smart);
+	err = xnvme_be_upcie_ipc_client_event_get(0, &ev);
+	if (!failed && (err || !fake_held() || !dev_event_is(&ev, smart, 512))) {
+		printf("FAILED: serving itself, event_get(%d) of an event\n", err);
+		failed = 1;
+	}
+
+	g_upcie_rte.self_served = 0;
+	fd = xnvme_be_upcie_ipc_client_event_fd(0);
+	if (!failed && ((fd < 0) || readable(fd))) {
+		printf("FAILED: event_fd(%d) without an event\n", fd);
+		failed = 1;
+	}
+	fake_event(changed);
+	xnvme_be_upcie_ipc_serve_poll();
+	if (!failed && !readable(fd)) {
+		printf("FAILED: event_fd(%d) does not poll readable with an event waiting\n", fd);
+		failed = 1;
+	}
+	err = xnvme_be_upcie_ipc_client_event_get(0, &ev);
+	if (!failed && (err || !fake_held() || !dev_event_is(&ev, changed, 4096))) {
+		printf("FAILED: event_get(%d) of an event the descriptor told of\n", err);
+		failed = 1;
+	}
+	err = xnvme_be_upcie_ipc_client_event_get(0, &ev);
+	if (!failed && ((err != -EAGAIN) || readable(fd))) {
+		printf("FAILED: once taken, event_get(%d), the descriptor readable(%d)\n", err,
+		       readable(fd));
+		failed = 1;
+	}
+
+	g_upcie_rte.self_served = 1;
+	xnvme_be_upcie_ipc_client_disconnect();
+	g_upcie_rte.self_served = 0;
+
+	if (!failed) {
+		printf("PASSED: the client queues each event for event_get, and event_fd polls "
+		       "readable while one waits\n");
+	}
+
+	return failed;
+}
+
 static int
 test_admin_timeout(struct upcie_ipc_conn *conn)
 {
@@ -570,6 +671,7 @@ main(void)
 	failed += test_release();
 	failed += test_aer_in_request(&conn);
 	failed += test_aer_idle(&conn);
+	failed += test_client_events();
 	// Last: the controller is failed after it, for every client
 	failed += test_admin_timeout(&conn);
 	xnvme_be_upcie_ipc_serve_disconnect_local(&conn);

@@ -18,7 +18,7 @@
 #define XNVME_BE_ASYNC_NBYTES 88
 #define XNVME_BE_SYNC_NBYTES  24
 #define XNVME_BE_ADMIN_NBYTES 24
-#define XNVME_BE_DEV_NBYTES   40
+#define XNVME_BE_DEV_NBYTES   56
 #define XNVME_BE_MEM_NBYTES   72
 #define XNVME_BE_ATTR_NBYTES  24
 #define XNVME_BE_STATE_NBYTES 128
@@ -141,6 +141,17 @@ struct xnvme_be_dev {
 	 * Returns 0 on success, negative errno on error.
 	 */
 	int (*ctrlr_term)(void *ctrlr);
+
+	/**
+	 * A descriptor that polls readable while an event may wait; NULL for a backend without
+	 * events
+	 */
+	int (*event_fd)(struct xnvme_dev *);
+
+	/**
+	 * Take the oldest event; NULL for a backend without events
+	 */
+	int (*event_get)(struct xnvme_dev *, struct xnvme_dev_event *);
 };
 XNVME_STATIC_ASSERT(sizeof(struct xnvme_be_dev) == XNVME_BE_DEV_NBYTES, "Incorrect size")
 
