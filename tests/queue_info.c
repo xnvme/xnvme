@@ -73,6 +73,17 @@ info_check(const struct xnvme_queue_info *info, uint32_t capacity, uint8_t exter
 			       info->nvme.qid, info->nvme.sqdb, info->nvme.cqdb);
 		return 1;
 	}
+	/* CAP.MQES bounds the depth, CAP.DSTRD gives the doorbell stride, and the controller is
+	 * ready (CSTS.RDY) and has not failed (CSTS.CFS) */
+	if (((info->regs.cap & 0xFFFF) + 1 < info->nvme.depth) ||
+	    (stride != 4U << ((info->regs.cap >> 32) & 0xF)) || (info->regs.vs < 0x10000) ||
+	    !(info->regs.csts & 0x1) || (info->regs.csts & 0x2)) {
+		xnvme_cli_pinf("FAILED: regs cap(0x%llx) vs(0x%x) csts(0x%x) for depth(%u) "
+			       "stride(%u)",
+			       (unsigned long long)info->regs.cap, info->regs.vs, info->regs.csts,
+			       info->nvme.depth, stride);
+		return 1;
+	}
 	if (!external) {
 		if (!mem_none(&info->sq) || !mem_none(&info->cq) || !mem_none(&info->doorbells)) {
 			xnvme_cli_pinf("FAILED: a queue xNVMe drives describes its memory");

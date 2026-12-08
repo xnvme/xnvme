@@ -118,6 +118,11 @@ XNVME_QUEUE_INFO_ASSERT_(sizeof(struct xnvme_mem_info) == 48, "Incorrect size")
  * completion queue and alternates with each pass after it, then writes the new head at byte
  * offset 'cqdb' of 'doorbells'. It orders its entries before the tail with a store barrier.
  *
+ * With ::XNVME_QUEUE_IFACE_NVME_PCIE, 'regs' holds the controller's registers as read at the
+ * call, so that the program needs no mapping of the page of registers: CAP gives the queue size
+ * limit (MQES), the doorbell stride (DSTRD) and the minimum page size (MPSMIN), VS the version of
+ * the specification, and CSTS whether the controller is ready (RDY) or has failed (CFS).
+ *
  * @struct xnvme_queue_info
  */
 struct xnvme_queue_info {
@@ -143,8 +148,14 @@ struct xnvme_queue_info {
 	struct xnvme_mem_info sq;        ///< The submission queue; external only
 	struct xnvme_mem_info cq;        ///< The completion queue; external only
 	struct xnvme_mem_info doorbells; ///< The page of doorbells from SQ0TDBL; external only
+
+	struct {
+		uint64_t cap;  ///< Controller Capabilities (CAP)
+		uint32_t vs;   ///< Version (VS)
+		uint32_t csts; ///< Controller Status (CSTS)
+	} regs;                ///< Valid with ::XNVME_QUEUE_IFACE_NVME_PCIE, zero otherwise
 };
-XNVME_QUEUE_INFO_ASSERT_(sizeof(struct xnvme_queue_info) == 208, "Incorrect size")
+XNVME_QUEUE_INFO_ASSERT_(sizeof(struct xnvme_queue_info) == 224, "Incorrect size")
 
 #undef XNVME_QUEUE_INFO_ASSERT_
 

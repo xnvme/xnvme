@@ -165,8 +165,13 @@ xnvme_be_upcie_queue_get_info(struct xnvme_queue *queue, struct xnvme_queue_info
 {
 	struct xnvme_queue_upcie *upcie_queue = (void *)queue;
 	struct nvme_controller_base *base = _base(queue->base.dev);
+	void *bar0 = _bar0(queue->base.dev);
 	struct nvme_qpair_info ninfo;
 	int err;
+
+	info->regs.cap = nvme_mmio_cap_read(bar0);
+	info->regs.vs = mmio_read32(bar0, NVME_REG_VS);
+	info->regs.csts = nvme_mmio_csts_read(bar0);
 
 	err = nvme_qpair_info_init(&ninfo, base->cap, base->cc, upcie_queue->qpair.qid,
 				   upcie_queue->qpair.depth);

@@ -65,7 +65,11 @@ upcie, the interface is `XNVME_QUEUE_IFACE_NVME_PCIE`, and for an external
 queue the description holds everything the program that drives it needs. The
 `nvme` part is laid out as uPCIe's `struct nvme_qpair_info`: the queue
 identifier, the depth, the entry sizes, the phase tag of the first pass over
-the completion queue, and the offsets of the two doorbells. `sq`, `cq` and
+the completion queue, and the offsets of the two doorbells. `regs` holds the
+controller's CAP, VS and CSTS as read at the call, so that the program learns
+the queue size limit, the doorbell stride, the minimum page size, the version
+and whether the controller is ready or has failed without a mapping of the
+page of registers. `sq`, `cq` and
 `doorbells` describe the queue memory and the page of doorbells in a `struct
 xnvme_mem_info` each, laid out as uPCIe's `struct upcie_mem_info`: whether the
 memory is host memory, device memory or registers, its address, its length,

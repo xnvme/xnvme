@@ -179,6 +179,12 @@ _init_io_term(struct xnvme_cli *cli, int create)
 					       info.iface, info.capacity, info.external);
 				err = -EIO;
 			}
+			if (!err && (info.iface != XNVME_QUEUE_IFACE_NVME_PCIE) &&
+			    (info.regs.cap || info.regs.vs || info.regs.csts)) {
+				xnvme_cli_pinf("FAILED: iface(%u) describes registers",
+					       info.iface);
+				err = -EIO;
+			}
 			if (err) {
 				xnvme_cli_perr("xnvme_queue_get_info()", err);
 				xnvme_queue_delete(queue);

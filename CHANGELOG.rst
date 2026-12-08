@@ -44,7 +44,8 @@ of libxnvme.
     device drives. ``xnvme_queue_get_info()`` describes a queue of any
     backend in a ``struct xnvme_queue_info``: its interface, as an ``enum
     xnvme_queue_iface``, its capacity and options, and, on upcie, the NVMe
-    queue pair laid out as uPCIe's ``struct nvme_qpair_info``. For an
+    queue pair laid out as uPCIe's ``struct nvme_qpair_info`` and the
+    controller's CAP, VS and CSTS as read at the call. For an
     external queue it also describes the queue memory and the page of
     doorbells in a ``struct xnvme_mem_info`` each, laid out as uPCIe's
     ``struct upcie_mem_info``, with the dma-buf another device imports them
