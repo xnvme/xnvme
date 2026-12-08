@@ -179,6 +179,8 @@
 		xnvme_dev_get_ssw;
 		xnvme_dev_open_uri;
 		xnvme_dev_close;
+		xnvme_dev_event_fd;
+		xnvme_dev_event_get;
 
 		# libxnvme_driver.h
 		xnvme_driver_default;

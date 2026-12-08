@@ -1,0 +1,258 @@
+// SPDX-FileCopyrightText: Samsung Electronics Co., Ltd
+//
+// SPDX-License-Identifier: BSD-3-Clause
+
+/**
+ * The events of a controller: xnvme_dev_event_fd() and xnvme_dev_event_get()
+ *
+ * 'none' takes the events that wait, then expects none. 'temperature' sets the Temperature
+ * Threshold below the Composite Temperature, which has the controller report a SMART / Health
+ * critical warning; the test waits for the event on the descriptor and restores the threshold.
+ */
+#include <errno.h>
+#include <libxnvme.h>
+#include <poll.h>
+#include <string.h>
+#include <time.h>
+
+#define EVENT_TIMEOUT_MS 10000
+
+static int
+get_features(struct xnvme_dev *dev, uint8_t fid, uint32_t *cdw0)
+{
+	struct xnvme_cmd_prep_adm_get_features_args args = {.fid = fid};
+	struct xnvme_cmd_ctx ctx = {0};
+	int err;
+
+	xnvme_dev_get_cmd_ctx(dev, &ctx);
+	err = xnvme_cmd_prep_adm_get_features(&ctx.cmd, &args);
+	err = err ? err : xnvme_cmd_pass_admin(&ctx, NULL, 0, NULL, 0);
+	if (err || xnvme_cmd_ctx_cpl_status(&ctx)) {
+		xnvme_cli_perr("Get Features", err ? err : -EIO);
+		return err ? err : -EIO;
+	}
+	*cdw0 = ctx.cpl.dw0;
+
+	return 0;
+}
+
+static int
+set_features(struct xnvme_dev *dev, uint8_t fid, uint32_t cdw11)
+{
+	struct xnvme_cmd_prep_adm_set_features_args args = {.fid = fid, .cdw11 = cdw11};
+	struct xnvme_cmd_ctx ctx = {0};
+	int err;
+
+	xnvme_dev_get_cmd_ctx(dev, &ctx);
+	err = xnvme_cmd_prep_adm_set_features(&ctx.cmd, &args);
+	err = err ? err : xnvme_cmd_pass_admin(&ctx, NULL, 0, NULL, 0);
+	if (err || xnvme_cmd_ctx_cpl_status(&ctx)) {
+		xnvme_cli_perr("Set Features", err ? err : -EIO);
+		return err ? err : -EIO;
+	}
+
+	return 0;
+}
+
+/**
+ * The Composite Temperature, in Kelvin, and the Critical Warning, from the SMART / Health
+ * Information log page, read with Retain Asynchronous Event set
+ */
+static int
+smart_read(struct xnvme_dev *dev, uint16_t *kelvin, uint8_t *cw)
+{
+	struct xnvme_cmd_prep_adm_get_log_page_args args = {
+		.nsid = 0xFFFFFFFF,
+		.rae = 1,
+		.lid = XNVME_SPEC_BASE_LID_SMART_HEALTH_INFORMATION,
+		.numd = sizeof(struct xnvme_spec_base_log_smart_health_information) / 4 - 1,
+	};
+	struct xnvme_cmd_ctx ctx = {0};
+	struct xnvme_spec_base_log_smart_health_information *log;
+	int err;
+
+	log = xnvme_buf_alloc(dev, sizeof(*log));
+	if (!log) {
+		return -errno;
+	}
+	xnvme_dev_get_cmd_ctx(dev, &ctx);
+	err = xnvme_cmd_prep_adm_get_log_page(&ctx.cmd, &args);
+	err = err ? err : xnvme_cmd_pass_admin(&ctx, log, sizeof(*log), NULL, 0);
+	if (err || xnvme_cmd_ctx_cpl_status(&ctx)) {
+		xnvme_cli_perr("Get Log Page", err ? err : -EIO);
+		err = err ? err : -EIO;
+	} else {
+		*kelvin = log->ctemp;
+		*cw = log->cw;
+	}
+	xnvme_buf_free(dev, log);
+
+	return err;
+}
+
+/** Wait on `fd` for an event and take it; -ETIMEDOUT when none came */
+static int
+event_wait(struct xnvme_dev *dev, int fd, struct xnvme_dev_event *ev)
+{
+	struct timespec t0, now;
+
+	clock_gettime(CLOCK_MONOTONIC, &t0);
+	for (;;) {
+		struct pollfd pfd = {.fd = fd, .events = POLLIN};
+		long elapsed_ms;
+		int err;
+
+		err = xnvme_dev_event_get(dev, ev);
+		if (err != -EAGAIN) {
+			return err;
+		}
+		clock_gettime(CLOCK_MONOTONIC, &now);
+		elapsed_ms =
+			(now.tv_sec - t0.tv_sec) * 1000 + (now.tv_nsec - t0.tv_nsec) / 1000000;
+		if (elapsed_ms >= EVENT_TIMEOUT_MS) {
+			return -ETIMEDOUT;
+		}
+		if (poll(&pfd, 1, (int)(EVENT_TIMEOUT_MS - elapsed_ms)) < 0) {
+			return -errno;
+		}
+	}
+}
+
+static int
+sub_none(struct xnvme_cli *cli)
+{
+	struct xnvme_dev *dev = cli->args.dev;
+	const char *be = xnvme_dev_get_opts(dev)->be;
+	struct xnvme_dev_event ev;
+	int want = (be && !strcmp(be, "upcie")) ? -EAGAIN : -ENOSYS;
+	int err;
+
+	/* An event the controller reported before the test is taken first */
+	do {
+		err = xnvme_dev_event_get(dev, &ev);
+	} while (!err);
+	if (err != want) {
+		xnvme_cli_pinf("FAILED: xnvme_dev_event_get() returned %d, expected %d", err,
+			       want);
+		return -EIO;
+	}
+	xnvme_cli_pinf("no event: %d", err);
+
+	return 0;
+}
+
+static int
+sub_temperature(struct xnvme_cli *cli)
+{
+	struct xnvme_dev *dev = cli->args.dev;
+	struct xnvme_dev_event ev = {0};
+	const struct xnvme_spec_base_log_smart_health_information *log = (const void *)ev.log;
+	uint32_t threshold = 0;
+	uint16_t kelvin = 0;
+	uint8_t cw = 0;
+	int fd, err, restore_err;
+
+	fd = xnvme_dev_event_fd(dev);
+	if (fd < 0) {
+		xnvme_cli_perr("xnvme_dev_event_fd()", fd);
+		return fd;
+	}
+	while (!xnvme_dev_event_get(dev, &ev)) {
+		xnvme_cli_pinf("an earlier event: kind(%u) cdw0(0x%x)", ev.kind, ev.cdw0);
+	}
+
+	err = smart_read(dev, &kelvin, &cw);
+	err = err ? err
+		  : get_features(dev, XNVME_SPEC_BASE_FEATURE_TEMPERATURE_THRESHOLD, &threshold);
+	if (err) {
+		return err;
+	}
+	xnvme_cli_pinf("temperature(%u K) threshold(%u K) cw(0x%x)", kelvin, threshold & 0xFFFF,
+		       cw);
+	if (kelvin < 2) {
+		xnvme_cli_pinf("FAILED: Composite Temperature(%u) leaves no threshold below it",
+			       kelvin);
+		return -EIO;
+	}
+
+	/* Over Temperature Threshold of the Composite Temperature: THSEL and TMPSEL zero */
+	err = set_features(dev, XNVME_SPEC_BASE_FEATURE_TEMPERATURE_THRESHOLD, kelvin - 1U);
+	if (!err) {
+		err = event_wait(dev, fd, &ev);
+	}
+	if (err == -ETIMEDOUT) {
+		uint16_t now = 0;
+
+		smart_read(dev, &now, &cw);
+		xnvme_cli_pinf("no event; temperature(%u K) cw(0x%x)", now, cw);
+	}
+	restore_err = set_features(
+		dev, XNVME_SPEC_BASE_FEATURE_TEMPERATURE_THRESHOLD,
+		threshold & XNVME_SPEC_BASE_FEATURE_TEMPERATURE_THRESHOLD_CDW11_TMPTH);
+	if (err) {
+		xnvme_cli_perr("waiting for the event", err);
+		return err;
+	}
+	if (restore_err) {
+		return restore_err;
+	}
+
+	xnvme_cli_pinf("event: kind(%u) cdw0(0x%x) log_nbytes(%u) cw(0x%x)", ev.kind, ev.cdw0,
+		       ev.log_nbytes, log->cw);
+	if ((ev.kind != XNVME_DEV_EVENT_ASYNC) ||
+	    ((ev.cdw0 & XNVME_SPEC_ADMIN_ASYNCHRONOUS_EVENT_REQUEST_CQE_DW0_AET) !=
+	     XNVME_SPEC_BASE_AET_SMART_HEALTH_STATUS) ||
+	    (((ev.cdw0 & XNVME_SPEC_ADMIN_ASYNCHRONOUS_EVENT_REQUEST_CQE_DW0_LID) >> 16) !=
+	     XNVME_SPEC_BASE_LID_SMART_HEALTH_INFORMATION) ||
+	    (ev.log_nbytes != sizeof(*log)) || !log->cw) {
+		xnvme_cli_pinf("FAILED: expected a SMART / Health event with its log page and a "
+			       "critical warning");
+		return -EIO;
+	}
+
+	return 0;
+}
+
+static struct xnvme_cli_sub g_subs[] = {
+	{
+		"none",
+		"Take the events that wait, then expect none",
+		"Take the events that wait; then xnvme_dev_event_get() returns -EAGAIN on the "
+		"upcie backend, and -ENOSYS on a backend without events",
+		sub_none,
+		{
+			{XNVME_CLI_OPT_POSA_TITLE, XNVME_CLI_SKIP},
+			{XNVME_CLI_OPT_URI, XNVME_CLI_POSA},
+
+			XNVME_CLI_ADMIN_OPTS,
+		},
+	},
+	{
+		"temperature",
+		"Wait for the SMART / Health event of a Temperature Threshold below the "
+		"temperature",
+		"Set the Temperature Threshold below the Composite Temperature, wait on the "
+		"descriptor of xnvme_dev_event_fd() for the event, check it with "
+		"xnvme_dev_event_get(), and restore the threshold",
+		sub_temperature,
+		{
+			{XNVME_CLI_OPT_POSA_TITLE, XNVME_CLI_SKIP},
+			{XNVME_CLI_OPT_URI, XNVME_CLI_POSA},
+
+			XNVME_CLI_ADMIN_OPTS,
+		},
+	},
+};
+
+static struct xnvme_cli g_cli = {
+	.title = "Test the events of a controller",
+	.descr_short = "Test the events of a controller",
+	.subs = g_subs,
+	.nsubs = sizeof g_subs / sizeof(*g_subs),
+};
+
+int
+main(int argc, char **argv)
+{
+	return xnvme_cli_run(&g_cli, argc, argv, XNVME_CLI_INIT_DEV_OPEN);
+}

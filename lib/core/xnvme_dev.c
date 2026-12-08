@@ -895,6 +895,32 @@ xnvme_dev_close(struct xnvme_dev *dev)
 }
 
 int
+xnvme_dev_event_fd(struct xnvme_dev *dev)
+{
+	if (!dev) {
+		return -EINVAL;
+	}
+	if (!dev->be.dev.event_fd) {
+		return -ENOSYS;
+	}
+
+	return dev->be.dev.event_fd(dev);
+}
+
+int
+xnvme_dev_event_get(struct xnvme_dev *dev, struct xnvme_dev_event *event)
+{
+	if (!dev || !event) {
+		return -EINVAL;
+	}
+	if (!dev->be.dev.event_get) {
+		return -ENOSYS;
+	}
+
+	return dev->be.dev.event_get(dev, event);
+}
+
+int
 xnvme_dev_alloc(struct xnvme_dev **dev)
 {
 	(*dev) = malloc(sizeof(**dev));
