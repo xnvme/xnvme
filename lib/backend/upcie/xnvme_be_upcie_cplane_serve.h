@@ -46,6 +46,8 @@ struct xnvme_be_upcie_cplane_serve_admin {
 	int stop;
 	int started;
 	int devidx;
+	int idle_on; ///< Whether it calls xnvme_be_upcie_ipc_serve_idle() when it has no work
+	int in_idle; ///< Whether it is in xnvme_be_upcie_ipc_serve_idle()
 };
 
 /**
