@@ -61,7 +61,7 @@ xnvme_be_upcie_cuda_queue_init(struct xnvme_queue *queue, int opts)
 
 	/* The server resolves the address of the CQ itself */
 	err = xnvme_be_upcie_cplane_alloc_qpair_at(state->ctrlr, &upcie_queue->qpair, depth, NULL,
-						   upcie_queue->cq_gpu);
+						   upcie_queue->cq_gpu, &upcie_queue->lost_seen);
 	if (err) {
 		XNVME_DEBUG("FAILED: creating a queue of %u; err(%d)", depth, err);
 		goto free_cq;
