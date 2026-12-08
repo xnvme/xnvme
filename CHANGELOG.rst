@@ -64,6 +64,9 @@ the CUDA or HIP runtime. GPU-initiated and GPU-assisted I/O move to
     and ``iommu_map_pa`` modules, ``"map_file"`` and ``"map_pa"`` take one
     of them only. Opening a controller that is not behind an iommufd with
     ``"map_file"`` or ``"map_pa"`` returns ``-EINVAL``
+  - ``xnvme homi serve`` exports the memory buffer of a controller with a
+    CMB to a client that asks for it with ``DEVICE_REGION_EXPORT``, as a
+    dma-buf, in addition to the doorbells
 
 * Command line
 
