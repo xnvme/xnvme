@@ -145,7 +145,8 @@ cplane_serve_admin_stop(void)
 static int
 cplane_serve_poll(void)
 {
-	struct pollfd pfds[UPCIE_SERVER_CONNS_MAX + 2];
+	/* The wake pipe, the listening socket, each device's request and error eventfds */
+	struct pollfd pfds[2 + 2 * XNVME_BE_UPCIE_CPLANE_SERVE_DEVS_MAX + UPCIE_SERVER_CONNS_MAX];
 	int npfds;
 
 	npfds = xnvme_be_upcie_ipc_serve_pollfds(pfds, (int)(sizeof(pfds) / sizeof(pfds[0])));
