@@ -706,12 +706,15 @@ test_csts_fatal(struct upcie_ipc_conn *conn)
 	if (!pid) {
 		volatile uint32_t *csts = (volatile uint32_t *)(g_fake.bar0 + 0x1C);
 		struct nvme_completion cpl = {0};
+		int err;
 
 		memset(&g_events, 0, sizeof(g_events));
 		*csts |= 0x2; // CSTS.CFS
 		xnvme_be_upcie_ipc_serve_poll();
 		upcie_ipc_conn_alive(conn);
-		_exit(!device_event_is(UPCIE_IPC_DEVICE_EVENT_FAILED) || !admin(conn, 0x06, &cpl));
+		err = !device_event_is(UPCIE_IPC_DEVICE_EVENT_FAILED) || !admin(conn, 0x06, &cpl);
+		fflush(stdout);
+		_exit(err);
 	}
 	assert(waitpid(pid, &status, 0) == pid);
 	if (!WIFEXITED(status) || WEXITSTATUS(status)) {
@@ -719,6 +722,50 @@ test_csts_fatal(struct upcie_ipc_conn *conn)
 		return 1;
 	}
 	printf("PASSED: a controller with CSTS.CFS set is failed, and its clients told\n");
+
+	return 0;
+}
+
+/*
+ * In a child process, where no fake completes a command: a QPAIR_ALLOC whose create does not
+ * complete keeps the qid, since a late create would still land in the queues, and fails the
+ * controller, since a late completion would answer the next command
+ */
+static int
+test_qpair_create_timeout(struct upcie_ipc_conn *conn)
+{
+	int status = 0;
+	pid_t pid;
+
+	pid = fork();
+	assert(pid >= 0);
+	if (!pid) {
+		uint64_t before[NVME_QID_BITMAP_WORDS];
+		uint32_t qid = 0;
+		int err, kept;
+
+		memcpy(before, g_fake.ctrl.qids, sizeof(before));
+		memset(&g_events, 0, sizeof(g_events));
+		err = qpair_alloc(conn, &qid);
+		upcie_ipc_conn_alive(conn);
+		kept = memcmp(before, g_fake.ctrl.qids, sizeof(before)) != 0;
+		if ((err != -ETIMEDOUT) || !kept) {
+			printf("  err(%d) qid kept(%d), expected -ETIMEDOUT and kept\n", err,
+			       kept);
+		}
+		fflush(stdout);
+		_exit((err != -ETIMEDOUT) || !kept ||
+		      !device_event_is(UPCIE_IPC_DEVICE_EVENT_FAILED));
+	}
+	assert(waitpid(pid, &status, 0) == pid);
+	if (!WIFEXITED(status) || WEXITSTATUS(status)) {
+		printf("FAILED: a queue pair create that does not complete keeps the qid and "
+		       "fails "
+		       "the controller\n");
+		return 1;
+	}
+	printf("PASSED: a queue pair create that does not complete keeps the qid and fails the "
+	       "controller\n");
 
 	return 0;
 }
@@ -806,6 +853,7 @@ main(void)
 	failed += test_client_events();
 	failed += test_client_attach_undone();
 	failed += test_csts_fatal(&conn);
+	failed += test_qpair_create_timeout(&conn);
 	// The controller is failed after it, for every client
 	failed += test_admin_timeout(&conn);
 	// Last: it stops the fake and removes the controller
