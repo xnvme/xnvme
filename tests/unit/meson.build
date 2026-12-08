@@ -13,6 +13,7 @@ unit_tests = ['crc.c']
 # and queues in host memory
 if conf_data.get('XNVME_BE_UPCIE_ENABLED')
   unit_tests += [
+    'upcie_dmabuf_map.c',
     'upcie_nvme_admin_timeout.c',
     'upcie_nvme_fatal.c',
     'upcie_nvme_mmio_cc.c',

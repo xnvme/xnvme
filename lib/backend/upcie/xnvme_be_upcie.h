@@ -191,6 +191,20 @@ struct xnvme_be_upcie_rte {
 
 extern struct xnvme_be_upcie_rte g_upcie_rte;
 
+/**
+ * Parse xnvme_opts.dmabuf_map for a process that opens the controllers itself
+ *
+ * map_pa needs the UAPI headers of the dmabuf_import and iommu_map_pa modules at build time;
+ * without them, uPCIe compiles both to stubs that return -ENOTSUP.
+ *
+ * @return 0 on success; -EINVAL for an unknown name, or for map_file or map_pa on a controller
+ *         that is not behind an iommufd, where neither applies; -ENOTSUP for map_pa in a build
+ *         without <linux/dmabuf_import.h> or <linux/iommu_map_pa.h>
+ */
+int
+xnvme_be_upcie_dmabuf_map_from_opts(enum xnvme_be_upcie_mode mode, const struct xnvme_opts *opts,
+				    enum xnvme_be_upcie_dmabuf_map *map);
+
 extern struct xnvme_be_mem g_xnvme_be_upcie_mem;
 extern struct xnvme_be_admin g_xnvme_be_upcie_admin;
 extern struct xnvme_be_sync g_xnvme_be_upcie_sync;

@@ -86,7 +86,9 @@ of libxnvme.
     ``"auto"`` tries ``IOMMU_IOAS_MAP_FILE`` and then the ``dmabuf_import``
     and ``iommu_map_pa`` modules, ``"map_file"`` and ``"map_pa"`` take one
     of them only. Opening a controller that is not behind an iommufd with
-    ``"map_file"`` or ``"map_pa"`` returns ``-EINVAL``
+    ``"map_file"`` or ``"map_pa"`` returns ``-EINVAL``, and ``"map_pa"``
+    returns ``-ENOTSUP`` in a build without the modules' headers,
+    ``<linux/dmabuf_import.h>`` and ``<linux/iommu_map_pa.h>``
   - ``xnvme homi serve`` exports the memory buffer of a controller with a
     CMB to a client that asks for it with ``DEVICE_REGION_EXPORT``, as a
     dma-buf, in addition to the doorbells
