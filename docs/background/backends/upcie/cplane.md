@@ -114,7 +114,13 @@ Everything else is a request, because the resources belong to the server:
   buffer and only the command and its completion cross.
   A command the controller refuses has completed, and its status reaches
   the client as it would reach the owning process; only a command that
-  never completed is reported as an error.
+  never completed is reported as an error. The server returns `-EPERM` for
+  the commands that create or delete I/O queues, for Doorbell Buffer Config
+  and for Asynchronous Event Request. A command that does not complete
+  within `NVME_ADMIN_TIMEOUT_MS` marks the controller failed for every
+  client, since a late completion would answer the next command. The server
+  cannot yet reset a controller, so a failed controller is served again
+  only after **homi** is restarted.
 
 ### Threads
 
