@@ -251,34 +251,43 @@ one place where a policy could be applied and of a record that needs no lock.
 
 ### GPU clients
 
-A GPU client registers its own device memory and the server describes it to the
-controller, so I/O a client submits from the host reaches the client's buffer
-under either attachment mode. On `uio_pci_generic` the server imports the
-dma-buf on behalf of the controller, so that the exporter keeps the memory in
-the GPU where the controller can reach the GPU over PCI. `amdgpu` does that
-from Linux 6.15, and moves every pinned buffer before it. The controller needs
-a DMA mask above 32 bits for this, and `uio_pci_generic` sets none: The mask is
-wide once the `nvme` driver has bound the controller since boot. With vfio,
-with a mask of 32 bits, and where the kernel refuses the controller, the server
-imports on behalf of uPCIe's misc device, and `amdgpu` then moves the buffer to
-system memory. Behind an IOMMU, a dma-buf that `IOMMU_IOAS_MAP_FILE` accepts,
-such as one a vfio-pci device exports, is mapped with it. One exported by CUDA
-or HIP is not accepted, and its description is installed from the physical
-addresses behind it instead, by the server here and by a process that opened
-the controller for itself. Either way, a dma-buf registered again, for another
-controller, gets the description it already has, so the addresses a client
-resolves through do not change, and it stays mapped until its last
-registration is unregistered. A registered address holds one dma-buf for the
-whole process: registering another dma-buf at that address, also one of the same
-memory exported again, returns `-EBUSY` through every controller.
-The heap is registered this way when the client opens the controller, and a
-buffer the client allocated itself the same way when it hands it to
-`xnvme_buf_register()`: one registration per buffer and controller, given back
-on `xnvme_buf_unregister()` or with the connection. The heap of a HIP client
-moves to system memory all the same, since the client imports it on behalf of
-the misc device before the server does. HIP exports nothing smaller than the
-buffer object a buffer lies in, so there it is one registration per object and
-controller, counted for the buffers in it.
+A client registers a dma-buf, for example of GPU memory, with
+`xnvme_buf_register_dmabuf()`, describing it in a `struct xnvme_mem_info`, and
+the server describes it to the controller, so I/O a client submits from the
+host reaches that memory under either attachment mode. On `uio_pci_generic`
+the server imports the dma-buf on behalf of the controller, so that the
+exporter keeps the memory in the GPU where the controller can reach the GPU
+over PCI. `amdgpu` does that from Linux 6.15, and moves every pinned buffer
+before it. The controller needs a DMA mask above 32 bits for this, and
+`uio_pci_generic` sets none: The mask is wide once the `nvme` driver has bound
+the controller since boot. With vfio, with a mask of 32 bits, and where the
+kernel refuses the controller, the server imports on behalf of uPCIe's misc
+device, and `amdgpu` then moves the buffer to system memory. Behind an IOMMU,
+a dma-buf that `IOMMU_IOAS_MAP_FILE` accepts, such as one a vfio-pci device
+exports, is mapped with it. One exported by a GPU runtime is not accepted, and
+its description is installed from the physical addresses behind it instead, by
+the server here and by a process that opened the controller for itself. Either
+way, a dma-buf registered again, for another controller, gets the description
+it already has, so the addresses a client resolves through do not change, and
+it stays mapped until its last registration is unregistered. `xnvme homi serve
+--dmabuf-map` sets which path is taken: `auto`, the default, tries
+`IOMMU_IOAS_MAP_FILE` and then the physical addresses, `map_file` and `map_pa`
+take one of the two only, and a dma-buf the one path does not accept fails to
+register. Without an IOMMU the dma-buf is described by its physical addresses,
+the only path, and the server does not start with `map_file` or `map_pa`.
+A registered address holds one dma-buf for the whole process: registering
+another dma-buf at that address, also one of the same memory exported again,
+returns `-EBUSY` through every controller. There is one registration
+per dma-buf and controller, given back on `xnvme_buf_unregister()` or with the
+connection.
+
+The heap of a client on `upcie-cuda` or `upcie-hip` is registered the same
+way when the client opens the controller, and so is a buffer the client
+allocated itself when it hands it to `xnvme_buf_register()`. The heap of a HIP
+client moves to system memory all the same, since the client imports it on
+behalf of the misc device before the server does. HIP exports nothing smaller
+than the buffer object a buffer lies in, so there it is one registration per
+object, counted for the buffers in it.
 
 A host-driven GPU client can also ask for a queue whose completion queue alone
 lies in a region it registered, which is what `XNVME_QUEUE_P2P_CQ_MIRROR` needs,

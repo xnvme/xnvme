@@ -136,6 +136,7 @@ struct xnvme_cli_args {
 	uint32_t main_core;
 	const char *core_mask;
 	const char *iova_mode;
+	const char *dmabuf_map; ///< How a server maps a client's dma-buf behind an iommufd
 
 	uint32_t gpu_id; ///< upcie-cuda/upcie-hip: GPU ordinal to use
 	int dmabuf_fd;   ///< A dma-buf the process inherited, for the payloads; see given[]
@@ -425,7 +426,9 @@ enum xnvme_cli_opt {
 
 	XNVME_CLI_OPT_DMABUF_OWNER = 151, ///< XNVME_CLI_OPT_DMABUF_OWNER
 
-	XNVME_CLI_OPT_END = 152, ///< XNVME_CLI_OPT_END
+	XNVME_CLI_OPT_DMABUF_MAP = 152, ///< XNVME_CLI_OPT_DMABUF_MAP
+
+	XNVME_CLI_OPT_END = 153, ///< XNVME_CLI_OPT_END
 };
 
 /**
