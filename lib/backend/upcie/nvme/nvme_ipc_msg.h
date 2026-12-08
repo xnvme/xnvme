@@ -25,15 +25,17 @@
  * the server, so a server implementing the domain answers them only for a
  * client in UPCIE_IPC_ARRANGEMENT_DELEGATED.
  *
- * The rest, the protocol does for every domain. A client attaches with UPCIE_IPC_OP_ATTACH and maps BAR0 from
- * the descriptor of UPCIE_IPC_OP_DEVICE_GET_REGION_INFO. It takes memory from
- * the heap with UPCIE_IPC_OP_HEAP_ALLOC, and makes its own memory reachable
- * with UPCIE_IPC_OP_DMA_MAP or UPCIE_IPC_OP_MAP_REPORT. The status of
- * UPCIE_IPC_OP_STATUS carries struct nvme_ipc_status as the domain's blob.
+ * The rest, the protocol does for every domain. A client attaches with UPCIE_IPC_OP_ATTACH and
+ * maps BAR0 from the descriptor of UPCIE_IPC_OP_DEVICE_GET_REGION_INFO. It takes memory from the
+ * heap with UPCIE_IPC_OP_HEAP_ALLOC, and makes its own memory reachable with UPCIE_IPC_OP_DMA_MAP
+ * or UPCIE_IPC_OP_MAP_REPORT. The status of UPCIE_IPC_OP_STATUS carries struct nvme_ipc_status as
+ * the domain's blob.
  *
  * A client's queues are deleted when it disconnects, with the rest of what it
  * held. When a reset of the controller succeeds, the server sends
- * NVME_IPC_OP_CTRLR_RESET to every client attached to it.
+ * NVME_IPC_OP_CTRLR_RESET to every client attached to it. The server holds the
+ * controller's Asynchronous Event Request, and sends NVME_IPC_OP_ASYNC_EVENT
+ * to every client attached to it when an event occurs.
  *
  * @file nvme_ipc_msg.h
  * @version 0.13.0
@@ -63,6 +65,8 @@ enum nvme_ipc_op {
 	NVME_IPC_OP_QPAIR_FREE = 5,
 	/** Notice: the controller was reset, and the client's I/O queue pairs are gone */
 	NVME_IPC_OP_CTRLR_RESET = 6,
+	/** Notice: the controller reported an asynchronous event */
+	NVME_IPC_OP_ASYNC_EVENT = 7,
 };
 
 /**
@@ -213,6 +217,47 @@ struct nvme_ipc_ctrlr_reset {
 
 UPCIE_STATIC_ASSERT(sizeof(struct nvme_ipc_ctrlr_reset) == 48, "nvme_ipc_ctrlr_reset")
 UPCIE_STATIC_ASSERT(offsetof(struct nvme_ipc_ctrlr_reset, generation) == 40, "nvme_ipc_ctrlr_reset.generation")
+
+/** The most bytes of a log page that NVME_IPC_OP_ASYNC_EVENT carries */
+#define NVME_IPC_ASYNC_EVENT_LOG_NBYTES 4096
+
+/**
+ * NVME_IPC_OP_ASYNC_EVENT: a notice that the controller dev_index names
+ * completed an Asynchronous Event Request
+ *
+ * The server keeps an Asynchronous Event Request in flight on the controller,
+ * and a client gets EPERM for one of its own. When the request completes, the
+ * server reads the log page that the event names, with Retain Asynchronous
+ * Event cleared, so the controller reports that type of event again. It does
+ * so for the Error Information log page (the newest entry), the SMART / Health
+ * Information log page, the Firmware Slot Information log page and the Changed
+ * Namespace List log page. Then it submits the request again, and sends this
+ * notice to each client attached to the controller, without dropping it. For
+ * any other log page, log_nbytes is 0, and the client reads the log page with
+ * NVME_IPC_OP_ADMIN_CMD.
+ *
+ * The notice carries the log_nbytes bytes of log that were read and no more, so
+ * its nbytes is offsetof(struct nvme_ipc_async_event, log) + log_nbytes. A
+ * client that agreed to messages shorter than that gets the notice without the
+ * log, with log_nbytes 0; since the server read the log page with Retain
+ * Asynchronous Event cleared, the Changed Namespace List, 4096 bytes, reaches
+ * only a client that agreed to messages of 4144 bytes or more.
+ */
+struct nvme_ipc_async_event {
+	/** The header */
+	struct nvme_ipc_hdr hdr;
+	/** Dword 0 of the request's completion: event type, information and log page */
+	uint32_t cdw0;
+	/** Bytes of log that the server read; 0 when it read none */
+	uint32_t log_nbytes;
+	/** The log page, its first log_nbytes bytes */
+	uint8_t log[NVME_IPC_ASYNC_EVENT_LOG_NBYTES];
+};
+
+UPCIE_STATIC_ASSERT(sizeof(struct nvme_ipc_async_event) == 4144, "nvme_ipc_async_event")
+UPCIE_STATIC_ASSERT(offsetof(struct nvme_ipc_async_event, cdw0) == 40, "nvme_ipc_async_event.cdw0")
+UPCIE_STATIC_ASSERT(offsetof(struct nvme_ipc_async_event, log_nbytes) == 44, "nvme_ipc_async_event.log_nbytes")
+UPCIE_STATIC_ASSERT(offsetof(struct nvme_ipc_async_event, log) == 48, "nvme_ipc_async_event.log")
 
 /**
  * A controller in the domain's blob of the status

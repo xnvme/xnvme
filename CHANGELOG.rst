@@ -92,6 +92,11 @@ of libxnvme.
   - ``xnvme homi serve`` exports the memory buffer of a controller with a
     CMB to a client that asks for it with ``DEVICE_REGION_EXPORT``, as a
     dma-buf, in addition to the doorbells
+  - ``xnvme homi serve`` keeps an Asynchronous Event Request in flight on
+    each controller, with the SMART / Health critical warnings and the
+    notices of OAES enabled, and sends each event, with the log page it
+    names, to the clients attached to the controller as the notice
+    ``NVME_IPC_OP_ASYNC_EVENT``
 
 * Command line
 

@@ -11,7 +11,7 @@
  * A command that submits an admin command is answered from the controller's thread, which owns
  * the admin queue, never under the base's lock. Locks are taken in the order: the base's lock,
  * g_upcie_ipc_lock, g_upcie_rte.mem.lock; xnvme_lock(), which serialises the admin queue, is
- * taken without either of the first two.
+ * taken without either of the first two, and before g_upcie_rte.mem.lock.
  *
  * A process that serves its own controllers runs the same server without a socket and without
  * controller threads: its one client connects with upcie_server_connect_local(), and handle and
@@ -72,6 +72,19 @@ struct ipc_qpair {
 };
 
 /*
+ * The Asynchronous Event Request HOMI keeps in flight on a controller; guarded as its admin queue
+ */
+struct ipc_aer {
+	struct nvme_completion cpl; ///< The completion cpl_other took, while 'done'
+	int done;                   ///< Whether 'cpl' waits to be handled
+	int inflight;               ///< Whether the request is submitted and not completed
+	int held;                   ///< Whether 'cid' is held from the admin queue's pool
+	uint16_t cid;
+	size_t buf_offset; ///< Heap memory for Identify and the log pages
+	int buf_alive;
+};
+
+/*
  * A served controller, by its device index; ctrl is NULL for an index no controller has
  */
 struct ipc_ctrlr {
@@ -79,6 +92,7 @@ struct ipc_ctrlr {
 	struct ipc_qpair *qpairs; ///< By qid, nqpairs of them
 	uint32_t nqpairs;
 	uint32_t ndmabufs; ///< Dma-bufs of DMA_MAP it reaches
+	struct ipc_aer aer;
 };
 
 /*
@@ -357,6 +371,302 @@ _dma_unmap(void *XNVME_UNUSED(arg), const struct upcie_server_map *map)
 	return err;
 }
 
+/* The bytes of the log page `lid` read for an event; 0 for a page the client reads itself */
+static uint32_t
+_aer_log_nbytes(uint8_t lid)
+{
+	switch (lid) {
+	case 0x01: ///< Error Information, the newest entry
+		return 64;
+	case 0x02: ///< SMART / Health Information
+	case 0x03: ///< Firmware Slot Information
+		return 512;
+	case 0x04: ///< Changed Namespace List
+		return 4096;
+	default:
+		return 0;
+	}
+}
+
+/* The admin queue's cpl_other: take the completion of the Asynchronous Event Request */
+static void
+_aer_cpl(void *arg, const struct nvme_completion *cpl)
+{
+	struct ipc_ctrlr *c = arg;
+
+	if (!c->aer.inflight || (cpl->cid != c->aer.cid)) {
+		XNVME_DEBUG("INFO: dropping the completion of cid(%u)", cpl->cid);
+		return;
+	}
+	c->aer.cpl = *cpl;
+	c->aer.done = 1;
+	c->aer.inflight = 0;
+}
+
+/* Submit the Asynchronous Event Request without waiting for it; under the admin queue's lock */
+static void
+_aer_submit(struct ipc_ctrlr *c)
+{
+	struct nvme_command cmd = {0};
+
+	cmd.opc = XNVME_SPEC_ADMIN_ASYNCHRONOUS_EVENT_REQUEST_OPCODE;
+	cmd.cid = c->aer.cid;
+	nvme_qpair_enqueue(&c->ctrl->aq, &cmd);
+	nvme_qpair_sqdb_update(&c->ctrl->aq);
+	c->aer.inflight = 1;
+}
+
+/*
+ * Take the completions waiting on the admin queue, as nvme_qpair_reap_cid() passes them over,
+ * without waiting for one; under the admin queue's lock
+ */
+static void
+_aq_poll(struct ipc_ctrlr *c)
+{
+	struct nvme_qpair *aq = &c->ctrl->aq;
+
+	for (;;) {
+		const volatile struct nvme_completion *cqe =
+			&((struct nvme_completion *)aq->cq)[aq->head];
+		struct nvme_completion cpl;
+
+		if (((cqe->status & 0x1) != aq->phase) || nvme_qpair_reap_cpl(aq, 1, &cpl)) {
+			return;
+		}
+		if (aq->rpool && (cpl.cid < NVME_REQUEST_POOL_LEN) &&
+		    aq->rpool->reqs[cpl.cid].timedout) {
+			nvme_request_free(aq->rpool, cpl.cid);
+		} else if (aq->cpl_other) {
+			aq->cpl_other(aq->cpl_other_arg, &cpl);
+		}
+	}
+}
+
+/*
+ * Enable the events the controller supports and keep an Asynchronous Event Request in flight
+ *
+ * Without it, the controller serves without events; that is not an error of the controller.
+ */
+static void
+_aer_start(struct ipc_ctrlr *c)
+{
+	/* Each of these OAES bits enables its notice at the same bit of the configuration */
+	const uint32_t notices = XNVME_SPEC_BASE_IDENTIFY_CONTROLLER_OAES_NSAN |
+				 XNVME_SPEC_BASE_IDENTIFY_CONTROLLER_OAES_FAN |
+				 XNVME_SPEC_BASE_IDENTIFY_CONTROLLER_OAES_ANACN |
+				 XNVME_SPEC_BASE_IDENTIFY_CONTROLLER_OAES_PLEAN |
+				 XNVME_SPEC_BASE_IDENTIFY_CONTROLLER_OAES_LSIAN |
+				 XNVME_SPEC_BASE_IDENTIFY_CONTROLLER_OAES_EGEAN |
+				 XNVME_SPEC_BASE_IDENTIFY_CONTROLLER_OAES_NNSS |
+				 XNVME_SPEC_BASE_IDENTIFY_CONTROLLER_OAES_TTHR;
+	const struct xnvme_spec_base_identify_controller *idfy;
+	struct nvme_completion cpl = {0};
+	struct nvme_command cmd = {0};
+	struct nvme_request *req;
+	uint32_t aec = 0;
+	size_t buf_offset;
+	int err;
+
+	err = xnvme_be_upcie_heap_alloc(4096, 4096, &buf_offset);
+	if (err) {
+		XNVME_DEBUG("FAILED: xnvme_be_upcie_heap_alloc(); err(%d)", err);
+		return;
+	}
+	idfy = dmamem_heap_at_va(&g_upcie_rte.mem.heap, buf_offset);
+
+	_aq_lock();
+	c->aer.buf_offset = buf_offset;
+	c->aer.buf_alive = 1;
+	cmd.opc = XNVME_SPEC_ADMIN_IDENTIFY_OPCODE;
+	cmd.prp1 = dmamem_heap_at_iova(&g_upcie_rte.mem.heap, c->aer.buf_offset);
+	cmd.cdw10 = XNVME_SPEC_BASE_CNS_IDENTIFY_CONTROLLER_DATA_STRUCTURE;
+	err = xnvme_be_upcie_ctrl_admin_sync(c->ctrl, &cmd, &cpl);
+	if (err || (cpl.status >> 1)) {
+		XNVME_DEBUG("FAILED: Identify; err(%d) status(0x%x)", err, cpl.status);
+		_aq_unlock();
+		return;
+	}
+
+	memset(&cmd, 0, sizeof(cmd));
+	cmd.opc = XNVME_SPEC_ADMIN_GET_FEATURES_OPCODE;
+	cmd.cdw10 = XNVME_SPEC_BASE_FEATURE_ASYNCHRONOUS_EVENT_CONFIGURATION;
+	err = xnvme_be_upcie_ctrl_admin_sync(c->ctrl, &cmd, &cpl);
+	if (!err && !(cpl.status >> 1)) {
+		aec = cpl.cdw0;
+	}
+
+	memset(&cmd, 0, sizeof(cmd));
+	cmd.opc = XNVME_SPEC_ADMIN_SET_FEATURES_OPCODE;
+	cmd.cdw10 = XNVME_SPEC_BASE_FEATURE_ASYNCHRONOUS_EVENT_CONFIGURATION;
+	cmd.cdw11 = aec | XNVME_SPEC_BASE_FEATURE_ASYNCHRONOUS_EVENT_CONFIGURATION_CDW11_SHCW |
+		    (idfy->oaes & notices);
+	err = xnvme_be_upcie_ctrl_admin_sync(c->ctrl, &cmd, &cpl);
+	if (err || (cpl.status >> 1)) {
+		XNVME_DEBUG("INFO: Set Features AEC(0x%x); err(%d) status(0x%x)", cmd.cdw11, err,
+			    cpl.status);
+	}
+
+	req = nvme_request_alloc(c->ctrl->aq.rpool);
+	if (!req) {
+		XNVME_DEBUG("FAILED: nvme_request_alloc(); errno(%d)", errno);
+		_aq_unlock();
+		return;
+	}
+	c->aer.cid = req->cid;
+	c->aer.held = 1;
+	c->ctrl->aq.cpl_other = _aer_cpl;
+	c->ctrl->aq.cpl_other_arg = c;
+	_aer_submit(c);
+	_aq_unlock();
+}
+
+/*
+ * Run `fn` on `c` as a request runs on its admin queue: without controller threads, the base's
+ * lock serialises the admin queues, and ctrlr_add and ctrlr_remove are called without it
+ */
+static void
+_aer_run(void (*fn)(struct ipc_ctrlr *), struct ipc_ctrlr *c)
+{
+	int locked = 0;
+
+	if (g_upcie_ipc_threadless) {
+		locked = pthread_mutex_lock(&g_upcie_ipc_srv.lock);
+		if (locked && (locked != EDEADLK)) {
+			XNVME_DEBUG("FAILED: pthread_mutex_lock(); err(%d)", locked);
+			return;
+		}
+	}
+	fn(c);
+	if (g_upcie_ipc_threadless && !locked) {
+		pthread_mutex_unlock(&g_upcie_ipc_srv.lock);
+	}
+}
+
+/*
+ * Stop taking the request's completion and free its memory; the controller is closed next. All
+ * under the admin queue's lock, as _aer_handle() reads c->aer under it on the controller's thread.
+ */
+static void
+_aer_stop(struct ipc_ctrlr *c)
+{
+	_aq_lock();
+	c->ctrl->aq.cpl_other = NULL;
+	c->ctrl->aq.cpl_other_arg = NULL;
+	if (c->aer.held && !c->aer.inflight) {
+		nvme_request_free(c->ctrl->aq.rpool, c->aer.cid);
+	}
+	if (c->aer.buf_alive) {
+		xnvme_be_upcie_heap_free(c->aer.buf_offset);
+	}
+	memset(&c->aer, 0, sizeof(c->aer));
+	_aq_unlock();
+}
+
+/* An event to a client that agreed to messages shorter than it, without the log page */
+static int
+_notify_without_log(struct upcie_server *srv, struct upcie_server_conn *conn,
+		    const struct upcie_ipc_hdr *msg)
+{
+	struct nvme_ipc_async_event ev;
+
+	memcpy(&ev, msg, offsetof(struct nvme_ipc_async_event, log));
+	ev.log_nbytes = 0;
+	ev.hdr.hdr.nbytes = offsetof(struct nvme_ipc_async_event, log);
+
+	return upcie_server_notice(srv, conn, &ev.hdr.hdr, 0);
+}
+
+/* Send the event to each client attached to the controller */
+static void
+_aer_notify(uint32_t dev_index, struct nvme_ipc_async_event *ev)
+{
+	struct upcie_server *srv = &g_upcie_ipc_srv;
+	int locked;
+
+	/* Error-checking, so a caller under the base's lock gets EDEADLK */
+	locked = pthread_mutex_lock(&srv->lock);
+	if (locked && (locked != EDEADLK)) {
+		XNVME_DEBUG("FAILED: pthread_mutex_lock(); err(%d)", locked);
+		return;
+	}
+	for (int i = 0; i < UPCIE_SERVER_CONNS_MAX; ++i) {
+		struct upcie_server_conn *conn = &srv->conns[i];
+		int err;
+
+		if ((conn->sock < 0) || conn->closing || !(conn->devs & (1ULL << dev_index))) {
+			continue;
+		}
+		if (ev->hdr.hdr.nbytes > conn->msg_nbytes_max) {
+			err = _notify_without_log(srv, conn, &ev->hdr.hdr);
+		} else {
+			err = upcie_server_notice(srv, conn, &ev->hdr.hdr, 0);
+		}
+		if (err) {
+			XNVME_DEBUG("INFO: the event was not sent to client(%d); err(%d)", i, err);
+		}
+	}
+	if (!locked) {
+		pthread_mutex_unlock(&srv->lock);
+	}
+}
+
+/*
+ * Handle a completed Asynchronous Event Request: read the log page it names, submit the request
+ * again, and send the event to the clients
+ *
+ * A request that completed with an error status, as one aborted by a reset, is not submitted
+ * again.
+ */
+static void
+_aer_handle(struct ipc_ctrlr *c, uint32_t dev_index)
+{
+	struct nvme_ipc_async_event ev = {0};
+	struct nvme_completion cpl = {0};
+	uint32_t nbytes;
+	int err;
+
+	_aq_lock();
+	if (!c->aer.done) {
+		_aq_unlock();
+		return;
+	}
+	c->aer.done = 0;
+	if (c->aer.cpl.status >> 1) {
+		XNVME_DEBUG("INFO: Asynchronous Event Request status(0x%x); not submitted again",
+			    c->aer.cpl.status);
+		_aq_unlock();
+		return;
+	}
+	ev.cdw0 = c->aer.cpl.cdw0;
+
+	nbytes = _aer_log_nbytes((ev.cdw0 >> 16) & 0xFF);
+	if (nbytes) {
+		struct nvme_command cmd = {0};
+
+		cmd.opc = XNVME_SPEC_ADMIN_GET_LOG_PAGE_OPCODE;
+		cmd.nsid = 0xFFFFFFFF;
+		cmd.prp1 = dmamem_heap_at_iova(&g_upcie_rte.mem.heap, c->aer.buf_offset);
+		/* Retain Asynchronous Event, bit 15, is cleared */
+		cmd.cdw10 = ((ev.cdw0 >> 16) & 0xFF) | ((nbytes / 4 - 1) << 16);
+		err = xnvme_be_upcie_ctrl_admin_sync(c->ctrl, &cmd, &cpl);
+		if (err || (cpl.status >> 1)) {
+			XNVME_DEBUG("FAILED: Get Log Page; err(%d) status(0x%x)", err, cpl.status);
+			nbytes = 0;
+		}
+		memcpy(ev.log, dmamem_heap_at_va(&g_upcie_rte.mem.heap, c->aer.buf_offset),
+		       nbytes);
+	}
+	ev.log_nbytes = nbytes;
+	_aer_submit(c);
+	_aq_unlock();
+
+	ev.hdr.hdr.op = UPCIE_IPC_OP_DOMAIN;
+	ev.hdr.hdr.nbytes = offsetof(struct nvme_ipc_async_event, log) + nbytes;
+	ev.hdr.hdr.dev_index = dev_index;
+	ev.hdr.op = NVME_IPC_OP_ASYNC_EVENT;
+	_aer_notify(dev_index, &ev);
+}
+
 /* Answer what a controller's thread finished: `ret` is the reply's nbytes, or a negative errno */
 static void
 _answer(struct upcie_server_conn *conn, struct upcie_ipc_hdr *reply, int ret)
@@ -528,8 +838,11 @@ static void
 _cmd_work(void *arg, struct xnvme_dev *XNVME_UNUSED(dev))
 {
 	struct ipc_cmd *cmd = arg;
+	const uint32_t dev_index = cmd->msg.hdr.dev_index;
 
+	/* Once answered, cmd is the connection's next command */
 	_answer(cmd->conn, &cmd->msg.hdr, _cmd_run(cmd));
+	_aer_handle(&g_upcie_ipc_ctrlrs[dev_index], dev_index);
 }
 
 /*
@@ -610,6 +923,7 @@ _handle(void *XNVME_UNUSED(arg), struct upcie_server_conn *conn, struct upcie_ip
 	cmd->conn = conn;
 	if (g_upcie_ipc_threadless) {
 		err = _cmd_run(cmd);
+		_aer_handle(&g_upcie_ipc_ctrlrs[msg->dev_index], msg->dev_index);
 		if (err < 0) {
 			return err;
 		}
@@ -676,9 +990,11 @@ static void
 _release_work(void *arg, struct xnvme_dev *XNVME_UNUSED(dev))
 {
 	struct ipc_release *rel = arg;
+	const uint32_t dev_index = rel->dev_index;
 
-	_release_part_done(rel->conn,
-			   _release_ctrlr(&g_upcie_ipc_ctrlrs[rel->dev_index], rel->conn));
+	/* Once done, rel may be the next release of the connection's slot */
+	_release_part_done(rel->conn, _release_ctrlr(&g_upcie_ipc_ctrlrs[dev_index], rel->conn));
+	_aer_handle(&g_upcie_ipc_ctrlrs[dev_index], dev_index);
 }
 
 /*
@@ -725,6 +1041,7 @@ _release(void *XNVME_UNUSED(arg), struct upcie_server_conn *conn)
 
 		for (uint32_t i = 0; i < ndevs; ++i) {
 			failed |= _release_ctrlr(&g_upcie_ipc_ctrlrs[devs[i]], conn);
+			_aer_handle(&g_upcie_ipc_ctrlrs[devs[i]], devs[i]);
 		}
 
 		return failed ? -EIO : 0;
@@ -962,6 +1279,9 @@ static void
 _ctrlrs_free(void)
 {
 	for (uint32_t i = 0; i < g_upcie_ipc_nctrlrs; ++i) {
+		if (g_upcie_ipc_ctrlrs[i].ctrl) {
+			_aer_stop(&g_upcie_ipc_ctrlrs[i]);
+		}
 		free(g_upcie_ipc_ctrlrs[i].qpairs);
 	}
 	memset(g_upcie_ipc_ctrlrs, 0, sizeof(g_upcie_ipc_ctrlrs));
@@ -1050,6 +1370,8 @@ xnvme_be_upcie_ipc_serve_ctrlr_add(struct nvme_controller *ctrl, const char *uri
 	g_upcie_ipc_nctrlrs = XNVME_MAX(g_upcie_ipc_nctrlrs, (uint32_t)index + 1);
 	pthread_mutex_unlock(&g_upcie_ipc_lock);
 
+	_aer_run(_aer_start, &g_upcie_ipc_ctrlrs[index]);
+
 	return index;
 }
 
@@ -1079,6 +1401,7 @@ xnvme_be_upcie_ipc_serve_ctrlr_remove(uint32_t dev_index)
 		XNVME_DEBUG("FAILED: upcie_server_dev_remove(%u); err(%d)", dev_index, err);
 		return err;
 	}
+	_aer_run(_aer_stop, c);
 
 	pthread_mutex_lock(&g_upcie_ipc_lock);
 	free(c->qpairs);
@@ -1239,6 +1562,54 @@ xnvme_be_upcie_ipc_serve_step(int fd, short revents)
 {
 	if (g_upcie_ipc_alive) {
 		upcie_server_step(&g_upcie_ipc_srv, fd, revents);
+	}
+}
+
+void
+xnvme_be_upcie_ipc_serve_idle(uint32_t dev_index)
+{
+	struct ipc_ctrlr *c;
+
+	if (!g_upcie_ipc_alive || g_upcie_ipc_threadless || (dev_index >= g_upcie_ipc_nctrlrs) ||
+	    !g_upcie_ipc_ctrlrs[dev_index].ctrl) {
+		return;
+	}
+	c = &g_upcie_ipc_ctrlrs[dev_index];
+
+	_aq_lock();
+	if (c->aer.inflight) {
+		_aq_poll(c);
+	}
+	_aq_unlock();
+	_aer_handle(c, dev_index);
+}
+
+void
+xnvme_be_upcie_ipc_serve_poll(void)
+{
+	int locked;
+
+	if (!g_upcie_ipc_alive || !g_upcie_ipc_threadless) {
+		return;
+	}
+
+	/* The base's lock serialises the admin queues without controller threads */
+	locked = pthread_mutex_lock(&g_upcie_ipc_srv.lock);
+	if (locked && (locked != EDEADLK)) {
+		return;
+	}
+	for (uint32_t i = 0; i < g_upcie_ipc_nctrlrs; ++i) {
+		struct ipc_ctrlr *c = &g_upcie_ipc_ctrlrs[i];
+
+		if (c->ctrl && c->aer.inflight) {
+			_aq_poll(c);
+		}
+		if (c->ctrl) {
+			_aer_handle(c, i);
+		}
+	}
+	if (!locked) {
+		pthread_mutex_unlock(&g_upcie_ipc_srv.lock);
 	}
 }
 

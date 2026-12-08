@@ -17,6 +17,7 @@
 #include <poll.h>
 #include <signal.h>
 #include <string.h>
+#include <time.h>
 
 #include <xnvme_be_upcie.h>
 #include <xnvme_be_upcie_cplane_serve.h>
@@ -69,6 +70,35 @@ xnvme_be_upcie_ctrl_admin_sync(struct nvme_controller *ctrl, void *cmd, void *cp
 	return err;
 }
 
+/* How long a controller's thread waits for work before it polls the admin queue */
+#define CPLANE_SERVE_IDLE_MS 100
+
+/* Wait for work, polling the admin queue every CPLANE_SERVE_IDLE_MS meanwhile; with admin->lock */
+static void
+cplane_serve_admin_wait(struct xnvme_be_upcie_cplane_serve_admin *admin)
+{
+	while (!admin->nqueued && !admin->stop) {
+		struct timespec deadline;
+
+		clock_gettime(CLOCK_REALTIME, &deadline);
+		deadline.tv_nsec += CPLANE_SERVE_IDLE_MS * 1000000L;
+		if (deadline.tv_nsec >= 1000000000L) {
+			deadline.tv_sec += 1;
+			deadline.tv_nsec -= 1000000000L;
+		}
+		if ((pthread_cond_timedwait(&admin->cond, &admin->lock, &deadline) != ETIMEDOUT) ||
+		    admin->nqueued || admin->stop || !admin->idle_on) {
+			continue;
+		}
+		admin->in_idle = 1;
+		pthread_mutex_unlock(&admin->lock);
+		xnvme_be_upcie_ipc_serve_idle((uint32_t)admin->devidx);
+		pthread_mutex_lock(&admin->lock);
+		admin->in_idle = 0;
+		pthread_cond_broadcast(&admin->cond);
+	}
+}
+
 static void *
 cplane_serve_admin_main(void *arg)
 {
@@ -79,9 +109,7 @@ cplane_serve_admin_main(void *arg)
 		struct xnvme_be_upcie_cplane_serve_work work;
 
 		pthread_mutex_lock(&admin->lock);
-		while (!admin->nqueued && !admin->stop) {
-			pthread_cond_wait(&admin->cond, &admin->lock);
-		}
+		cplane_serve_admin_wait(admin);
 		if (!admin->nqueued && admin->stop) {
 			pthread_mutex_unlock(&admin->lock);
 			break;
@@ -119,6 +147,28 @@ cplane_serve_admin_start(void)
 	}
 
 	return 0;
+}
+
+/*
+ * Have the controllers' threads poll their admin queues while they have no work, or stop it and
+ * wait for a poll in progress, before the server stops
+ */
+static void
+cplane_serve_admin_idle(int on)
+{
+	for (int i = 0; i < g_upcie_cplane_serve.ndevs; ++i) {
+		struct xnvme_be_upcie_cplane_serve_admin *admin = &g_upcie_cplane_serve.admin[i];
+
+		if (!admin->started) {
+			continue;
+		}
+		pthread_mutex_lock(&admin->lock);
+		admin->idle_on = on;
+		while (!on && admin->in_idle) {
+			pthread_cond_wait(&admin->cond, &admin->lock);
+		}
+		pthread_mutex_unlock(&admin->lock);
+	}
 }
 
 static void
@@ -207,6 +257,8 @@ xnvme_cplane_serve(struct xnvme_dev **devs, int ndevs, uint32_t cplane_id,
 		goto exit;
 	}
 
+	cplane_serve_admin_idle(1);
+
 	if (ready) {
 		ready(ready_arg);
 	}
@@ -216,6 +268,7 @@ xnvme_cplane_serve(struct xnvme_dev **devs, int ndevs, uint32_t cplane_id,
 	}
 
 exit:
+	cplane_serve_admin_idle(0);
 	/* Waits for the releases owed to the controllers' threads, so before they stop */
 	xnvme_be_upcie_ipc_serve_stop();
 	cplane_serve_admin_stop();
