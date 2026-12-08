@@ -105,9 +105,11 @@ xnvme_be_upcie_ipc_serve_poll(void);
  *
  * The controller is shut down first, and nvme_controller.removed is set, for its owner to free
  * only its memory. The base then refuses what names the controller and sends the clients
- * UPCIE_IPC_DEVICE_EVENT_REMOVED, and the device is closed. The queue pairs of the clients keep
- * their memory until each client releases them. On the controller's thread, or with the base's
- * lock for the server of xnvme_be_upcie_ipc_serve_local_start().
+ * UPCIE_IPC_DEVICE_EVENT_REMOVED, and the device is closed. Unless Bus Master Enable could not be
+ * cleared, the queue pairs of clients that are gone are freed, and those of an attached client
+ * when it detaches or goes, since it may write to them until it takes the notice. On the
+ * controller's thread, or with the base's lock for the server of
+ * xnvme_be_upcie_ipc_serve_local_start().
  *
  * @return 0 on success, also for a controller already removed; -ENODEV for an index without a
  *         controller; as upcie_server_dev_remove() otherwise

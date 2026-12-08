@@ -452,6 +452,22 @@ nvme_qpair_term(struct nvme_qpair *qp, struct dmamem_heap *heap, size_t sq_offse
 }
 
 /**
+ * Set a queue pair up empty again in the memory it has, as nvme_qpair_init() leaves it, for a
+ * controller that was reset and holds the queue no longer; its requests in flight are lost
+ */
+static inline void
+nvme_qpair_rewind(struct nvme_qpair *qp)
+{
+	memset(qp->sq, 0, (size_t)qp->depth * sizeof(struct nvme_command));
+	memset(qp->cq, 0, (size_t)qp->depth * sizeof(struct nvme_completion));
+	qp->tail              = 0;
+	qp->tail_last_written = UINT16_MAX;
+	qp->head              = 0;
+	qp->phase             = 1;
+	nvme_request_pool_init(qp->rpool);
+}
+
+/**
  * Open the NVMe controller on ctrlr->dev, a device the caller opened
  *
  * Maps BAR0, disables the controller, and only then sets Bus Master: a
@@ -544,6 +560,52 @@ fail:
 out:
 	nvme_controller_zero(ctrlr);
 	return err;
+}
+
+/**
+ * Reset an open controller and set it up again, with the admin queue in the memory it has
+ *
+ * Notifies the controller of shutdown, disables it, sets the admin queue up empty, enables the
+ * controller and sets the number of queues, as nvme_controller_open() does. The I/O queue pairs
+ * are gone with the reset, while their qids stay taken and their memory allocated: the caller
+ * creates each again with nvme_controller_io_qpair_create_cmds() or gives it back with
+ * nvme_controller_io_qpair_free(). Uses no heap memory, only the addresses of the admin queue.
+ *
+ * @return 0 on success; -EINVAL for a controller without BAR0 or admin queue; otherwise the
+ *         error of nvme_controller_reset_via_bar0(), which leaves the controller as it was, or
+ *         of nvme_controller_enable_via_bar0() or nvme_controller_set_nqueues(), after which the
+ *         controller holds no I/O queue
+ */
+static inline int
+nvme_controller_reset(struct nvme_controller *ctrlr, struct dmamem_heap *heap)
+{
+	uint8_t *bar0 = ctrlr->dev.func.bars[0].region;
+	uint64_t cap;
+	int err;
+
+	if (!bar0 || !ctrlr->aq_alive) {
+		return -EINVAL;
+	}
+
+	err = nvme_controller_shutdown_via_bar0(ctrlr, bar0);
+	if (err) {
+		UPCIE_DEBUG("INFO: nvme_controller_shutdown_via_bar0(); err(%d)", err);
+	}
+	err = nvme_controller_reset_via_bar0(ctrlr, bar0, &cap);
+	if (err) {
+		return err;
+	}
+
+	nvme_qpair_rewind(&ctrlr->aq);
+	nvme_mmio_aq_setup(bar0, dmamem_heap_at_iova(heap, ctrlr->aq_sq_offset),
+			   dmamem_heap_at_iova(heap, ctrlr->aq_cq_offset), ctrlr->aq.depth);
+
+	err = nvme_controller_enable_via_bar0(ctrlr, bar0, cap);
+	if (err) {
+		return err;
+	}
+
+	return nvme_controller_set_nqueues(ctrlr);
 }
 
 /**
