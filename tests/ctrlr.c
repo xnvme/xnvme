@@ -163,6 +163,58 @@ test_ctrlr_nslist(struct xnvme_cli *cli)
 	return 0;
 }
 
+static int
+mdts_nbytes(struct xnvme_cli *cli, uint32_t spdk_fabrics, uint32_t *nbytes)
+{
+	struct xnvme_opts opts = {0};
+	struct xnvme_dev *dev;
+	int err;
+
+	err = xnvme_cli_to_opts(cli, &opts);
+	if (err) {
+		xnvme_cli_perr("xnvme_cli_to_opts()", err);
+		return err;
+	}
+	opts.spdk_fabrics = spdk_fabrics;
+
+	err = xnvme_dev_open_uri(cli->args.uri, &opts, &dev);
+	if (err) {
+		xnvme_cli_perr("xnvme_dev_open_uri()", err);
+		return err;
+	}
+	*nbytes = xnvme_dev_get_geo(dev)->mdts_nbytes;
+	xnvme_dev_close(dev);
+
+	return 0;
+}
+
+/**
+ * The spdk backend assigns opts.spdk_fabrics, and the geometry caps MDTS at 16 KiB when it is
+ * nonzero; a value the caller leaves in it must not cap the MDTS of any backend
+ */
+static int
+test_ctrlr_mdts(struct xnvme_cli *cli)
+{
+	uint32_t clear = 0, stale = 0;
+	int err;
+
+	err = mdts_nbytes(cli, 0, &clear);
+	if (!err) {
+		err = mdts_nbytes(cli, 1, &stale);
+	}
+	if (err) {
+		return err;
+	}
+
+	xnvme_cli_pinf("mdts_nbytes: %u with opts.spdk_fabrics 0, %u with 1", clear, stale);
+	if (clear != stale) {
+		xnvme_cli_pinf("FAILED: opts.spdk_fabrics from the caller changed mdts_nbytes");
+		return -EINVAL;
+	}
+
+	return 0;
+}
+
 //
 // Command-Line Interface (CLI) definition
 //
@@ -211,6 +263,18 @@ exit:
 }
 
 static struct xnvme_cli_sub g_subs[] = {
+	{
+		"mdts",
+		"MDTS of the geometry, with a stale opts.spdk_fabrics",
+		"Open the device twice, with opts.spdk_fabrics 0 and 1, and compare mdts_nbytes",
+		test_ctrlr_mdts,
+		{
+			{XNVME_CLI_OPT_POSA_TITLE, XNVME_CLI_SKIP},
+			{XNVME_CLI_OPT_URI, XNVME_CLI_POSA},
+
+			XNVME_CLI_SYNC_OPTS,
+		},
+	},
 	{
 		"gfeat-nqueues",
 		"Number of Queues, by Get Features",

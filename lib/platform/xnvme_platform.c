@@ -163,6 +163,7 @@ _dev_open_try_config(struct xnvme_dev *dev, const struct xnvme_be_config *cfg,
 
 	dev->be = be;
 	dev->opts = *opts;
+	dev->opts.spdk_fabrics = 0; ///< Assigned by the spdk backend; a caller's value is not kept
 
 	XNVME_DEBUG("INFO: selected config: be='%s' async='%s' sync='%s'", cfg->attr.name,
 		    cfg->async->id, cfg->sync->id);
