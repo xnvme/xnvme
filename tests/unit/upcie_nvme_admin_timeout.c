@@ -16,7 +16,7 @@
  * nvme_admin_sync() on the queue is expected to pass over its completion, wait for its
  * own, and free the request of the timed-out command, so the pool does not run dry and a cid in
  * flight is not handed out again. The completion of a cid not given up on is passed over without
- * freeing it.
+ * freeing it, and given to the queue's cpl_other where one is set.
  *
  * No device is needed: the queues and the registers are host memory.
  */
@@ -465,6 +465,57 @@ test_free_clears_mark(void)
 	return 0;
 }
 
+struct taken {
+	struct nvme_completion cpls[2];
+	int n;
+};
+
+static void
+take_other(void *arg, const struct nvme_completion *cpl)
+{
+	struct taken *t = arg;
+
+	if (t->n < 2) {
+		t->cpls[t->n] = *cpl;
+	}
+	t->n += 1;
+}
+
+static int
+test_cpl_other(void)
+{
+	struct nvme_command cmd = {0};
+	struct nvme_completion cpl = {0};
+	struct taken taken = {0};
+	struct fakeq f;
+	int err;
+
+	fakeq_init(&f);
+	f.ctrlr.aq.cpl_other = take_other;
+	f.ctrlr.aq.cpl_other_arg = &taken;
+
+	fakeq_post(&f, CID + 1, 0xE);
+	fakeq_post(&f, CID, 0xB);
+
+	cmd.opc = 0xA; ///< Get Features
+	err = nvme_admin_sync(&f.ctrlr, &cmd, CID, &cpl);
+
+	fakeq_term(&f);
+
+	if (err || cpl.cid != CID || cpl.cdw0 != 0xB || taken.n != 1 ||
+	    taken.cpls[0].cid != CID + 1 || taken.cpls[0].cdw0 != 0xE) {
+		printf("FAILED: with cpl_other set, err(%d) cpl.cid(%u) cpl.cdw0(0x%x), cpl_other "
+		       "called %d times with cid(%u) cdw0(0x%x); expected err(0) cid(%d) "
+		       "cdw0(0xb), called once with cid(%d) cdw0(0xe)\n",
+		       err, cpl.cid, cpl.cdw0, taken.n, taken.cpls[0].cid, taken.cpls[0].cdw0, CID,
+		       CID + 1);
+		return 1;
+	}
+
+	printf("PASSED: the completion of another cid goes to cpl_other\n");
+	return 0;
+}
+
 int
 main(void)
 {
@@ -478,6 +529,7 @@ main(void)
 	failed += test_unknown_cid();
 	failed += test_admin_sync_skips();
 	failed += test_free_clears_mark();
+	failed += test_cpl_other();
 
 	return failed ? 1 : 0;
 }

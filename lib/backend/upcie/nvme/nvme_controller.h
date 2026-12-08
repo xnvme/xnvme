@@ -612,7 +612,8 @@ nvme_controller_close(struct nvme_controller *ctrlr, struct dmamem_heap *heap)
  * caller-supplied CID. The CID must not be one that the admin queue's
  * request pool holds for a command in flight. The completion is taken by
  * that CID with nvme_qpair_reap_cid(), so the rules of that function
- * apply: no other command may be in flight, except those that timed out.
+ * apply: no other command may be in flight, except those that timed out
+ * and those whose completion ctrlr->aq.cpl_other takes.
  */
 static inline int
 nvme_admin_sync(struct nvme_controller *ctrlr, struct nvme_command *cmd, uint16_t cid,
