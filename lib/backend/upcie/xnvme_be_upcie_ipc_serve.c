@@ -706,6 +706,18 @@ _op_admin_cmd(struct ipc_ctrlr *c, uint32_t dev_index, struct nvme_ipc_admin_cmd
 	return sizeof(*a);
 }
 
+/* A command that did not complete: a late completion would answer the next command */
+static int
+_timed_out(int err, uint32_t dev_index)
+{
+	if ((err != -EAGAIN) && (err != -ETIMEDOUT)) {
+		return 0;
+	}
+	upcie_server_dev_fail(&g_upcie_ipc_srv, dev_index);
+
+	return 1;
+}
+
 static int
 _op_qpair_create(struct ipc_cmd *cmd, struct ipc_ctrlr *c)
 {
@@ -720,9 +732,27 @@ _op_qpair_create(struct ipc_cmd *cmd, struct ipc_ctrlr *c)
 	err = xnvme_be_upcie_qpair_create(c->ctrl, &qp, hold->depth, &sq_offset, &cq_offset,
 					  &prp_offset, hold->sq_iova, hold->cq_iova);
 	_aq_unlock();
+	if (err && (err != -EIO) && qp.qid && (qp.qid < c->nqpairs)) {
+		/* The controller may still reach the queues, so the entry keeps them and the holds
+		 */
+		pthread_mutex_lock(&g_upcie_ipc_lock);
+		e = &c->qpairs[qp.qid];
+		e->conn = cmd->conn;
+		e->qp = qp;
+		e->sq_offset = sq_offset;
+		e->cq_offset = cq_offset;
+		e->prp_offset = prp_offset;
+		e->sq_held = hold->sq_held;
+		e->cq_held = hold->cq_held;
+		e->stuck = 1;
+		pthread_mutex_unlock(&g_upcie_ipc_lock);
+		hold->sq_held = NULL;
+		hold->cq_held = NULL;
+		return _timed_out(err, cmd->msg.hdr.dev_index) ? -ETIMEDOUT : err;
+	}
 	if (err) {
 		nvme_server_qpair_unhold(hold);
-		return err;
+		return _timed_out(err, cmd->msg.hdr.dev_index) ? -ETIMEDOUT : err;
 	}
 
 	if (qp.qid >= c->nqpairs) {
@@ -738,6 +768,7 @@ _op_qpair_create(struct ipc_cmd *cmd, struct ipc_ctrlr *c)
 
 	pthread_mutex_lock(&g_upcie_ipc_lock);
 	e = &c->qpairs[qp.qid];
+	memset(e, 0, sizeof(*e));
 	e->conn = cmd->conn;
 	e->qp = qp;
 	e->sq_offset = sq_offset;
@@ -786,6 +817,10 @@ _qpair_delete(struct ipc_ctrlr *c, struct upcie_server_conn *conn, uint32_t qid)
 	_aq_lock();
 	err = xnvme_be_upcie_qpair_delete(c->ctrl, &e.qp, e.sq_offset, e.cq_offset, e.prp_offset);
 	_aq_unlock();
+
+	if (err) {
+		_timed_out(err, (uint32_t)(c - g_upcie_ipc_ctrlrs));
+	}
 
 	pthread_mutex_lock(&g_upcie_ipc_lock);
 	if (err) {

@@ -819,11 +819,20 @@ xnvme_be_upcie_qpair_create(struct nvme_controller *ctrl, struct nvme_qpair *qp,
 	pthread_mutex_unlock(&g_upcie_rte.mem.lock);
 	if (err) {
 		XNVME_DEBUG("FAILED: nvme_controller_io_qpair_alloc(); err(%d)", err);
+		/* nvme_qpair_init() sets the qid it was given; it is free again, and no create
+		 * was sent */
+		memset(qp, 0, sizeof(*qp));
 		return err;
 	}
 
 	err = nvme_controller_io_qpair_create_cmds(ctrl, qp, sq_iova ? sq_iova : sq_heap_iova,
 						   cq_iova ? cq_iova : cq_heap_iova);
+	if (err && (err != -EIO)) {
+		/* The controller may still reach the queues */
+		XNVME_DEBUG("FAILED: create(qid=%u); err(%d), keeping its memory and its id",
+			    qp->qid, err);
+		return err;
+	}
 	if (err) {
 		XNVME_DEBUG("FAILED: nvme_controller_io_qpair_create_cmds(); err(%d)", err);
 		pthread_mutex_lock(&g_upcie_rte.mem.lock);

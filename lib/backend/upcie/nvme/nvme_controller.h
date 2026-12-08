@@ -694,7 +694,7 @@ nvme_controller_io_qpair_alloc(struct nvme_controller *ctrlr, struct nvme_qpair 
  * Give back the qid and the heap memory of nvme_controller_io_qpair_alloc()
  *
  * Only once the controller no longer reaches the queues: before
- * nvme_controller_io_qpair_create_cmds(), after it failed, or after
+ * nvme_controller_io_qpair_create_cmds(), after it returned -EIO, or after
  * nvme_controller_io_qpair_delete_cmds() succeeded.
  */
 static inline void
@@ -714,8 +714,10 @@ nvme_controller_io_qpair_free(struct nvme_controller *ctrlr, struct nvme_qpair *
  * The controller reads submissions from sq_iova and completes into cq_iova.
  * When the SQ's create fails, the CQ is deleted again. Uses no heap.
  *
- * @return 0 on success; -EIO when the controller refused a create; as
- *         nvme_admin_sync() otherwise
+ * @return 0 on success; -EIO when the controller refused a create and holds
+ *         neither queue; otherwise, as nvme_admin_sync() or -EBUSY for a CQ
+ *         whose delete the controller refused, the controller may still reach
+ *         the queues, so their memory and qid are not to be given back
  */
 static inline int
 nvme_controller_io_qpair_create_cmds(struct nvme_controller *ctrlr, const struct nvme_qpair *qp,
@@ -746,10 +748,16 @@ nvme_controller_io_qpair_create_cmds(struct nvme_controller *ctrlr, const struct
 		struct nvme_command drop        = {0};
 		struct nvme_completion drop_cpl = {0};
 
+		int drop_err;
+
 		UPCIE_DEBUG("FAILED: CREATE_IO_SQ(qid=%u); err(%d)", qp->qid, err);
 		drop.opc   = 0x4; /* Delete I/O Completion Queue */
 		drop.cdw10 = qp->qid;
-		(void)nvme_admin_sync(ctrlr, &drop, 4, &drop_cpl);
+		drop_err   = nvme_admin_sync(ctrlr, &drop, 4, &drop_cpl);
+		if (drop_err && (err == -EIO)) {
+			UPCIE_DEBUG("FAILED: DELETE_IO_CQ(qid=%u); err(%d)", qp->qid, drop_err);
+			return (drop_err == -EIO) ? -EBUSY : drop_err;
+		}
 		return err;
 	}
 
@@ -819,7 +827,9 @@ nvme_controller_io_qpair_delete_cmds(struct nvme_controller *ctrlr, const struct
  *
  * @return 0 on success, negative errno on error; -ENOMEM when no queue
  *         identifier is free, -ERANGE for a depth the request pool or the
- *         controller cannot hold, -EIO when the controller refused a create
+ *         controller cannot hold, -EIO when the controller refused a create;
+ *         after another error of nvme_controller_io_qpair_create_cmds(), the
+ *         queue pair keeps its memory and qid
  */
 static inline int
 nvme_controller_create_io_qpair_at(struct nvme_controller *ctrlr, struct nvme_qpair *qp,
@@ -837,9 +847,11 @@ nvme_controller_create_io_qpair_at(struct nvme_controller *ctrlr, struct nvme_qp
 	}
 	err = nvme_controller_io_qpair_create_cmds(ctrlr, qp, sq_iova ? sq_iova : sq_heap_iova,
 						   cq_iova ? cq_iova : cq_heap_iova);
-	if (err) {
+	if (err == -EIO) {
 		nvme_controller_io_qpair_free(ctrlr, qp, heap, *sq_offset_out, *cq_offset_out,
 					      *prp_offset_out);
+	}
+	if (err) {
 		return err;
 	}
 
