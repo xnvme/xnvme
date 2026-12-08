@@ -583,6 +583,8 @@ _handle(void *XNVME_UNUSED(arg), struct upcie_server_conn *conn, struct upcie_ip
 		case 0x04: ///< Delete I/O Completion Queue
 		case 0x05: ///< Create I/O Completion Queue
 		case 0x7C: ///< Doorbell Buffer Config
+		/* Completes only on an event, so it would time out and fail the controller */
+		case 0x0C: ///< Asynchronous Event Request
 			return -EPERM;
 		}
 		break;
