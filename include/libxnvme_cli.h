@@ -193,6 +193,7 @@ struct xnvme_cli_args {
 	uint64_t sdlba;
 
 	uint32_t runtime;
+	uint64_t pace_ns; ///< Nanoseconds a polling thread waits after a pass that did work
 	double report_freq;
 	const char *iopattern;
 	const char *completion;
@@ -428,7 +429,9 @@ enum xnvme_cli_opt {
 
 	XNVME_CLI_OPT_DMABUF_MAP = 152, ///< XNVME_CLI_OPT_DMABUF_MAP
 
-	XNVME_CLI_OPT_END = 153, ///< XNVME_CLI_OPT_END
+	XNVME_CLI_OPT_PACE_NS = 153, ///< XNVME_CLI_OPT_PACE_NS
+
+	XNVME_CLI_OPT_END = 154, ///< XNVME_CLI_OPT_END
 };
 
 /**
