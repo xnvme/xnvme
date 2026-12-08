@@ -73,7 +73,7 @@ _queue_init_served(struct xnvme_queue *queue)
 	}
 
 	err = xnvme_be_upcie_cplane_alloc_qpair_at(state->ctrlr, &upcie_queue->qpair, depth, NULL,
-						   upcie_queue->cq_gpu);
+						   upcie_queue->cq_gpu, &upcie_queue->lost_seen);
 	if (err) {
 		XNVME_DEBUG("FAILED: asking for a queue of %u with its CQ here; err(%d)", depth,
 			    err);

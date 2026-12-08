@@ -191,8 +191,8 @@ _xnvme_cuda_queue_create(struct xnvme_dev *dev, uint16_t depth, int opts,
 		}
 
 		if (hostmem) {
-			err = xnvme_be_upcie_cplane_alloc_qpair_at(state->ctrlr, &served,
-								   depth + 1, NULL, _qpair.cq);
+			err = xnvme_be_upcie_cplane_alloc_qpair_at(
+				state->ctrlr, &served, depth + 1, NULL, _qpair.cq, NULL);
 			if (!err) {
 				qid = served.qid;
 				host_sq->rpool = served.rpool;
@@ -210,7 +210,7 @@ _xnvme_cuda_queue_create(struct xnvme_dev *dev, uint16_t depth, int opts,
 			/* The GPU drives the queues, so the stand-ins in the heap go
 			 * unused */
 			err = xnvme_be_upcie_ipc_client_qpair_alloc_at(
-				state->ctrlr, depth + 1, _qpair.sq, _qpair.cq, &allocation);
+				state->ctrlr, depth + 1, _qpair.sq, _qpair.cq, &allocation, NULL);
 			qid = err ? 0 : allocation.qid;
 		}
 		if (err) {

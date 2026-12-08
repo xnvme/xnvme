@@ -347,7 +347,8 @@ _xnvme_hip_queue_create(struct xnvme_dev *dev, uint16_t depth, int opts,
 
 	if (hostmem) {
 		err = xnvme_be_upcie_cplane_alloc_qpair_at(state->ctrlr, &served, entries, NULL,
-							   (uint8_t *)rec->region + CQ_OFFSET);
+							   (uint8_t *)rec->region + CQ_OFFSET,
+							   NULL);
 		if (!err) {
 			rec->qid = served.qid;
 			rec->hsq = served.sq;
@@ -367,7 +368,7 @@ _xnvme_hip_queue_create(struct xnvme_dev *dev, uint16_t depth, int opts,
 		/* The GPU drives the queues, so the stand-ins in the heap go unused */
 		err = xnvme_be_upcie_ipc_client_qpair_alloc_at(state->ctrlr, entries, rec->region,
 							       (uint8_t *)rec->region + CQ_OFFSET,
-							       &allocation);
+							       &allocation, NULL);
 		rec->qid = err ? 0 : allocation.qid;
 	}
 	if (err) {

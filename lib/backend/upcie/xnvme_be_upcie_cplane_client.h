@@ -45,11 +45,12 @@ xnvme_be_upcie_cplane_free_qpair_at(struct xnvme_be_upcie_ctrlr *ctrlr, uint32_t
 /**
  * Have the server create an I/O queue pair of `depth` entries on `ctrlr`, and map it into `qpair`
  *
- * @return 0 on success, negative errno on error
+ * @return 0 on success, with the count of xnvme_be_upcie_ipc_client_qpair_alloc() in `lost`
+ * unless it is NULL, negative errno on error
  */
 int
 xnvme_be_upcie_cplane_alloc_qpair(struct xnvme_be_upcie_ctrlr *ctrlr, struct nvme_qpair *qpair,
-				  uint16_t depth);
+				  uint16_t depth, uint32_t *lost);
 
 /**
  * As xnvme_be_upcie_cplane_alloc_qpair(), with the SQ at `sq` and the CQ at `cq`, NULL for the
@@ -59,7 +60,8 @@ xnvme_be_upcie_cplane_alloc_qpair(struct xnvme_be_upcie_ctrlr *ctrlr, struct nvm
  */
 int
 xnvme_be_upcie_cplane_alloc_qpair_at(struct xnvme_be_upcie_ctrlr *ctrlr, struct nvme_qpair *qpair,
-				     uint16_t depth, const void *sq, const void *cq);
+				     uint16_t depth, const void *sq, const void *cq,
+				     uint32_t *lost);
 
 /** `qpair` is released even when the server did not confirm the delete */
 int
@@ -113,7 +115,8 @@ xnvme_be_upcie_cplane_queue_reap_idle(struct xnvme_queue_upcie *upcie_queue,
 				      uint32_t *ncompleted);
 
 /**
- * The I/O queue for synchronous commands on `ctrlr`; a client asks for it on first use
+ * The I/O queue for synchronous commands on `ctrlr`; a client asks for it on first use, and again
+ * after a reset of the controller took it
  *
  * @return The queue on success, NULL with errno set on error
  */

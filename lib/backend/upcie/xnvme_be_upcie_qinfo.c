@@ -78,7 +78,7 @@ _init_external(struct xnvme_queue *queue, const struct xnvme_queue_opts *opts)
 	}
 
 	err = xnvme_be_upcie_ipc_client_qpair_alloc_at(ctrlr, (uint16_t)depth, opts->sq, opts->cq,
-						       &allocation);
+						       &allocation, &upcie_queue->lost_seen);
 	qid = allocation.qid;
 	if (err) {
 		XNVME_DEBUG("FAILED: creating an external queue of %u; err(%d)", depth, err);
@@ -192,7 +192,7 @@ xnvme_be_upcie_queue_init_placed(struct xnvme_queue *queue, const struct xnvme_q
 		return _init_external(queue, opts);
 	}
 	err = xnvme_be_upcie_cplane_alloc_qpair_at(state->ctrlr, &upcie_queue->qpair, depth,
-						   opts->sq, opts->cq);
+						   opts->sq, opts->cq, &upcie_queue->lost_seen);
 	if (err) {
 		XNVME_DEBUG("FAILED: creating a placed queue of %u; err(%d)", depth, err);
 		return err;
