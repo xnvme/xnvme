@@ -35,6 +35,9 @@
 #include <xnvme_be_upcie_ipc_serve.h>
 #include <poll.h>
 #include <pthread.h>
+#include <unistd.h>
+#include <sys/wait.h>
+#include <sys/mman.h>
 
 #define HEAP_NBYTES (8UL << 20)
 #define BAR0_NBYTES 0x2000
@@ -158,8 +161,10 @@ fake_up(void)
 {
 	struct nvme_controller *ctrl = &g_fake.ctrl;
 
-	g_fake.bar0 = calloc(1, BAR0_NBYTES);
-	assert(g_fake.bar0);
+	/* Mapped, as a removal unmaps it */
+	g_fake.bar0 = mmap(NULL, BAR0_NBYTES, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS,
+			   -1, 0);
+	assert(g_fake.bar0 != MAP_FAILED);
 	ctrl->base.cap = (uint64_t)MQES | (1ULL << 24); // CAP.TO of 500 ms, CAP.DSTRD 0
 	ctrl->base.cc = (6U << 16) | (4U << 20);        // CC.IOSQES 64 bytes, CC.IOCQES 16
 	ctrl->base.admin_timeout_ms = ADMIN_TIMEOUT_MS;
@@ -170,6 +175,7 @@ fake_up(void)
 
 	ctrl->dev.backend = UPCIE_IPC_BACKEND_UIO;
 	ctrl->dev.device_fd = -1;
+	ctrl->dev.config_fd = -1;
 	snprintf(ctrl->dev.func.bdf, sizeof(ctrl->dev.func.bdf), "%s", URI);
 	ctrl->dev.func.bars[0].region = g_fake.bar0;
 	ctrl->dev.func.bars[0].size = BAR0_NBYTES;
@@ -259,6 +265,8 @@ connect_attach(struct upcie_ipc_conn *conn)
 static struct events {
 	struct nvme_ipc_async_event ev[4];
 	int n;
+	uint32_t device[4]; ///< The UPCIE_IPC_DEVICE_EVENT_* of the device events
+	int ndevice;
 } g_events;
 
 static void
@@ -266,6 +274,15 @@ on_notice(void *XNVME_UNUSED(arg), const struct upcie_ipc_hdr *msg)
 {
 	const struct nvme_ipc_hdr *h = (const void *)msg;
 
+	if ((msg->op == UPCIE_IPC_OP_DEVICE_EVENT) &&
+	    (msg->nbytes >= sizeof(struct upcie_ipc_device_event))) {
+		if (g_events.ndevice < 4) {
+			g_events.device[g_events.ndevice] =
+				((const struct upcie_ipc_device_event *)msg)->event;
+		}
+		g_events.ndevice += 1;
+		return;
+	}
 	if ((msg->op != UPCIE_IPC_OP_DOMAIN) ||
 	    (msg->nbytes < offsetof(struct nvme_ipc_async_event, log)) ||
 	    (h->op != NVME_IPC_OP_ASYNC_EVENT)) {
@@ -633,19 +650,106 @@ test_client_events(void)
 	return failed;
 }
 
+/** Whether the client was sent the one device event `event` */
+static int
+device_event_is(uint32_t event)
+{
+	if ((g_events.ndevice != 1) || (g_events.device[0] != event)) {
+		printf("  %d device events; the first %u, expected one of %u\n", g_events.ndevice,
+		       g_events.device[0], event);
+		return 0;
+	}
+
+	return 1;
+}
+
+/*
+ * In a child process, since a failed controller stays failed: CSTS.CFS set, the server marks
+ * the controller failed when it polls, and the client is told
+ */
+static int
+test_csts_fatal(struct upcie_ipc_conn *conn)
+{
+	int status = 0;
+	pid_t pid;
+
+	pid = fork();
+	assert(pid >= 0);
+	if (!pid) {
+		volatile uint32_t *csts = (volatile uint32_t *)(g_fake.bar0 + 0x1C);
+		struct nvme_completion cpl = {0};
+
+		memset(&g_events, 0, sizeof(g_events));
+		*csts |= 0x2; // CSTS.CFS
+		xnvme_be_upcie_ipc_serve_poll();
+		upcie_ipc_conn_alive(conn);
+		_exit(!device_event_is(UPCIE_IPC_DEVICE_EVENT_FAILED) || !admin(conn, 0x06, &cpl));
+	}
+	assert(waitpid(pid, &status, 0) == pid);
+	if (!WIFEXITED(status) || WEXITSTATUS(status)) {
+		printf("FAILED: a controller with CSTS.CFS set is failed, and its clients told\n");
+		return 1;
+	}
+	printf("PASSED: a controller with CSTS.CFS set is failed, and its clients told\n");
+
+	return 0;
+}
+
 static int
 test_admin_timeout(struct upcie_ipc_conn *conn)
 {
 	int err;
 
+	memset(&g_events, 0, sizeof(g_events));
 	g_fake.mute = 1;
 	err = admin(conn, 0x0A, NULL);
-	if (err != -ETIMEDOUT) {
-		printf("FAILED: an ADMIN_CMD without a completion err(%d), expected -ETIMEDOUT\n",
+	upcie_ipc_conn_alive(conn);
+	if ((err != -ETIMEDOUT) || !device_event_is(UPCIE_IPC_DEVICE_EVENT_FAILED)) {
+		printf("FAILED: an ADMIN_CMD without a completion err(%d), expected -ETIMEDOUT "
+		       "and the controller failed\n",
 		       err);
 		return 1;
 	}
-	printf("PASSED: an ADMIN_CMD without a completion returns -ETIMEDOUT\n");
+	printf("PASSED: an ADMIN_CMD without a completion returns -ETIMEDOUT and fails the "
+	       "controller\n");
+
+	return 0;
+}
+
+/*
+ * The kernel asks the device back: the clients are told, the device is closed, and the
+ * controller takes no more commands. Removing it again does nothing.
+ */
+static int
+test_ctrlr_gone(struct upcie_ipc_conn *conn)
+{
+	/* nvme_controller_close() zeroes the controller, and frees the request pool only of an
+	 * admin queue that a reset set up; the fake allocated these */
+	struct nvme_command *sq = g_fake.ctrl.aq.sq;
+	struct nvme_completion *cq = g_fake.ctrl.aq.cq;
+	struct nvme_request_pool *rpool = g_fake.ctrl.aq_alive ? NULL : g_fake.ctrl.aq.rpool;
+	struct nvme_completion cpl = {0};
+	int err, again;
+
+	/* The fake reads BAR0, which the removal unmaps */
+	g_fake.stop = 1;
+	pthread_join(g_fake.thread, NULL);
+
+	memset(&g_events, 0, sizeof(g_events));
+	err = xnvme_be_upcie_ipc_serve_ctrlr_gone(0);
+	free(sq);
+	free(cq);
+	free(rpool);
+	upcie_ipc_conn_alive(conn);
+	again = xnvme_be_upcie_ipc_serve_ctrlr_gone(0);
+	if (err || again || !g_fake.ctrl.removed || g_fake.ctrl.dev.func.bars[0].region ||
+	    !device_event_is(UPCIE_IPC_DEVICE_EVENT_REMOVED) || !admin(conn, 0x06, &cpl)) {
+		printf("FAILED: removing a controller; err(%d) again(%d) removed(%d)\n", err,
+		       again, g_fake.ctrl.removed);
+		return 1;
+	}
+	printf("PASSED: a removed controller is closed, takes no commands, and its clients are "
+	       "told\n");
 
 	return 0;
 }
@@ -672,13 +776,14 @@ main(void)
 	failed += test_aer_in_request(&conn);
 	failed += test_aer_idle(&conn);
 	failed += test_client_events();
-	// Last: the controller is failed after it, for every client
+	failed += test_csts_fatal(&conn);
+	// The controller is failed after it, for every client
 	failed += test_admin_timeout(&conn);
+	// Last: it stops the fake and removes the controller
+	failed += test_ctrlr_gone(&conn);
 	xnvme_be_upcie_ipc_serve_disconnect_local(&conn);
 
 	xnvme_be_upcie_ipc_serve_stop();
-	g_fake.stop = 1;
-	pthread_join(g_fake.thread, NULL);
 
 	return failed ? 1 : 0;
 }

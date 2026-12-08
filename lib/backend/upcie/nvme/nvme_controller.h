@@ -78,6 +78,9 @@ struct nvme_controller {
 	uint32_t shutdown_timeout_ms;
 
 	struct nvme_controller_base base; ///< What another process using it needs to know
+
+	/// Closed with its device, as the kernel asked the device back; only memory is left
+	int removed;
 };
 
 /**

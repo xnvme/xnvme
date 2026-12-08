@@ -93,6 +93,7 @@ struct ipc_ctrlr {
 	uint32_t nqpairs;
 	uint32_t ndmabufs; ///< Dma-bufs of DMA_MAP it reaches
 	struct ipc_aer aer;
+	int gone; ///< xnvme_be_upcie_ipc_serve_ctrlr_gone() has run for it
 };
 
 /*
@@ -694,9 +695,7 @@ _op_admin_cmd(struct ipc_ctrlr *c, uint32_t dev_index, struct nvme_ipc_admin_cmd
 	_aq_unlock();
 	if ((err == -EAGAIN) || (err == -ETIMEDOUT)) {
 		/* A late completion would answer the next command on the admin queue */
-		pthread_mutex_lock(&g_upcie_ipc_srv.lock);
-		g_upcie_ipc_srv.devs[dev_index].status.flags |= UPCIE_IPC_DEV_FLAG_FAILED;
-		pthread_mutex_unlock(&g_upcie_ipc_srv.lock);
+		upcie_server_dev_fail(&g_upcie_ipc_srv, dev_index);
 		return -ETIMEDOUT;
 	}
 	if (err) {
@@ -814,6 +813,11 @@ _cmd_run(struct ipc_cmd *cmd)
 	const uint32_t dev_index = cmd->msg.hdr.dev_index;
 	struct ipc_ctrlr *c = &g_upcie_ipc_ctrlrs[dev_index];
 	int ret;
+
+	/* Posted before the base refused what names the controller, and run after its removal */
+	if (c->ctrl->removed) {
+		return -ENODEV;
+	}
 
 	switch (cmd->msg.nvme.op) {
 	case NVME_IPC_OP_ADMIN_CMD:
@@ -1288,6 +1292,98 @@ _ctrlrs_free(void)
 	g_upcie_ipc_nctrlrs = 0;
 }
 
+int
+xnvme_be_upcie_ipc_serve_ctrlr_gone(uint32_t dev_index)
+{
+	struct ipc_ctrlr *c;
+	int err, removed;
+
+	if (!g_upcie_ipc_alive || (dev_index >= g_upcie_ipc_nctrlrs) ||
+	    !g_upcie_ipc_ctrlrs[dev_index].ctrl) {
+		return -ENODEV;
+	}
+	c = &g_upcie_ipc_ctrlrs[dev_index];
+	if (c->gone) {
+		return 0;
+	}
+	c->gone = 1;
+	_aer_stop(c);
+
+	/* The controller stops its DMA before the clients are told and free their memory */
+	_aq_lock();
+	pthread_mutex_lock(&g_upcie_rte.mem.lock);
+	err = nvme_controller_close(c->ctrl, &g_upcie_rte.mem.heap);
+	pthread_mutex_unlock(&g_upcie_rte.mem.lock);
+	c->ctrl->removed = 1;
+	_aq_unlock();
+	if (err) {
+		XNVME_DEBUG("INFO: nvme_controller_close(%u); err(%d)", dev_index, err);
+	}
+
+	/* The base disables the device's interrupts, so the device is closed after it */
+	removed = upcie_server_dev_remove(&g_upcie_ipc_srv, dev_index);
+	if (removed) {
+		XNVME_DEBUG("FAILED: upcie_server_dev_remove(%u); err(%d)", dev_index, removed);
+		return removed;
+	}
+	_aq_lock();
+	upcie_aspace_device_close(&g_upcie_rte.aspace, &c->ctrl->dev);
+	_aq_unlock();
+
+	return 0;
+}
+
+static void
+_gone_work(void *arg, struct xnvme_dev *XNVME_UNUSED(dev))
+{
+	const uint32_t dev_index = (uint32_t)(uintptr_t)arg;
+	int err;
+
+	err = xnvme_be_upcie_ipc_serve_ctrlr_gone(dev_index);
+	if (err) {
+		XNVME_DEBUG("FAILED: xnvme_be_upcie_ipc_serve_ctrlr_gone(%u); err(%d)", dev_index,
+			    err);
+	}
+}
+
+/*
+ * The kernel asks for a device back, by vfio-pci's request interrupt. The controller's thread
+ * removes it, since it may be in a command on the controller. The kernel asks again until the
+ * device is closed, and a removal already done does nothing.
+ */
+static void
+_dev_request(void *XNVME_UNUSED(arg), uint32_t dev_index,
+	     struct upcie_device *XNVME_UNUSED(device))
+{
+	void *arg = (void *)(uintptr_t)dev_index;
+
+	if (g_upcie_ipc_threadless) {
+		_gone_work(arg, NULL);
+		return;
+	}
+	if (xnvme_be_upcie_cplane_serve_post((int)dev_index, _gone_work, arg)) {
+		XNVME_DEBUG("FAILED: posting the removal of controller %u", dev_index);
+	}
+}
+
+/*
+ * Whether CSTS reports Controller Fatal Status, or reads as all ones, as from a controller no
+ * longer on the bus; with the admin queue's lock, which removes the controller
+ */
+static int
+_csts_fatal(struct ipc_ctrlr *c)
+{
+	void *bar0 = c->ctrl->dev.func.bars[0].region;
+	uint32_t csts;
+
+	if (c->ctrl->removed || !bar0) {
+		return 0;
+	}
+	csts = nvme_mmio_csts_read(bar0);
+
+	return (csts == UINT32_MAX) || nvme_reg_csts_get_cfs(csts);
+}
+
 /* Set up the server around the heap; the caller adds the controllers and starts serving */
 static int
 _srv_init(uint64_t desc_offset)
@@ -1314,6 +1410,7 @@ _srv_init(uint64_t desc_offset)
 		.stop = _stop,
 		.detach = _detach,
 		.reset = _reset,
+		.dev_request = _dev_request,
 		.region_export = _region_export,
 		.status = _status,
 		.status_nbytes =
@@ -1569,6 +1666,7 @@ void
 xnvme_be_upcie_ipc_serve_idle(uint32_t dev_index)
 {
 	struct ipc_ctrlr *c;
+	int fatal;
 
 	if (!g_upcie_ipc_alive || g_upcie_ipc_threadless || (dev_index >= g_upcie_ipc_nctrlrs) ||
 	    !g_upcie_ipc_ctrlrs[dev_index].ctrl) {
@@ -1577,10 +1675,14 @@ xnvme_be_upcie_ipc_serve_idle(uint32_t dev_index)
 	c = &g_upcie_ipc_ctrlrs[dev_index];
 
 	_aq_lock();
+	fatal = _csts_fatal(c);
 	if (c->aer.inflight) {
 		_aq_poll(c);
 	}
 	_aq_unlock();
+	if (fatal) {
+		upcie_server_dev_fail(&g_upcie_ipc_srv, dev_index);
+	}
 	_aer_handle(c, dev_index);
 }
 
@@ -1601,6 +1703,9 @@ xnvme_be_upcie_ipc_serve_poll(void)
 	for (uint32_t i = 0; i < g_upcie_ipc_nctrlrs; ++i) {
 		struct ipc_ctrlr *c = &g_upcie_ipc_ctrlrs[i];
 
+		if (c->ctrl && _csts_fatal(c)) {
+			upcie_server_dev_fail(&g_upcie_ipc_srv, i);
+		}
 		if (c->ctrl && c->aer.inflight) {
 			_aq_poll(c);
 		}
