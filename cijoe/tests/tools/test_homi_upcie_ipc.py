@@ -168,6 +168,75 @@ def status(s):
     }
 
 
+class Queue:
+    # An I/O queue pair of depth 2 on controller `dev`, one command at a time
+
+    def __init__(self, s, dev):
+        err, rep = nvme(s, NVME_CTRLR, dev=dev)
+        assert not err, f"CTRLR of controller {dev}: error({err})"
+        self.stride = 4 << ((struct.unpack_from("<Q", rep)[0] >> 32) & 0xF)
+        err, rep, rfds = ask(s, OP_REGION_INFO, struct.pack("<IIIIQQ", 32, 0, 0, 0, 0, 0), dev)
+        assert not err and rfds, f"REGION_INFO of BAR0 of controller {dev}: error({err})"
+        _, _, _, _, size, offset = struct.unpack_from("<IIIIQQ", rep)
+        self.bar0 = mmap.mmap(rfds[0], size, offset=offset)
+        err, qp = qpair_alloc(s, 2, dev)
+        assert not err, f"QPAIR_ALLOC on controller {dev}: error({err})"
+        self.s, self.dev, self.qp = s, dev, qp
+        self.tail, self.head, self.phase, self.cid = 0, 0, 1, 0
+
+    def submit(self, heap, opc, slba, prp1, prp2):
+        qp = self.qp
+        self.cid += 1
+        sqe = struct.pack(
+            "<BBHIQQQQIIIIII", opc, 0, self.cid, 1, 0, 0, prp1, prp2,
+            slba & 0xFFFFFFFF, slba >> 32, 0, 0, 0, 0,
+        )
+        heap[qp["sq"] + 64 * self.tail : qp["sq"] + 64 * (self.tail + 1)] = sqe
+        self.tail = (self.tail + 1) % qp["depth"]
+        ctypes.c_uint32.from_buffer(self.bar0, 0x1000 + 2 * qp["qid"] * self.stride).value = (
+            self.tail
+        )
+        cqe = qp["cq"] + 16 * self.head
+        for _ in range(500):
+            sts = struct.unpack_from("<H", heap, cqe + 14)[0]
+            if (sts & 1) == self.phase:
+                break
+            time.sleep(0.01)
+        else:
+            raise SystemExit(f"controller {self.dev} qid({qp['qid']}): no completion")
+        self.head = (self.head + 1) % qp["depth"]
+        if not self.head:
+            self.phase ^= 1
+        ctypes.c_uint32.from_buffer(
+            self.bar0, 0x1000 + (2 * qp["qid"] + 1) * self.stride
+        ).value = self.head
+        return sts >> 1
+
+    def free(self):
+        assert not qpair_free(self.s, self.qp["qid"], self.dev), "QPAIR_FREE"
+        self.bar0.close()
+
+
+def csi_of_nsid1(s, heap, heap_desc, buf, dev):
+    # The CSI of namespace 1 of controller `dev`, from Identify CNS 3, through `buf`
+    heap[buf : buf + 4096] = bytes(4096)
+    cmd = struct.pack(
+        "<BBHIQQQQIIIIII", 0x06, 0, 0, 1, 0, 0, heap_iova(heap, heap_desc, buf), 0,
+        3, 0, 0, 0, 0, 0,
+    )
+    err, rep = nvme(s, NVME_ADMIN_CMD, cmd + bytes(16), dev)
+    assert not err, f"ADMIN_CMD Identify CNS 3 on controller {dev}: error({err})"
+    sts = struct.unpack_from("<H", rep, 64 + 14)[0]
+    assert not (sts >> 1), f"Identify CNS 3 on controller {dev}: status({sts >> 1:#x})"
+    csi, pos = 0, buf
+    while pos < buf + 4096 and heap[pos]:
+        nidt, nidl = heap[pos], heap[pos + 1]
+        if nidt == 4:
+            csi = heap[pos + 4]
+        pos += 4 + nidl
+    return csi
+
+
 if case == "attach":
     s = connect()
     err, att, fds = attach(s)
@@ -344,6 +413,72 @@ elif case == "dmabuf-every":
     assert after == before, f"dma-bufs per controller {before} -> {after} after DMA_UNMAP"
     print(f"dmabuf-every read through {nread} of {ndevs} controllers")
 
+elif case == "dmabuf-cmb":
+    # A range at the start of a controller's memory buffer, as QEMU places it at offset 0 of
+    # its BAR: the first BAR from 2 to 5 that REGION_EXPORT exports at offset 0 holds it
+    nbytes = 1 << 20
+    s = connect()
+    err, att, fds = attach(s)
+    assert not err, f"ATTACH: error({err})"
+    heap = mmap.mmap(fds[0], os.fstat(fds[0]).st_size)
+    ndevs = len(status(s)["devs"])
+
+    cmb = None
+    for dev in range(1, ndevs):
+        err, _, _ = attach(s, dev)
+        assert not err, f"ATTACH of controller {dev}: error({err})"
+        for bir in (2, 3, 4, 5):
+            err, _, efds = ask(s, OP_REGION_EXPORT, struct.pack("<IIQQ", bir, 0, 0, nbytes), dev)
+            if err in (25, 95):  # ENOTTY, EOPNOTSUPP: the kernel or the attachment cannot export
+                print(f"dmabuf-cmb export unsupported error({err})")
+                raise SystemExit(0)
+            if not err:
+                assert len(efds) == 1, f"REGION_EXPORT gave {len(efds)} descriptors"
+                cmb = (dev, bir, efds[0])
+                break
+            assert err == 13, f"REGION_EXPORT({bir}) of controller {dev}: error({err})"
+        if cmb:
+            break
+    if not cmb:
+        print("dmabuf-cmb no controller memory buffer")
+        raise SystemExit(0)
+    dev_cmb, bir, dmabuf = cmb
+    assert "dmabuf" in os.readlink(f"/proc/self/fd/{dmabuf}"), "REGION_EXPORT gave no dma-buf"
+
+    err, buf = heap_alloc(s, 8192, 4096)
+    assert not err, f"HEAP_ALLOC: error({err})"
+    if csi_of_nsid1(s, heap, att["desc_offset"], buf, 0) not in (0, 2):
+        print("dmabuf-cmb controller 0 does not read with the NVM Read command")
+        raise SystemExit(0)
+
+    body = struct.pack("<IIQQQQIIQ", 56, DMA_MAP_RW_DMABUF_ANY_IOVA, 0, 0, nbytes, 0, 4096, 0, 0)
+    err, rep, _ = ask(s, OP_DMA_MAP, body, fds=[dmabuf])
+    assert not err, f"DMA_MAP of the memory buffer of controller {dev_cmb}: error({err})"
+    cmb_desc, region = struct.unpack_from("<Q", rep, 32)[0], struct.unpack_from("<Q", rep, 48)[0]
+    assert cmb_desc != DMA_MAP_NO_DESC, "DMA_MAP gave no description of the dma-buf"
+
+    # Controller 0 moves a block from LBA 8 to LBA 16 through the peer's memory buffer: written
+    # from the heap, read into the buffer, written from the buffer, and read back into the heap
+    q = Queue(s, 0)
+    hprp = (heap_iova(heap, att["desc_offset"], buf), heap_iova(heap, att["desc_offset"], buf + 4096))
+    cprp = (heap_iova(heap, cmb_desc, 0), heap_iova(heap, cmb_desc, 4096))
+    pattern = os.urandom(512)
+    for slba, data in ((8, pattern), (16, b"\x5a" * 512)):
+        heap[buf : buf + 8192] = data + bytes(8192 - len(data))
+        assert not q.submit(heap, 0x01, slba, *hprp), f"write of LBA {slba} from the heap"
+    assert not q.submit(heap, 0x02, 8, *cprp), "read of LBA 8 into the memory buffer"
+    assert not q.submit(heap, 0x01, 16, *cprp), "write of LBA 16 from the memory buffer"
+    heap[buf : buf + 8192] = bytes(8192)
+    assert not q.submit(heap, 0x02, 16, *hprp), "read of LBA 16 into the heap"
+    assert heap[buf : buf + 512] == pattern, "LBA 16 does not hold what LBA 8 held"
+    q.free()
+
+    unmap = struct.pack("<IIQQ", 24, 0, region, 0)
+    err, _, _ = ask(s, OP_DMA_UNMAP, unmap)
+    assert not err, f"DMA_UNMAP: error({err})"
+    assert not heap_free(s, buf), "HEAP_FREE"
+    print(f"dmabuf-cmb moved a block through BAR{bir} of controller {dev_cmb}")
+
 elif case == "ctrlr":
     s = connect()
     err, _ = nvme(s, NVME_CTRLR)
@@ -383,7 +518,8 @@ elif case == "doorbells":
     link = os.readlink(f"/proc/self/fd/{fds[0]}")
     assert "dmabuf" in link, f"REGION_EXPORT gave {link!r}, not a dma-buf"
 
-    for index, offset, nbytes in ((0, 0, 4096), (0, 0x1000, end), (2, 0x1000, 4096)):
+    # BAR1 is the upper half of the 64-bit BAR0, so no memory buffer can be there either
+    for index, offset, nbytes in ((0, 0, 4096), (0, 0x1000, end), (1, 0x1000, 4096)):
         err, _ = export(index, offset, nbytes)
         assert err == 13, f"REGION_EXPORT({index}, {offset:#x}, {nbytes}): error({err})"
     print(f"doorbells exported {end - 0x1000}")
@@ -675,6 +811,33 @@ def test_upcie_ipc_dmabuf_reaches_every_controller(cijoe, device, be_opts, cli_a
     if "one controller" in out:
         pytest.skip(reason="Requires a server of two controllers")
     assert "dmabuf-every read through" in out
+
+
+@xnvme_parametrize(labels=["pcie"], opts=["be"])
+def test_upcie_ipc_dmabuf_of_a_peers_memory_buffer(cijoe, device, be_opts, cli_args):
+    """
+    REGION_EXPORT of a controller's memory buffer gives a dma-buf, which DMA_MAP
+    through controller 0 maps with IOMMU_IOAS_MAP_FILE, --dmabuf-map map_file,
+    so no other path can stand in for it. Controller 0 then moves a block from
+    LBA 8 to LBA 16 of its namespace 1 through the memory buffer, a transfer
+    between two PCIe functions that touches no host memory on the way.
+    """
+
+    homi_id, mapped = _served_mapping(cijoe, device, be_opts, "map_file")
+    if not mapped:
+        pytest.skip(
+            reason="IOMMU_IOAS_MAP_FILE requires the controllers behind an iommufd"
+        )
+
+    out = _run_client(cijoe, homi_id, "dmabuf-cmb")
+    for reason in (
+        "export unsupported",
+        "no controller memory buffer",
+        "does not read",
+    ):
+        if reason in out:
+            pytest.skip(reason=f"dmabuf-cmb: {reason}")
+    assert "dmabuf-cmb moved a block" in out
 
 
 @xnvme_parametrize(labels=["pcie"], opts=["be"])

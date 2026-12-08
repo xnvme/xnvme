@@ -289,6 +289,12 @@ behalf of the misc device before the server does. HIP exports nothing smaller
 than the buffer object a buffer lies in, so there it is one registration per
 object, counted for the buffers in it.
 
+A client can also register the memory buffer of a controller the server holds.
+The server exports a range of the controller's doorbells, and of its CMB where
+CMBLOC and CMBSZ report one, as a dma-buf on `DEVICE_REGION_EXPORT`. Registered
+through another controller, the CMB is a target that controller transfers data
+to and from without host memory in between.
+
 A host-driven GPU client can also ask for a queue whose completion queue alone
 lies in a region it registered, which is what `XNVME_QUEUE_P2P_CQ_MIRROR` needs,
 and a GPU-issuing client asks the same way for `XNVME_QUEUE_SQ_HOSTMEM`: the
