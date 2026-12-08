@@ -1191,8 +1191,8 @@ _cmb_range(struct nvme_controller *ctrl, uint32_t *bir, uint64_t *offset, uint64
 
 /*
  * Export a range of a controller's doorbells or of its memory buffer. The doorbells are exported
- * as nvme_server_region_export() does: from SQ0TDBL to the end of the page holding the last
- * doorbell of the queues the controller allocated. The range holds every client's doorbells,
+ * in any range from SQ0TDBL to the end of the page holding the last doorbell of the queues the
+ * controller allocated. The range holds every client's doorbells,
  * since the dma-buf outlives the queues the client holds. The memory buffer is exported in any
  * range within the one CMBLOC and CMBSZ give, for a client to register as a peer's memory.
  */
