@@ -15,7 +15,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <dirent.h>
+#include <stdio.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <sys/uio.h>
 #include <unistd.h>
 #include <linux/udmabuf.h>
@@ -1001,6 +1004,89 @@ exit:
 	return err;
 }
 
+/** The descriptors of this process, other than `except`, that refer to the file `st` */
+static int
+fds_of(const struct stat *st, int except)
+{
+	struct dirent *entry;
+	int count = 0;
+	DIR *dir;
+
+	dir = opendir("/proc/self/fd");
+	if (!dir) {
+		return -errno;
+	}
+	while ((entry = readdir(dir))) {
+		struct stat other;
+		int fd;
+
+		if ((sscanf(entry->d_name, "%d", &fd) != 1) || (fd == except) ||
+		    (fd == dirfd(dir)) || fstat(fd, &other)) {
+			continue;
+		}
+		count += (other.st_dev == st->st_dev) && (other.st_ino == st->st_ino);
+	}
+	closedir(dir);
+
+	return count;
+}
+
+/**
+ * A dma-buf still registered when the controller closes is let go: no descriptor of this process
+ * refers to it after the close, other than the caller's own
+ */
+static int
+test_close_registered(struct xnvme_cli *cli)
+{
+	void *vaddr = MAP_FAILED;
+	struct stat st;
+	int memfd = -1, fd, held, err;
+
+	fd = udmabuf_create(NBYTES, &memfd, &vaddr);
+	if (fd < 0) {
+		err = fd;
+		goto exit;
+	}
+	if (fstat(fd, &st)) {
+		err = -errno;
+		goto exit;
+	}
+	err = register_udmabuf(cli->args.dev, fd, vaddr);
+	if (err) {
+		xnvme_cli_perr("xnvme_buf_register_dmabuf()", err);
+		goto exit;
+	}
+	held = fds_of(&st, fd);
+	if (held <= 0) {
+		xnvme_cli_pinf("SKIPPED: the registration holds no descriptor of the dma-buf");
+		goto exit;
+	}
+
+	xnvme_dev_close(cli->args.dev);
+	cli->args.dev = NULL;
+
+	held = fds_of(&st, fd);
+	if (held) {
+		xnvme_cli_pinf("FAILED: %d descriptors of the dma-buf after the close", held);
+		err = held < 0 ? held : -EIO;
+		goto exit;
+	}
+	xnvme_cli_pinf("LGTM: the close let go of the dma-buf registered through it");
+
+exit:
+	if (fd >= 0) {
+		close(fd);
+	}
+	if (vaddr != MAP_FAILED) {
+		munmap(vaddr, NBYTES);
+	}
+	if (memfd >= 0) {
+		close(memfd);
+	}
+
+	return err;
+}
+
 /** The range is PROT_NONE, as a caller's is whose memory the CPU cannot access, so an access by
  * the library faults; the bytes are checked through the memfd's own mapping */
 static int
@@ -1257,6 +1343,20 @@ static struct xnvme_cli_sub g_subs[] = {
 		"Read into two dma-bufs of one memfd that share their first page",
 		"Read into two dma-bufs of one memfd that share their first page",
 		test_shared_page,
+		{
+			{XNVME_CLI_OPT_POSA_TITLE, XNVME_CLI_SKIP},
+			{XNVME_CLI_OPT_URI, XNVME_CLI_POSA},
+
+			{XNVME_CLI_OPT_NON_POSA_TITLE, XNVME_CLI_SKIP},
+			{XNVME_CLI_OPT_DMABUF_MAP, XNVME_CLI_LOPT},
+			XNVME_CLI_SYNC_OPTS,
+		},
+	},
+	{
+		"close-registered",
+		"Close the controller while a dma-buf is registered through it",
+		"Close the controller while a dma-buf is registered through it",
+		test_close_registered,
 		{
 			{XNVME_CLI_OPT_POSA_TITLE, XNVME_CLI_SKIP},
 			{XNVME_CLI_OPT_URI, XNVME_CLI_POSA},
