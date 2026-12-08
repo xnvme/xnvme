@@ -662,6 +662,13 @@ static struct xnvme_cli_opt_attr xnvme_cli_opts[] = {
 		.descr = "For be=spdk, DPDK IOVA mode ('va' or 'pa')",
 	},
 	{
+		.opt = XNVME_CLI_OPT_DMABUF_MAP,
+		.vtype = XNVME_CLI_OPT_VTYPE_STR,
+		.name = "dmabuf-map",
+		.descr = "For be=upcie, how a client's dma-buf is mapped behind an iommufd: "
+			 "'auto', 'map_file' or 'map_pa'",
+	},
+	{
 		.opt = XNVME_CLI_OPT_GPU_ID,
 		.vtype = XNVME_CLI_OPT_VTYPE_NUM,
 		.name = "gpu-id",
@@ -1767,6 +1774,9 @@ xnvme_cli_assign_arg(struct xnvme_cli *cli, struct xnvme_cli_opt_attr *opt_attr,
 	case XNVME_CLI_OPT_IOVA_MODE:
 		args->iova_mode = arg ? arg : "INVALID_INPUT";
 		break;
+	case XNVME_CLI_OPT_DMABUF_MAP:
+		args->dmabuf_map = arg ? arg : "INVALID_INPUT";
+		break;
 	case XNVME_CLI_OPT_GPU_ID:
 		args->gpu_id = num;
 		break;
@@ -2567,6 +2577,8 @@ xnvme_cli_to_opts(const struct xnvme_cli *cli, struct xnvme_opts *opts)
 		 sizeof(opts->core_mask)},
 		{XNVME_CLI_OPT_IOVA_MODE, "iova_mode", cli->args.iova_mode, opts->iova_mode,
 		 sizeof(opts->iova_mode)},
+		{XNVME_CLI_OPT_DMABUF_MAP, "dmabuf_map", cli->args.dmabuf_map, opts->dmabuf_map,
+		 sizeof(opts->dmabuf_map)},
 		{XNVME_CLI_OPT_ADRFAM, "adrfam", cli->args.adrfam, opts->adrfam,
 		 sizeof(opts->adrfam)},
 		{XNVME_CLI_OPT_SUBNQN, "subnqn", cli->args.subnqn, opts->subnqn,

@@ -622,10 +622,17 @@ _xnvme_be_upcie_cplane_serve_register_mem(int dmabuf_fd, uint64_t nbytes, uint32
 	out->region = -1;
 	out->file_map = -1;
 
-	if (g_upcie_rte.aspace.kind == UPCIE_IPC_ASPACE_KIND_IOMMUFD) {
+	if ((g_upcie_rte.aspace.kind == UPCIE_IPC_ASPACE_KIND_IOMMUFD) &&
+	    (g_upcie_rte.dmabuf_map != XNVME_BE_UPCIE_DMABUF_MAP_PA)) {
 		err = _registration_map_file(out, dmabuf_fd, nbytes);
 		if (!err) {
 			return 0;
+		}
+		if (g_upcie_rte.dmabuf_map == XNVME_BE_UPCIE_DMABUF_MAP_FILE) {
+			XNVME_DEBUG("FAILED: IOMMU_IOAS_MAP_FILE of the dma-buf, with dmabuf_map "
+				    "map_file; err(%d)",
+				    err);
+			return err;
 		}
 		XNVME_DEBUG(
 			"INFO: IOMMU_IOAS_MAP_FILE failed for the dma-buf; err(%d); trying the "

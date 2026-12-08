@@ -80,8 +80,18 @@ of libxnvme.
     MDTS of the device geometry at 16 KiB. The device's copy of the options
     starts with the field at zero, and the ``spdk`` backend sets it at every
     open, also of a controller it reuses
+  - ``struct xnvme_opts`` has ``dmabuf_map``, which sets how a process that
+    serves controllers behind an iommufd maps a client's dma-buf:
+    ``"auto"`` tries ``IOMMU_IOAS_MAP_FILE`` and then the ``dmabuf_import``
+    and ``iommu_map_pa`` modules, ``"map_file"`` and ``"map_pa"`` take one
+    of them only. Opening a controller that is not behind an iommufd with
+    ``"map_file"`` or ``"map_pa"`` returns ``-EINVAL``
 
 * Command line
+
+  - ``xnvme homi serve`` has ``--dmabuf-map auto|map_file|map_pa``, which
+    sets ``opts.dmabuf_map``, and prints the value as ``dmabuf_map`` once
+    it serves
 
   - The options ``--device-heap-size``, ``--p2p-cq-mirror`` and
     ``--sq-hostmem`` are removed. ``--gpu-id`` is now an option of

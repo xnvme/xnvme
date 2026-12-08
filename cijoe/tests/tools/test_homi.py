@@ -541,7 +541,7 @@ def test_server_runs_on_its_drives_node(cijoe, device, be_opts, cli_args):
     if HomiServer.RUNNING is None:
         pytest.skip(reason="No server started by this run to inspect")
 
-    _, labels = HomiServer.RUNNING
+    labels = HomiServer.RUNNING[1]
     nodes = set()
     for dev in cijoe_config_get_all_devices(list(labels)):
         err, state = cijoe.run(f"cat /sys/bus/pci/devices/{dev['uri']}/numa_node")

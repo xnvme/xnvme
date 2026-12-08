@@ -8,6 +8,7 @@
 #ifdef XNVME_BE_UPCIE_ENABLED
 #include <limits.h>
 #include <stdlib.h>
+#include <string.h>
 #include <stdatomic.h>
 #include <xnvme_dev.h>
 #include <xnvme_be_upcie.h>
@@ -243,6 +244,7 @@ _rte_term(void)
 	}
 
 	g_upcie_rte.mode = XNVME_BE_UPCIE_MODE_UNSET;
+	g_upcie_rte.dmabuf_map = XNVME_BE_UPCIE_DMABUF_MAP_AUTO;
 	g_upcie_rte.is_initialized = 0;
 }
 
@@ -381,16 +383,62 @@ _rte_heap_init(void)
  * is under does not enter into it: what crosses is descriptors, and a
  * descriptor is a descriptor whichever way the controller is reached.
  */
+/**
+ * Parse xnvme_opts.dmabuf_map for a process that opens the controllers itself
+ *
+ * @return 0 on success; -EINVAL for an unknown name, or for map_file or map_pa on a controller
+ *         that is not behind an iommufd, where neither applies
+ */
+static int
+_dmabuf_map_from_opts(enum xnvme_be_upcie_mode mode, const struct xnvme_opts *opts,
+		      enum xnvme_be_upcie_dmabuf_map *map)
+{
+	const char *name = opts->dmabuf_map;
+
+	if (!name[0] || !strcmp(name, "auto")) {
+		*map = XNVME_BE_UPCIE_DMABUF_MAP_AUTO;
+		return 0;
+	}
+	if (!strcmp(name, "map_file")) {
+		*map = XNVME_BE_UPCIE_DMABUF_MAP_FILE;
+	} else if (!strcmp(name, "map_pa")) {
+		*map = XNVME_BE_UPCIE_DMABUF_MAP_PA;
+	} else {
+		XNVME_DEBUG("FAILED: dmabuf_map('%s') is not 'auto', 'map_file' or 'map_pa'",
+			    name);
+		return -EINVAL;
+	}
+	if (mode != XNVME_BE_UPCIE_MODE_VFIO_CDEV) {
+		XNVME_DEBUG("FAILED: dmabuf_map('%s') needs a controller behind an iommufd", name);
+		return -EINVAL;
+	}
+
+	return 0;
+}
+
 static int
 _rte_init(enum xnvme_be_upcie_mode mode, struct xnvme_opts *opts, const char *bdf)
 {
+	enum xnvme_be_upcie_dmabuf_map dmabuf_map = XNVME_BE_UPCIE_DMABUF_MAP_AUTO;
 	size_t heap_size = opts->host_heap_size;
 	int err;
+
+	if (!opts->homi_id) {
+		err = _dmabuf_map_from_opts(mode, opts, &dmabuf_map);
+		if (err) {
+			return err;
+		}
+	}
 
 	if (g_upcie_rte.is_initialized) {
 		if (g_upcie_rte.mode != mode) {
 			XNVME_DEBUG("FAILED: existing upcie RTE mode(%d) != requested(%d)",
 				    g_upcie_rte.mode, mode);
+			return -EINVAL;
+		}
+		if (!opts->homi_id && (g_upcie_rte.dmabuf_map != dmabuf_map)) {
+			XNVME_DEBUG("FAILED: existing upcie RTE dmabuf_map(%d) != requested(%d)",
+				    g_upcie_rte.dmabuf_map, dmabuf_map);
 			return -EINVAL;
 		}
 		return 0;
@@ -421,6 +469,7 @@ _rte_init(enum xnvme_be_upcie_mode mode, struct xnvme_opts *opts, const char *bd
 		return err;
 	}
 	g_upcie_rte.self_served = !opts->homi_owner;
+	g_upcie_rte.dmabuf_map = dmabuf_map;
 
 	g_upcie_rte.is_initialized = 1;
 	return 0;

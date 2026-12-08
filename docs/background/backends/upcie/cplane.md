@@ -261,7 +261,13 @@ its description is installed from the physical addresses behind it instead, by
 the server here and by a process that opened the controller for itself. Either
 way, a dma-buf registered again, for another controller, gets the description
 it already has, so the addresses a client resolves through do not change, and
-it stays mapped until its last registration is unregistered. Another dma-buf
+it stays mapped until its last registration is unregistered.
+`xnvme homi serve --dmabuf-map` sets which path is taken: `auto`, the default,
+tries `IOMMU_IOAS_MAP_FILE` and then the physical addresses, `map_file` and
+`map_pa` take one of the two only, and a dma-buf the one path does not accept
+fails to register. Without an IOMMU the dma-buf is described by its physical
+addresses, the only path, and the server does not start with `map_file` or
+`map_pa`. Another dma-buf
 of the same memory, exported again, is mapped with `IOMMU_IOAS_MAP_FILE` at
 addresses of its own, so its registration at the same address through another
 controller returns `-EBUSY`. There is one registration per dma-buf and
