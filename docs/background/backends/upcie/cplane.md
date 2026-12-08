@@ -289,6 +289,6 @@ The server also takes a request for a queue whose submission or completion
 queue lies in a region a client registered. It resolves the queue's addresses
 through its own copy of the registration's description, not the one in the
 heap, and returns `-EBUSY` for unregistering memory a queue lies in until the
-queue is freed. The upcie client of xNVMe does not ask for such a queue:
-`xnvme_queue_create()` with a placed or an external queue returns `-ENOTSUP`
-on a controller that another process serves.
+queue is freed. The upcie client of xNVMe asks for such a queue when
+`xnvme_queue_create()` is given a placed or an external queue on a controller
+that another process serves.

@@ -86,8 +86,9 @@ a queue. The caller zeroes the completion queue before the call, and deletes
 the queue with `xnvme_queue_delete()` once the other device has stopped. The
 doorbell dma-buf comes from vfio-pci, so it is there only when the controller
 is attached through a vfio-pci cdev on a kernel that exports a BAR as a
-dma-buf; otherwise `dmabuf_fd` is -1. A controller served by another process
-supports no external queues.
+dma-buf; otherwise `dmabuf_fd` is -1. On a controller served by another
+process, the client asks the server for the doorbell dma-buf, and the same
+condition holds for how the server attached the controller.
 
 `xnvme_aisio/xnvme_aisio.h` is the code that drives an external queue from the
 other device. It compiles as C, C++, CUDA, HIP and OpenCL C without the rest
