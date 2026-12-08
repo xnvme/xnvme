@@ -25,6 +25,7 @@ OP_ATTACH, OP_HEAP_ALLOC, OP_HEAP_FREE, OP_STATUS, OP_DOMAIN = 7, 8, 9, 11, 12
 OP_REGION_EXPORT, OP_DETACH = 15, 16
 NVME_CTRLR, NVME_ADMIN_CMD, NVME_QPAIR_ALLOC, NVME_QPAIR_FREE = 1, 2, 3, 5
 DMA_MAP_RW_DMABUF_ANY_IOVA = 0x1 | 0x2 | 0x4 | 0x8
+DMA_MAP_R_DMABUF_ANY_IOVA = 0x1 | 0x4 | 0x8
 DMA_MAP_NO_DESC = 0xFFFFFFFFFFFFFFFF
 MAP_KIND_DMABUF = 4
 TYPE_REPLY, FLAG_ERROR = 0x1, 0x20
@@ -413,6 +414,53 @@ elif case == "dmabuf-every":
     after = status(s)["ndmabufs"]
     assert after == before, f"dma-bufs per controller {before} -> {after} after DMA_UNMAP"
     print(f"dmabuf-every read through {nread} of {ndevs} controllers")
+
+elif case == "dmabuf-readonly":
+    nbytes = 2 << 20
+    memfd = os.memfd_create("homi-upcie-ipc", os.MFD_ALLOW_SEALING)
+    os.ftruncate(memfd, nbytes)
+    fcntl.fcntl(memfd, fcntl.F_ADD_SEALS, fcntl.F_SEAL_SHRINK)
+    mem = mmap.mmap(memfd, nbytes)
+    mem[:] = b"\xa5" * nbytes
+    udev = os.open("/dev/udmabuf", os.O_RDWR)
+    create = bytearray(struct.pack("<IIQQ", memfd, 0x01, 0, nbytes))
+    dmabuf = fcntl.ioctl(udev, 0x40187542, create, True)  # UDMABUF_CREATE
+
+    s = connect()
+    err, att, fds = attach(s)
+    assert not err, f"ATTACH: error({err})"
+    # Without an IOMMU the controller reaches the pages by their bus addresses, and nothing
+    # stops it writing them
+    if att["kind"] == ASPACE_NONE:
+        print("dmabuf-readonly not enforced without an IOMMU")
+        raise SystemExit(0)
+    heap = mmap.mmap(fds[0], os.fstat(fds[0]).st_size)
+    err, idfy = heap_alloc(s, 4096, 4096)
+    assert not err, f"HEAP_ALLOC: error({err})"
+    if csi_of_nsid1(s, heap, att["desc_offset"], idfy, 0) not in (0, 2):
+        print("dmabuf-readonly controller 0 does not read with the NVM Read command")
+        raise SystemExit(0)
+
+    body = struct.pack("<IIQQQQIIQ", 56, DMA_MAP_R_DMABUF_ANY_IOVA, 0, 0, nbytes, 0, 4096, 0, 0)
+    err, rep, _ = ask(s, OP_DMA_MAP, body, fds=[dmabuf])
+    if err:
+        print(f"dmabuf-readonly not mapped: error({err})")
+        raise SystemExit(0)
+    desc_offset, region = struct.unpack_from("<Q", rep, 32)[0], struct.unpack_from("<Q", rep, 48)[0]
+    assert desc_offset != DMA_MAP_NO_DESC, "DMA_MAP gave no description of the dma-buf"
+
+    # A Read has the controller write the dma-buf, which it may only read. The IOMMU drops the
+    # writes, which are posted, so the Read may still complete successfully
+    q = Queue(s, 0)
+    sts = q.submit(heap, 0x02, 0, heap_iova(heap, desc_offset, 0), heap_iova(heap, desc_offset, 4096))
+    assert mem[:8192] == b"\xa5" * 8192, "the controller wrote a dma-buf mapped for reading only"
+    q.free()
+
+    unmap = struct.pack("<IIQQ", 24, 0, region, 0)
+    err, _, _ = ask(s, OP_DMA_UNMAP, unmap)
+    assert not err, f"DMA_UNMAP: error({err})"
+    assert not heap_free(s, idfy), "HEAP_FREE"
+    print(f"dmabuf-readonly left as it was; the Read completed with status({sts:#x})")
 
 elif case == "dmabuf-cmb":
     # A range at the start of a controller's memory buffer, as QEMU places it at offset 0 of
@@ -812,6 +860,48 @@ def test_upcie_ipc_dmabuf_reaches_every_controller(cijoe, device, be_opts, cli_a
     if "one controller" in out:
         pytest.skip(reason="Requires a server of two controllers")
     assert "dmabuf-every read through" in out
+
+
+def _dmabuf_readonly(cijoe, device, be_opts, dmabuf_map):
+    homi_id, mapped = _served_mapping(cijoe, device, be_opts, dmabuf_map)
+    if dmabuf_map == "map_file" and not mapped:
+        pytest.skip(
+            reason="IOMMU_IOAS_MAP_FILE requires the controllers behind an iommufd"
+        )
+    err, _ = cijoe.run("test -c /dev/udmabuf && test -c /dev/dmabuf_import")
+    if err:
+        pytest.skip(reason="Requires /dev/udmabuf and the dmabuf_import module")
+
+    out = _run_client(cijoe, homi_id, "dmabuf-readonly")
+    for reason in ("not enforced", "does not read", "not mapped"):
+        if reason in out:
+            pytest.skip(reason=f"dmabuf-readonly: {out.strip()}")
+    assert "dmabuf-readonly left as it was" in out
+
+
+@xnvme_parametrize(labels=["pcie"], opts=["be"])
+def test_upcie_ipc_dmabuf_for_reading_only_by_page_addresses(
+    cijoe, device, be_opts, cli_args
+):
+    """
+    DMA_MAP of a udmabuf with UPCIE_IPC_DMA_MAP_FLAG_READ and not _WRITE, which
+    the server maps with dmabuf_import and iommu_map_pa, --dmabuf-map map_pa:
+    a Read into it leaves it as it was
+    """
+
+    _dmabuf_readonly(cijoe, device, be_opts, "map_pa")
+
+
+@xnvme_parametrize(labels=["pcie"], opts=["be"])
+def test_upcie_ipc_dmabuf_for_reading_only_in_the_ioas(
+    cijoe, device, be_opts, cli_args
+):
+    """
+    As above, with the server mapping the udmabuf into the IOAS with
+    IOMMU_IOAS_MAP_FILE, --dmabuf-map map_file
+    """
+
+    _dmabuf_readonly(cijoe, device, be_opts, "map_file")
 
 
 @xnvme_parametrize(labels=["pcie"], opts=["be"])
