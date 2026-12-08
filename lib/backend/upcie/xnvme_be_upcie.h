@@ -66,6 +66,16 @@ enum xnvme_be_upcie_mode {
 };
 
 /**
+ * How a process that serves controllers behind an iommufd maps a client's dma-buf; from
+ * xnvme_opts.dmabuf_map
+ */
+enum xnvme_be_upcie_dmabuf_map {
+	XNVME_BE_UPCIE_DMABUF_MAP_AUTO = 0, ///< IOMMU_IOAS_MAP_FILE, else the modules
+	XNVME_BE_UPCIE_DMABUF_MAP_FILE,     ///< IOMMU_IOAS_MAP_FILE only
+	XNVME_BE_UPCIE_DMABUF_MAP_PA,       ///< dmabuf_import and iommu_map_pa only
+};
+
+/**
  * Shared controller state, one per physical controller, managed by cref.
  */
 struct xnvme_be_upcie_ctrlr {
@@ -175,6 +185,7 @@ struct xnvme_be_upcie_rte {
 	struct xnvme_be_upcie_rte_mem mem;
 	struct xnvme_be_upcie_rte_connection connection; ///< Set when another process owns this
 	int self_served; ///< Whether this process serves its controllers to itself, in-process
+	enum xnvme_be_upcie_dmabuf_map dmabuf_map;
 	int is_initialized;
 };
 

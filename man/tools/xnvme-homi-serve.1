@@ -35,6 +35,10 @@ xNVMe backend, e.g. 'spdk', 'libvfn', 'upcie'
 For be=upcie, host DMA heap size in bytes
 .TP
 .B
+[ \fB--dmabuf-map\fP STRING ]
+For be=upcie, how a client's dma-buf is mapped behind an iommufd: 'auto', 'map_file' or 'map_pa'
+.TP
+.B
 [ \fB--no-cuse\fP ]
 Disable the NVMe-driver \fBioctl\fP() CUSE mimic
 .TP

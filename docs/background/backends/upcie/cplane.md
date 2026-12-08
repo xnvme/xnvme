@@ -252,28 +252,34 @@ one place where a policy could be applied and of a record that needs no lock.
 ### Clients with device memory
 
 A client registers a dma-buf, for example of GPU memory, with
-`xnvme_buf_register_dmabuf()`, and the server describes it to the controller,
-so I/O a client submits from the host reaches that memory under either
-attachment mode. On `uio_pci_generic` the server imports the dma-buf on behalf
-of the controller, so that the exporter keeps the memory in the GPU where the
-controller can reach the GPU over PCI. `amdgpu` does that from Linux 6.15, and
-moves every pinned buffer before it. The controller needs a DMA mask above
-32 bits for this, and `uio_pci_generic` sets none: The mask is wide once the
-`nvme` driver has bound the controller since boot. With vfio, with a mask of
-32 bits, and where the kernel refuses the controller, the server imports on
-behalf of uPCIe's misc device, and `amdgpu` then moves the buffer to system
-memory. Behind an IOMMU, a dma-buf that `IOMMU_IOAS_MAP_FILE` accepts, such as
-one a vfio-pci device exports, is mapped with it. One exported by a GPU runtime
-is not accepted, and its description is installed from the physical addresses
-behind it instead, by the server here and by a process that opened the
-controller for itself. Either way, a dma-buf registered again, for another
-controller, gets the description it already has, so the addresses a client
-resolves through do not change, and it stays mapped until its last
-registration is unregistered. Another dma-buf of the same memory, exported
-again, is mapped with `IOMMU_IOAS_MAP_FILE` at addresses of its own, so its
-registration at the same address through another controller returns `-EBUSY`.
-There is one registration per dma-buf and controller, given back on
-`xnvme_buf_unregister()` or with the connection.
+`xnvme_buf_register_dmabuf()`, describing it in a `struct xnvme_mem_info`, and
+the server describes it to the controller, so I/O a client submits from the
+host reaches that memory under either attachment mode. On `uio_pci_generic`
+the server imports the dma-buf on behalf of the controller, so that the
+exporter keeps the memory in the GPU where the controller can reach the GPU
+over PCI. `amdgpu` does that from Linux 6.15, and moves every pinned buffer
+before it. The controller needs a DMA mask above 32 bits for this, and
+`uio_pci_generic` sets none: The mask is wide once the `nvme` driver has bound
+the controller since boot. With vfio, with a mask of 32 bits, and where the
+kernel refuses the controller, the server imports on behalf of uPCIe's misc
+device, and `amdgpu` then moves the buffer to system memory. Behind an IOMMU,
+a dma-buf that `IOMMU_IOAS_MAP_FILE` accepts, such as one a vfio-pci device
+exports, is mapped with it. One exported by a GPU runtime is not accepted, and
+its description is installed from the physical addresses behind it instead, by
+the server here and by a process that opened the controller for itself. Either
+way, a dma-buf registered again, for another controller, gets the description
+it already has, so the addresses a client resolves through do not change, and
+it stays mapped until its last registration is unregistered. `xnvme homi serve
+--dmabuf-map` sets which path is taken: `auto`, the default, tries
+`IOMMU_IOAS_MAP_FILE` and then the physical addresses, `map_file` and `map_pa`
+take one of the two only, and a dma-buf the one path does not accept fails to
+register. Without an IOMMU the dma-buf is described by its physical addresses,
+the only path, and the server does not start with `map_file` or `map_pa`.
+Another dma-buf of the same memory, exported again, is mapped with
+`IOMMU_IOAS_MAP_FILE` at addresses of its own, so its registration at the same
+address through another controller returns `-EBUSY`. There is one registration
+per dma-buf and controller, given back on `xnvme_buf_unregister()` or with the
+connection.
 
 The server also takes a request for a queue whose submission or completion
 queue lies in a region a client registered. It resolves the queue's addresses

@@ -82,6 +82,13 @@ struct xnvme_opts {
 	 * xnvme_cplane_serve()
 	 */
 	uint8_t homi_owner;
+
+	/**
+	 * upcie: how a process that serves controllers behind an iommufd maps a client's dma-buf:
+	 * "auto" or empty for IOMMU_IOAS_MAP_FILE with the dmabuf_import and iommu_map_pa modules
+	 * where that fails, "map_file" for IOMMU_IOAS_MAP_FILE only, "map_pa" for the modules only
+	 */
+	char dmabuf_map[XNVME_OPTS_NAME_LEN];
 };
 
 /**
