@@ -21,8 +21,8 @@ let
   upcie = fetchFromGitHub {
     owner = "safl";
     repo = "upcie";
-    tag = "v0.12.1";
-    hash = "sha256-+dw9HPXa6YVoM1C4YIbbH55Ec7wtn9+huiwEoLaXgxU=";
+    tag = "v0.13.1";
+    hash = "sha256-UHy1ixrZ4VlU2+sd+wMqCkxdVaHiPiKBBpiVVlsuDdU=";
   };
 
   # Header-only; the CUSE devices of homi and qublk take it as a meson

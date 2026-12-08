@@ -116,7 +116,7 @@ conf_data.set('XNVME_BE_RAMDISK_ENABLED', get_option('with-ramdisk').allowed())
 if is_linux
   upcie_dep = subproject(
     'upcie',
-    version: '>=0.12.1',
+    version: '>=0.13.1',
     default_options: ['skip-install=true'],
   ).get_variable('upcie_dep')
 else
@@ -174,7 +174,21 @@ hip_dep = cc.find_library(
   header_args: ['-D__HIP_PLATFORM_AMD__'],
   required: get_option('with-hip'),
 )
-conf_data.set('XNVME_HIP_ENABLED', is_linux and hip_dep.found() and get_option('with-hip').allowed())
+# The ROCm runtime below HIP, for the dma-buf export that reports where a range
+# lies in the buffer object it exports
+if hip_dep.found()
+  hsa_dep = cc.find_library(
+    'hsa-runtime64',
+    has_headers: ['hsa/hsa_ext_amd.h'],
+    required: get_option('with-hip'),
+  )
+else
+  hsa_dep = dependency('', required: false)
+endif
+conf_data.set(
+  'XNVME_HIP_ENABLED',
+  is_linux and hip_dep.found() and hsa_dep.found() and get_option('with-hip').allowed(),
+)
 conf_data.set('XNVME_BE_UPCIE_HIP_ENABLED', be_upcie and conf_data.get('XNVME_HIP_ENABLED'))
 if conf_data.get('XNVME_HIP_ENABLED')
   add_project_arguments('-D__HIP_PLATFORM_AMD__', language: 'c')
