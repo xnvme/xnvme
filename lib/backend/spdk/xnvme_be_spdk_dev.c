@@ -385,7 +385,6 @@ attach_cb(void *cb_ctx, const struct spdk_nvme_transport_id *trid, struct spdk_n
 
 	state->ctrlr = ctrlr;
 	state->attached = 1;
-	opts->spdk_fabrics = trid->trtype > SPDK_NVME_TRANSPORT_PCIE;
 }
 
 static int
@@ -601,6 +600,10 @@ xnvme_be_spdk_dev_open(struct xnvme_dev *dev)
 			return -EBUSY;
 		}
 	}
+
+	// Set here rather than in attach_cb(), which a reused controller does not pass through
+	dev->opts.spdk_fabrics =
+		spdk_nvme_ctrlr_get_transport_id(state->ctrlr)->trtype > SPDK_NVME_TRANSPORT_PCIE;
 
 	dev->ident.dtype =
 		dev->opts.nsid ? XNVME_DEV_TYPE_NVME_NAMESPACE : XNVME_DEV_TYPE_NVME_CONTROLLER;
