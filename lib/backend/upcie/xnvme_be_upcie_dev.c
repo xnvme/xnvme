@@ -215,7 +215,7 @@ _rte_term(void)
 {
 	xnvme_be_upcie_buf_regs_term();
 
-	xnvme_be_upcie_dmabufs_term(NULL);
+	xnvme_be_upcie_dmabufs_term();
 
 	if (g_upcie_rte.connection.alive) {
 		/* Closing the connection is what tells the server to take back what this
@@ -746,8 +746,6 @@ xnvme_be_upcie_ctrlr_term(void *handle)
 {
 	struct xnvme_be_upcie_ctrlr *ctrlr = handle;
 
-	xnvme_be_upcie_dmabufs_term(ctrlr);
-
 	if (g_upcie_rte.connection.alive) {
 		/* Hand the I/O queue back, if one was ever asked for, and let go
 		 * of the description and of the BAR0 mapping made for it. The
@@ -868,114 +866,16 @@ xnvme_be_upcie_qpair_delete(struct nvme_controller *ctrl, struct nvme_qpair *qp,
 }
 
 int
-xnvme_be_upcie_ctrlr_qpair_create_at(struct xnvme_dev *dev, uint64_t sq_addr, uint64_t cq_addr,
-				     uint16_t depth, uint32_t *qid)
-{
-	struct xnvme_be_upcie_state *state;
-	struct nvme_controller *ctrl;
-	struct nvme_command cmd = {0};
-	struct nvme_completion cpl = {0};
-	uint16_t allocated;
-	int err;
-
-	if (!dev || !qid || !depth || !sq_addr || !cq_addr) {
-		return -EINVAL;
-	}
-
-	state = &xnvme_be_state(dev)->upcie_state;
-	ctrl = state->ctrlr->ctrl;
-
-	pthread_mutex_lock(&g_upcie_rte.mem.lock);
-	err = nvme_controller_qid_alloc(ctrl);
-	pthread_mutex_unlock(&g_upcie_rte.mem.lock);
-	if (err < 0) {
-		XNVME_DEBUG("FAILED: nvme_controller_qid_alloc(); err(%d)", err);
-		return -EBUSY;
-	}
-	allocated = (uint16_t)err;
-
-	/* CQ first: the SQ create names it */
-	cmd.opc = 0x5; ///< Create I/O Completion Queue
-	cmd.prp1 = cq_addr;
-	cmd.cdw10 = ((uint32_t)(depth - 1) << 16) | allocated;
-	cmd.cdw11 = 0x1; ///< Physically contiguous
-	err = nvme_qpair_submit_sync(&ctrl->aq, &cmd, ctrl->base.admin_timeout_ms, &cpl);
-	if (err || (cpl.status & 0xFFFE)) {
-		/* A refused create completes with a status rather than failing */
-		XNVME_DEBUG("FAILED: Create I/O CQ; err(%d) status(0x%x)", err,
-			    cpl.status & 0xFFFE);
-		pthread_mutex_lock(&g_upcie_rte.mem.lock);
-		nvme_qid_free(ctrl->qids, allocated);
-		pthread_mutex_unlock(&g_upcie_rte.mem.lock);
-		return err ? err : -EIO;
-	}
-
-	memset(&cmd, 0, sizeof(cmd));
-	memset(&cpl, 0, sizeof(cpl));
-	cmd.opc = 0x1; ///< Create I/O Submission Queue
-	cmd.prp1 = sq_addr;
-	cmd.cdw10 = ((uint32_t)(depth - 1) << 16) | allocated;
-	cmd.cdw11 = ((uint32_t)allocated << 16) | 0x1;
-	err = nvme_qpair_submit_sync(&ctrl->aq, &cmd, ctrl->base.admin_timeout_ms, &cpl);
-	if (err || (cpl.status & 0xFFFE)) {
-		XNVME_DEBUG("FAILED: Create I/O SQ; err(%d) status(0x%x)", err,
-			    cpl.status & 0xFFFE);
-		xnvme_be_upcie_ctrlr_qpair_delete_id(dev, allocated);
-		return err ? err : -EIO;
-	}
-
-	*qid = allocated;
-
-	return 0;
-}
-
-int
 xnvme_be_upcie_ctrlr_qpair_delete_id(struct xnvme_dev *dev, uint32_t qid)
 {
-	struct xnvme_be_upcie_state *state;
-	struct nvme_controller *ctrl;
-	int err, first;
-
 	if (!dev || !qid) {
 		return -EINVAL;
 	}
-
-	state = &xnvme_be_state(dev)->upcie_state;
-	ctrl = state->ctrlr->ctrl;
-
-	if (g_upcie_rte.connection.alive) {
-		return xnvme_be_upcie_cplane_free_qpair_at(state->ctrlr, qid);
+	if (!g_upcie_rte.connection.alive) {
+		return -ENOTSUP;
 	}
 
-	{
-		struct nvme_command cmd = {0};
-		struct nvme_completion cpl = {0};
-
-		cmd.opc = 0x0; ///< Delete I/O Submission Queue
-		cmd.cdw10 = qid;
-		first = nvme_qpair_submit_sync(&ctrl->aq, &cmd, ctrl->base.admin_timeout_ms, &cpl);
-		if (first) {
-			XNVME_DEBUG("FAILED: Delete I/O SQ(%u); err(%d)", qid, first);
-		}
-	}
-	{
-		struct nvme_command cmd = {0};
-		struct nvme_completion cpl = {0};
-
-		cmd.opc = 0x4; ///< Delete I/O Completion Queue
-		cmd.cdw10 = qid;
-		err = nvme_qpair_submit_sync(&ctrl->aq, &cmd, ctrl->base.admin_timeout_ms, &cpl);
-		if (err) {
-			XNVME_DEBUG("FAILED: Delete I/O CQ(%u); err(%d)", qid, err);
-		}
-	}
-
-	/* The identifier goes back regardless; the client is gone either way */
-	pthread_mutex_lock(&g_upcie_rte.mem.lock);
-	nvme_qid_free(ctrl->qids, (uint16_t)qid);
-	pthread_mutex_unlock(&g_upcie_rte.mem.lock);
-
-	return first ? first : err;
+	return xnvme_be_upcie_cplane_free_qpair_at(xnvme_be_state(dev)->upcie_state.ctrlr, qid);
 }
 
 /* The events reach a client of a server; the server's own process has no connection to them */

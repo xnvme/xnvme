@@ -75,7 +75,11 @@ completes, so a Format NVM holds up buffer allocation for as long as the
 format takes.
 
 **homi** opens its controllers with `xnvme_opts.homi_owner` set, which uses
-them directly, as the owner, without serving them to itself.
+them directly, as the owner, without serving them to itself. The owner sends
+admin commands and commands on the sync queue pair, which the CUSE sessions of
+**homi** use. Creating a queue and registering memory return `-ENOTSUP` for
+the owner, since every other process reaches its controllers through a
+server.
 
 ### What crosses when a client attaches a controller
 

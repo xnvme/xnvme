@@ -110,6 +110,13 @@ of libxnvme.
     ``UPCIE_IPC_DEVICE_EVENT_FAILED``, when CSTS reports Controller Fatal
     Status, or when an admin command does not complete, which before marked
     it failed without telling the clients
+  - On ``upcie``, a process that opens a controller with ``opts.homi_id``
+    0 serves the controller to itself and sends its commands as a client of
+    ``xnvme homi serve`` does. ``struct xnvme_opts`` has ``homi_owner``,
+    which ``xnvme homi serve`` sets to open its controllers directly; with
+    it set, ``xnvme_queue_init()``, ``xnvme_queue_create()``,
+    ``xnvme_buf_register()`` and ``xnvme_buf_register_dmabuf()`` return
+    ``-ENOTSUP``
 
 * Command line
 

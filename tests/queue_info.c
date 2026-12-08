@@ -729,7 +729,128 @@ test_placed(struct xnvme_cli *cli)
 //
 // Command-Line Interface (CLI) definition
 //
+/**
+ * A controller opened with 'homi_owner', as 'xnvme homi serve' opens its controllers, takes an
+ * admin command and a read on its sync queue, and returns -ENOTSUP for a queue and for memory to
+ * register. The controller the command line opened is closed first, since the owner takes it.
+ */
+static int
+test_owner(struct xnvme_cli *cli)
+{
+	struct xnvme_cmd_prep_adm_identify_args idfy = {
+		.cns = XNVME_SPEC_BASE_CNS_IDENTIFY_CONTROLLER_DATA_STRUCTURE,
+	};
+	struct xnvme_opts opts = {0};
+	struct xnvme_queue *queue = NULL;
+	struct xnvme_cmd_ctx ctx = {0};
+	struct xnvme_dev *dev = NULL;
+	void *buf = NULL, *host = NULL;
+	int err;
+
+	err = xnvme_cli_to_opts(cli, &opts);
+	if (err) {
+		xnvme_cli_perr("xnvme_cli_to_opts()", err);
+		return err;
+	}
+	xnvme_dev_close(cli->args.dev);
+	cli->args.dev = NULL;
+
+	opts.homi_owner = 1;
+	err = xnvme_dev_open_uri(cli->args.uri, &opts, &dev);
+	if (err) {
+		xnvme_cli_perr("xnvme_dev_open_uri(homi_owner)", err);
+		return err;
+	}
+
+	buf = xnvme_buf_alloc(dev, 4096);
+	if (!buf) {
+		err = -errno;
+		xnvme_cli_perr("xnvme_buf_alloc()", err);
+		goto exit;
+	}
+	xnvme_dev_get_cmd_ctx(dev, &ctx);
+	err = xnvme_cmd_prep_adm_identify(&ctx.cmd, &idfy);
+	err = err ? err : xnvme_cmd_pass_admin(&ctx, buf, 4096, NULL, 0);
+	if (err || xnvme_cmd_ctx_cpl_status(&ctx)) {
+		xnvme_cli_pinf("FAILED: Identify Controller as the owner; err(%d)", err);
+		err = err ? err : -EIO;
+		goto exit;
+	}
+	{
+		struct xnvme_cmd_prep_nvm_read_args read = {
+			.nsid = xnvme_dev_get_nsid(dev),
+			.slba = 0,
+			.nlb = 0,
+		};
+
+		xnvme_dev_get_cmd_ctx(dev, &ctx);
+		err = xnvme_cmd_prep_nvm_read(&ctx.cmd, &read);
+		err = err ? err
+			  : xnvme_cmd_pass(&ctx, buf, xnvme_dev_get_geo(dev)->lba_nbytes, NULL, 0);
+		if (err || xnvme_cmd_ctx_cpl_status(&ctx)) {
+			xnvme_cli_pinf("FAILED: a read on the sync queue as the owner; err(%d)",
+				       err);
+			err = err ? err : -EIO;
+			goto exit;
+		}
+	}
+
+	err = xnvme_queue_init(dev, CAPACITY, 0, &queue);
+	if (err != -ENOTSUP) {
+		xnvme_cli_pinf("FAILED: xnvme_queue_init() as the owner; err(%d), want -ENOTSUP",
+			       err);
+		err = -EIO;
+		goto exit;
+	}
+	queue = NULL;
+
+	host = aligned_alloc(1 << 21, 1 << 21);
+	if (!host) {
+		err = -ENOMEM;
+		goto exit;
+	}
+	err = xnvme_buf_register(dev, host, 1 << 21);
+	if (err != -ENOTSUP) {
+		xnvme_cli_pinf("FAILED: xnvme_buf_register() as the owner; err(%d), want -ENOTSUP",
+			       err);
+		if (!err) {
+			xnvme_buf_unregister(dev, host);
+		}
+		err = -EIO;
+		goto exit;
+	}
+	err = 0;
+	xnvme_cli_pinf("LGTM: the owner sends admin commands and reads on its sync queue, and "
+		       "gets -ENOTSUP for a queue and for memory to register");
+
+exit:
+	if (queue) {
+		xnvme_queue_term(queue);
+	}
+	free(host);
+	if (buf) {
+		xnvme_buf_free(dev, buf);
+	}
+	xnvme_dev_close(dev);
+
+	return err;
+}
+
 static struct xnvme_cli_sub g_subs[] = {
+	{
+		"owner",
+		"Expect -ENOTSUP for a queue and for memory to register on an owned controller",
+		"Open the controller with 'homi_owner', as 'xnvme homi serve' does: an admin "
+		"command and a read on the sync queue complete, and a queue and memory to "
+		"register return -ENOTSUP",
+		test_owner,
+		{
+			{XNVME_CLI_OPT_POSA_TITLE, XNVME_CLI_SKIP},
+			{XNVME_CLI_OPT_URI, XNVME_CLI_POSA},
+
+			XNVME_CLI_SYNC_OPTS,
+		},
+	},
 	{
 		"create",
 		"Create and delete external queues in memory the caller provides",
