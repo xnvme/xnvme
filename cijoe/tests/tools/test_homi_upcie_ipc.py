@@ -550,7 +550,7 @@ elif case == "admin":
     assert not err, f"ADMIN_CMD Get Features: error({err})"
 
     # The I/O queues are the server's to create and delete
-    for opc in (0x00, 0x01, 0x04, 0x05, 0x7C):
+    for opc in (0x00, 0x01, 0x04, 0x05, 0x7C, 0x0C):
         cmd = struct.pack("<B63x", opc)
         err, _ = nvme(s, NVME_ADMIN_CMD, cmd + bytes(16))
         assert err == EPERM, f"ADMIN_CMD opc({opc:#x}): error({err})"
@@ -886,8 +886,8 @@ def test_upcie_ipc_nvme_admin_cmd(cijoe, device, be_opts, cli_args):
     """
     ADMIN_CMD runs Identify into a buffer the client allocated from the heap
     and addressed through the heap's description, and Get Features without a
-    buffer; the commands that create or delete I/O queues, and Doorbell Buffer
-    Config, are refused with EPERM
+    buffer; the commands that create or delete I/O queues, Doorbell Buffer
+    Config and Asynchronous Event Request are refused with EPERM
     """
 
     homi_id = _served(cijoe, be_opts)
