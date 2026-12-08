@@ -12,6 +12,7 @@
 #include <inttypes.h>
 
 #include <libxnvme.h>
+#include <libxnvme_cplane.h>
 #include <xnvme_be.h>
 #include <xnvme_dev.h>
 
@@ -19,6 +20,8 @@
 #include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/epoll.h>
+#include <sys/eventfd.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/un.h>
@@ -41,6 +44,157 @@ static struct {
 } g_ipc;
 
 static pthread_mutex_t g_ipc_lock = PTHREAD_MUTEX_INITIALIZER;
+
+#define IPC_EVENTS_MAX 16 ///< Events a controller's queue holds
+
+/*
+ * The events of the controller at an index of the server, while the process is attached to it.
+ * The connection's notice callback, under g_ipc_lock, puts them; xnvme_dev_event_get() takes
+ * them without g_ipc_lock, so g_ipc_events_lock guards the queues and is taken after g_ipc_lock.
+ */
+static struct ipc_events {
+	struct xnvme_dev_event *ring; ///< IPC_EVENTS_MAX of them; NULL while not attached
+	uint32_t head;                ///< The oldest
+	uint32_t n;
+	uint32_t pending; ///< 1 << kind of each REMOVED, FAILED or RESET that found the ring full
+	int efd;          ///< An eventfd, readable while the ring holds events or one is pending
+	int epfd;         ///< An epoll of efd and the connection's socket, or -1 until asked for
+} g_ipc_events[XNVME_CPLANE_MAX_CTRLRS];
+
+static pthread_mutex_t g_ipc_events_lock = PTHREAD_MUTEX_INITIALIZER;
+
+/* Whether the connection is attached to the device at `index`; callers hold g_ipc_lock */
+static int
+_attached(uint32_t index)
+{
+	for (uint32_t i = 0; i < g_ipc.mem.ndevs; ++i) {
+		if (g_ipc.mem.devs[i] == index) {
+			return 1;
+		}
+	}
+
+	return 0;
+}
+
+/* Set up the queue of the controller at `index`; callers hold g_ipc_lock */
+static int
+_events_open(uint32_t index)
+{
+	struct ipc_events *e = &g_ipc_events[index];
+	int err = 0;
+
+	pthread_mutex_lock(&g_ipc_events_lock);
+	if (!e->ring) {
+		e->ring = calloc(IPC_EVENTS_MAX, sizeof(*e->ring));
+		e->efd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+		e->epfd = -1;
+		e->head = 0;
+		e->n = 0;
+		if (!e->ring || (e->efd < 0)) {
+			err = e->ring ? -errno : -ENOMEM;
+			free(e->ring);
+			e->ring = NULL;
+			if (e->efd >= 0) {
+				close(e->efd);
+			}
+		}
+	}
+	pthread_mutex_unlock(&g_ipc_events_lock);
+
+	return err;
+}
+
+/* Drop the queue of the controller at `index` */
+static void
+_events_close(uint32_t index)
+{
+	struct ipc_events *e = &g_ipc_events[index];
+
+	pthread_mutex_lock(&g_ipc_events_lock);
+	if (e->ring) {
+		free(e->ring);
+		close(e->efd);
+		if (e->epfd >= 0) {
+			close(e->epfd);
+		}
+		memset(e, 0, sizeof(*e));
+	}
+	pthread_mutex_unlock(&g_ipc_events_lock);
+}
+
+/*
+ * The connection's notice callback: queue an event of the NVMe domain, or a device's removal or
+ * failure, for the controller the notice names; on any thread that holds g_ipc_lock
+ */
+static void
+_on_notice(void *XNVME_UNUSED(arg), const struct upcie_ipc_hdr *msg)
+{
+	const struct nvme_ipc_hdr *h = (const void *)msg;
+	struct xnvme_dev_event *ev;
+	struct ipc_events *e;
+	uint32_t kind = 0;
+
+	if (msg->dev_index >= XNVME_CPLANE_MAX_CTRLRS) {
+		return;
+	}
+	if ((msg->op == UPCIE_IPC_OP_DEVICE_EVENT) &&
+	    (msg->nbytes >= sizeof(struct upcie_ipc_device_event))) {
+		switch (((const struct upcie_ipc_device_event *)msg)->event) {
+		case UPCIE_IPC_DEVICE_EVENT_REMOVED:
+			kind = XNVME_DEV_EVENT_REMOVED;
+			break;
+		case UPCIE_IPC_DEVICE_EVENT_FAILED:
+			kind = XNVME_DEV_EVENT_FAILED;
+			break;
+		}
+	} else if ((msg->op == UPCIE_IPC_OP_DOMAIN) && (msg->nbytes >= sizeof(*h))) {
+		if ((h->op == NVME_IPC_OP_ASYNC_EVENT) &&
+		    (msg->nbytes >= offsetof(struct nvme_ipc_async_event, log))) {
+			kind = XNVME_DEV_EVENT_ASYNC;
+		} else if ((h->op == NVME_IPC_OP_CTRLR_RESET) &&
+			   (msg->nbytes >= sizeof(struct nvme_ipc_ctrlr_reset))) {
+			kind = XNVME_DEV_EVENT_RESET;
+		}
+	}
+	if (!kind) {
+		return;
+	}
+
+	pthread_mutex_lock(&g_ipc_events_lock);
+	e = &g_ipc_events[msg->dev_index];
+	if (e->ring && (e->n == IPC_EVENTS_MAX) && (kind != XNVME_DEV_EVENT_ASYNC)) {
+		/* Carries nothing but its kind, and the client must learn of it */
+		e->pending |= 1U << kind;
+		if (eventfd_write(e->efd, 1)) {
+			XNVME_DEBUG("FAILED: eventfd_write(); errno(%d)", errno);
+		}
+		pthread_mutex_unlock(&g_ipc_events_lock);
+		return;
+	}
+	if (!e->ring || (e->n == IPC_EVENTS_MAX)) {
+		XNVME_DEBUG("INFO: dropping event kind(%u) of dev(%u)", kind, msg->dev_index);
+		pthread_mutex_unlock(&g_ipc_events_lock);
+		return;
+	}
+	ev = &e->ring[(e->head + e->n) % IPC_EVENTS_MAX];
+	memset(ev, 0, sizeof(*ev));
+	ev->kind = kind;
+	if (kind == XNVME_DEV_EVENT_ASYNC) {
+		const struct nvme_ipc_async_event *a = (const void *)msg;
+
+		ev->cdw0 = a->cdw0;
+		ev->log_nbytes = XNVME_MIN(a->log_nbytes, (uint32_t)sizeof(ev->log));
+		ev->log_nbytes = XNVME_MIN(
+			ev->log_nbytes,
+			msg->nbytes - (uint32_t)offsetof(struct nvme_ipc_async_event, log));
+		memcpy(ev->log, a->log, ev->log_nbytes);
+	}
+	e->n += 1;
+	if (eventfd_write(e->efd, 1)) {
+		XNVME_DEBUG("FAILED: eventfd_write(); errno(%d)", errno);
+	}
+	pthread_mutex_unlock(&g_ipc_events_lock);
+}
 
 /* Send the command `h` of the NVMe domain about `ctrlr`, and take the reply in it */
 static int
@@ -172,6 +326,7 @@ _open(uint32_t homi_id)
 		_conn_close();
 		return err;
 	}
+	g_ipc.conn.notice = _on_notice;
 	g_ipc.open = 1;
 
 	return 0;
@@ -187,6 +342,9 @@ _close(void)
 	upcie_ipc_mem_term(&g_ipc.mem);
 	_conn_close();
 	memset(&g_ipc, 0, sizeof(g_ipc));
+	for (uint32_t i = 0; i < XNVME_CPLANE_MAX_CTRLRS; ++i) {
+		_events_close(i);
+	}
 }
 
 /* The server's index of `bdf`, from the devices of its status, with its name of it in `name` */
@@ -283,8 +441,13 @@ xnvme_be_upcie_ipc_client_init_connection(uint32_t homi_id, const char *bdf,
 		return err;
 	}
 	index = _index_of(bdf, name, sizeof(name));
-	err = (index < 0) ? index : upcie_ipc_mem_attach(&g_ipc.mem, (uint32_t)index);
+	err = (index < 0) ? index : _events_open((uint32_t)index);
+	err = err ? err : upcie_ipc_mem_attach(&g_ipc.mem, (uint32_t)index);
 	if (err) {
+		if ((index >= 0) && (index < XNVME_CPLANE_MAX_CTRLRS) &&
+		    !_attached((uint32_t)index)) {
+			_events_close((uint32_t)index);
+		}
 		XNVME_DEBUG("FAILED: attaching bdf(%s); err(%d)", bdf, err);
 		if (!g_upcie_rte.connection.alive) {
 			_close();
@@ -338,6 +501,9 @@ xnvme_be_upcie_ipc_client_detach(struct xnvme_be_upcie_ctrlr *ctrlr)
 
 	pthread_mutex_lock(&g_ipc_lock);
 	err = g_ipc.open ? upcie_ipc_mem_detach(&g_ipc.mem, (uint32_t)ctrlr->index) : -ENOTCONN;
+	if (!err) {
+		_events_close((uint32_t)ctrlr->index);
+	}
 	pthread_mutex_unlock(&g_ipc_lock);
 	if (err) {
 		XNVME_DEBUG("FAILED: upcie_ipc_mem_detach(%d); err(%d)", ctrlr->index, err);
@@ -583,6 +749,99 @@ xnvme_be_upcie_ipc_client_server_gone(void)
 	pthread_mutex_unlock(&g_ipc_lock);
 
 	return err != 0;
+}
+
+int
+xnvme_be_upcie_ipc_client_event_fd(uint32_t index)
+{
+	struct ipc_events *e;
+	int fd;
+
+	if (index >= XNVME_CPLANE_MAX_CTRLRS) {
+		return -EINVAL;
+	}
+	if (g_upcie_rte.self_served) {
+		return -ENOTSUP;
+	}
+
+	pthread_mutex_lock(&g_ipc_lock);
+	pthread_mutex_lock(&g_ipc_events_lock);
+	e = &g_ipc_events[index];
+	if (!g_ipc.open || !e->ring) {
+		fd = -ENOTCONN;
+	} else if (e->epfd >= 0) {
+		fd = e->epfd;
+	} else {
+		struct epoll_event on_efd = {.events = EPOLLIN, .data.fd = e->efd};
+		struct epoll_event on_sock = {.events = EPOLLIN, .data.fd = g_ipc.conn.sock};
+
+		/* A notice waiting on the socket is taken by xnvme_dev_event_get() */
+		fd = epoll_create1(EPOLL_CLOEXEC);
+		if (fd < 0) {
+			fd = -errno;
+		} else if (epoll_ctl(fd, EPOLL_CTL_ADD, e->efd, &on_efd) ||
+			   epoll_ctl(fd, EPOLL_CTL_ADD, g_ipc.conn.sock, &on_sock)) {
+			int err = -errno;
+
+			close(fd);
+			fd = err;
+		}
+		e->epfd = (fd < 0) ? -1 : fd;
+	}
+	pthread_mutex_unlock(&g_ipc_events_lock);
+	pthread_mutex_unlock(&g_ipc_lock);
+
+	return fd;
+}
+
+int
+xnvme_be_upcie_ipc_client_event_get(uint32_t index, struct xnvme_dev_event *event)
+{
+	struct ipc_events *e;
+	int gone = 0, err;
+
+	if (index >= XNVME_CPLANE_MAX_CTRLRS) {
+		return -EINVAL;
+	}
+
+	/* A thread in a request takes the notices that arrive meanwhile */
+	if (!pthread_mutex_trylock(&g_ipc_lock)) {
+		if (g_ipc.open) {
+			if (g_upcie_rte.self_served) {
+				xnvme_be_upcie_ipc_serve_poll();
+			}
+			gone = upcie_ipc_conn_alive(&g_ipc.conn) == -ENOTCONN;
+		}
+		pthread_mutex_unlock(&g_ipc_lock);
+	}
+
+	pthread_mutex_lock(&g_ipc_events_lock);
+	e = &g_ipc_events[index];
+	if (!e->ring) {
+		err = -ENOTCONN;
+	} else if (!e->n && !e->pending) {
+		err = gone ? -ENOTCONN : -EAGAIN;
+	} else {
+		if (e->n) {
+			*event = e->ring[e->head];
+			e->head = (e->head + 1) % IPC_EVENTS_MAX;
+			e->n -= 1;
+		} else {
+			/* After the ring, as they came after it filled; the lowest kind first */
+			memset(event, 0, sizeof(*event));
+			event->kind = (uint32_t)__builtin_ctz(e->pending);
+			e->pending &= e->pending - 1;
+		}
+		if (!e->n && !e->pending) {
+			eventfd_t count;
+
+			(void)eventfd_read(e->efd, &count);
+		}
+		err = 0;
+	}
+	pthread_mutex_unlock(&g_ipc_events_lock);
+
+	return err;
 }
 
 void

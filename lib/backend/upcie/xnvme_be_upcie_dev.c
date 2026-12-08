@@ -964,6 +964,31 @@ xnvme_be_upcie_ctrlr_qpair_delete_id(struct xnvme_dev *dev, uint32_t qid)
 	return first ? first : err;
 }
 
+/* The events reach a client of a server; the server's own process has no connection to them */
+static int
+xnvme_be_upcie_dev_event_fd(struct xnvme_dev *dev)
+{
+	struct xnvme_be_upcie_state *state = &xnvme_be_state(dev)->upcie_state;
+
+	if (!state->ctrlr || !state->ctrlr->attached) {
+		return -ENOTSUP;
+	}
+
+	return xnvme_be_upcie_ipc_client_event_fd((uint32_t)state->ctrlr->index);
+}
+
+static int
+xnvme_be_upcie_dev_event_get(struct xnvme_dev *dev, struct xnvme_dev_event *event)
+{
+	struct xnvme_be_upcie_state *state = &xnvme_be_state(dev)->upcie_state;
+
+	if (!state->ctrlr || !state->ctrlr->attached) {
+		return -ENOTSUP;
+	}
+
+	return xnvme_be_upcie_ipc_client_event_get((uint32_t)state->ctrlr->index, event);
+}
+
 #endif
 
 struct xnvme_be_dev g_xnvme_be_upcie_dev = {
@@ -973,6 +998,8 @@ struct xnvme_be_dev g_xnvme_be_upcie_dev = {
 	.id = "upcie",
 	.ctrlr_init = xnvme_be_upcie_ctrlr_init,
 	.ctrlr_term = xnvme_be_upcie_ctrlr_term,
+	.event_fd = xnvme_be_upcie_dev_event_fd,
+	.event_get = xnvme_be_upcie_dev_event_get,
 #else
 	.dev_open = xnvme_be_nosys_dev_open,
 	.dev_close = xnvme_be_nosys_dev_close,

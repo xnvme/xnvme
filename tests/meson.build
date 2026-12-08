@@ -168,6 +168,7 @@ endif
 
 if is_linux
   tests += {'dmabuf_udmabuf.c': []}
+  tests += {'dev_event.c': []}
 endif
 
 # Drives a controller with the NVMe driver of the upcie backend, through its private headers

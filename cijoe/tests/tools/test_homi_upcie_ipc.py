@@ -951,6 +951,24 @@ def test_upcie_ipc_nvme_a_closed_client_gives_back_its_qpairs(
 
 
 @xnvme_parametrize(labels=["pcie"], opts=["be"])
+def test_upcie_ipc_client_takes_an_asynchronous_event(cijoe, device, be_opts, cli_args):
+    """
+    A client of libxnvme sets the Temperature Threshold below the Composite
+    Temperature and takes the controller's SMART / Health event, with its log
+    page, from the descriptor of xnvme_dev_event_fd() and xnvme_dev_event_get();
+    the threshold is restored
+    """
+
+    homi_id = _served(cijoe, be_opts)
+
+    err, state = cijoe.run(
+        f"xnvme test dev-event temperature {device['uri']} --be {be_opts['be']}"
+        f" --homi-id {homi_id}"
+    )
+    assert not err, state.output()
+
+
+@xnvme_parametrize(labels=["pcie"], opts=["be"])
 def test_upcie_ipc_client_of_libxnvme(cijoe, device, be_opts, cli_args):
     """
     A client of libxnvme opens the controller, identifies it and reads a block

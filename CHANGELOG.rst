@@ -66,6 +66,12 @@ of libxnvme.
     keep their values
   - ``struct xnvme_opts`` no longer has the fields ``device_heap_size`` and
     ``gpu_id``
+  - ``xnvme_dev_event_fd()`` and ``xnvme_dev_event_get()`` are added. They
+    give the events of the controller of a device as a ``struct
+    xnvme_dev_event``, such as an Asynchronous Event Request completion with
+    the log page it names. The descriptor is readable while an event waits.
+    On ``upcie`` a client of ``xnvme homi serve`` takes the events the
+    server sends; other backends return ``-ENOSYS``
 
 * Backends
 
