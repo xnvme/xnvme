@@ -99,6 +99,78 @@ udmabuf_create(uint64_t nbytes, int *memfd, void **vaddr)
 	return udmabuf_create_flags(nbytes, 0, memfd, vaddr);
 }
 
+/** A dma-buf of udmabuf over the pages `pages` of memfd, mapped at *vaddr */
+static int
+udmabuf_create_pages(int memfd, const uint32_t *pages, uint32_t npages, void **vaddr)
+{
+	size_t psize = (size_t)sysconf(_SC_PAGESIZE);
+	struct udmabuf_create_list *list;
+	int dev, fd, err;
+
+	list = calloc(1, sizeof(*list) + npages * sizeof(list->list[0]));
+	if (!list) {
+		return -ENOMEM;
+	}
+	list->count = npages;
+	for (uint32_t i = 0; i < npages; ++i) {
+		list->list[i].memfd = (uint32_t)memfd;
+		list->list[i].offset = pages[i] * psize;
+		list->list[i].size = psize;
+	}
+
+	dev = open("/dev/udmabuf", O_RDWR);
+	if (dev < 0) {
+		err = -errno;
+		xnvme_cli_perr("open(/dev/udmabuf)", err);
+		free(list);
+		return err;
+	}
+	fd = ioctl(dev, UDMABUF_CREATE_LIST, list);
+	err = fd < 0 ? -errno : 0;
+	close(dev);
+	free(list);
+	if (err) {
+		xnvme_cli_perr("UDMABUF_CREATE_LIST", err);
+		return err;
+	}
+
+	*vaddr = mmap(NULL, npages * psize, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+	if (*vaddr == MAP_FAILED) {
+		err = -errno;
+		close(fd);
+		return err;
+	}
+
+	return fd;
+}
+
+/** Read `nbytes` at `slba` into `buf` with one NVM Read */
+static int
+nvm_read_at(struct xnvme_dev *dev, uint64_t slba, void *buf, uint64_t nbytes)
+{
+	const struct xnvme_geo *geo = xnvme_dev_get_geo(dev);
+	struct xnvme_cmd_prep_nvm_read_args args = {
+		.nsid = xnvme_dev_get_nsid(dev),
+		.slba = slba,
+		.nlb = (uint16_t)(nbytes / geo->lba_nbytes - 1),
+	};
+	struct xnvme_cmd_ctx ctx = {0};
+	int err;
+
+	xnvme_dev_get_cmd_ctx(dev, &ctx);
+	err = xnvme_cmd_prep_nvm_read(&ctx.cmd, &args);
+	if (!err) {
+		err = xnvme_cmd_pass(&ctx, buf, nbytes, NULL, 0);
+	}
+	if (err || xnvme_cmd_ctx_cpl_status(&ctx)) {
+		xnvme_cli_pinf("FAILED: read at slba %" PRIu64 "; err(%d)", slba, err);
+		xnvme_cmd_ctx_pr(&ctx, XNVME_PR_DEF);
+		return err ? err : -EIO;
+	}
+
+	return 0;
+}
+
 static int
 nvm_rw(struct xnvme_dev *dev, int wr, char *buf, uint64_t nbytes)
 {
@@ -814,6 +886,121 @@ exit:
 	return err;
 }
 
+/**
+ * Two dma-bufs over pages of one memfd, [0, 1] and [0, 2], share their first page and differ in
+ * the second; a read into each lands in that dma-buf's own pages. Reads only.
+ */
+static int
+test_shared_page(struct xnvme_cli *cli)
+{
+	struct xnvme_dev *dev = cli->args.dev;
+	const struct xnvme_geo *geo = xnvme_dev_get_geo(dev);
+	size_t psize = (size_t)sysconf(_SC_PAGESIZE);
+	const uint32_t pages[2][2] = {{0, 1}, {0, 2}};
+	const uint64_t slba[2] = {0, (1UL << 20) / geo->lba_nbytes};
+	size_t nbytes = 2 * psize;
+	char *expected[2] = {NULL, NULL};
+	void *vaddr[2] = {MAP_FAILED, MAP_FAILED};
+	int fd[2] = {-1, -1}, registered[2] = {0, 0};
+	char *host = MAP_FAILED;
+	int memfd = -1, err = 0;
+
+	if ((psize % geo->lba_nbytes) || (geo->mdts_nbytes && (geo->mdts_nbytes < nbytes))) {
+		xnvme_cli_pinf("SKIPPED: two pages are not one read of whole blocks here");
+		return 0;
+	}
+
+	memfd = memfd_create("xnvme-test-udmabuf", MFD_ALLOW_SEALING);
+	if ((memfd < 0) || ftruncate(memfd, 3 * psize) ||
+	    fcntl(memfd, F_ADD_SEALS, F_SEAL_SHRINK)) {
+		err = -errno;
+		xnvme_cli_perr("memfd", err);
+		goto exit;
+	}
+	host = mmap(NULL, 3 * psize, PROT_READ | PROT_WRITE, MAP_SHARED, memfd, 0);
+	if (host == MAP_FAILED) {
+		err = -errno;
+		goto exit;
+	}
+
+	for (int i = 0; i < 2; ++i) {
+		expected[i] = xnvme_buf_alloc(dev, nbytes);
+		if (!expected[i]) {
+			err = -errno;
+			xnvme_cli_perr("xnvme_buf_alloc()", err);
+			goto exit;
+		}
+		err = nvm_read_at(dev, slba[i], expected[i], nbytes);
+		if (err) {
+			goto exit;
+		}
+	}
+	for (int i = 0; i < 2; ++i) {
+		fd[i] = udmabuf_create_pages(memfd, pages[i], 2, &vaddr[i]);
+		if (fd[i] < 0) {
+			err = fd[i];
+			goto exit;
+		}
+		err = register_udmabuf(dev, fd[i], vaddr[i]);
+		if (err) {
+			xnvme_cli_perr("xnvme_buf_register_dmabuf()", err);
+			goto exit;
+		}
+		registered[i] = 1;
+	}
+
+	for (int i = 0; i < 2; ++i) {
+		for (int p = 0; p < 2; ++p) {
+			fill_complement(host + pages[i][p] * psize, expected[i] + p * psize,
+					psize);
+		}
+		err = nvm_read_at(dev, slba[i], vaddr[i], nbytes);
+		if (err) {
+			goto exit;
+		}
+		for (int p = 0; p < 2; ++p) {
+			if (memcmp(host + pages[i][p] * psize, expected[i] + p * psize, psize)) {
+				xnvme_cli_pinf("FAILED: the read into dma-buf %d did not land in "
+					       "memfd page %u",
+					       i, pages[i][p]);
+				err = -EIO;
+				goto exit;
+			}
+		}
+	}
+	// The second read wrote page 0 again, and must have left page 1 as the first read left it
+	if (memcmp(host + psize, expected[0] + psize, psize)) {
+		xnvme_cli_pinf("FAILED: the read into dma-buf 1 wrote memfd page 1, of dma-buf 0");
+		err = -EIO;
+		goto exit;
+	}
+	xnvme_cli_pinf("LGTM: two dma-bufs sharing their first page each took their own read");
+
+exit:
+	for (int i = 0; i < 2; ++i) {
+		if (registered[i]) {
+			xnvme_buf_unregister(dev, vaddr[i]);
+		}
+		if (vaddr[i] != MAP_FAILED) {
+			munmap(vaddr[i], nbytes);
+		}
+		if (fd[i] >= 0) {
+			close(fd[i]);
+		}
+		if (expected[i]) {
+			xnvme_buf_free(dev, expected[i]);
+		}
+	}
+	if (host != MAP_FAILED) {
+		munmap(host, 3 * psize);
+	}
+	if (memfd >= 0) {
+		close(memfd);
+	}
+
+	return err;
+}
+
 /** The range is PROT_NONE, as a caller's is whose memory the CPU cannot access, so an access by
  * the library faults; the bytes are checked through the memfd's own mapping */
 static int
@@ -1062,6 +1249,20 @@ static struct xnvme_cli_sub g_subs[] = {
 			{XNVME_CLI_OPT_URI, XNVME_CLI_POSA},
 
 			{XNVME_CLI_OPT_NON_POSA_TITLE, XNVME_CLI_SKIP},
+			XNVME_CLI_SYNC_OPTS,
+		},
+	},
+	{
+		"shared-page",
+		"Read into two dma-bufs of one memfd that share their first page",
+		"Read into two dma-bufs of one memfd that share their first page",
+		test_shared_page,
+		{
+			{XNVME_CLI_OPT_POSA_TITLE, XNVME_CLI_SKIP},
+			{XNVME_CLI_OPT_URI, XNVME_CLI_POSA},
+
+			{XNVME_CLI_OPT_NON_POSA_TITLE, XNVME_CLI_SKIP},
+			{XNVME_CLI_OPT_DMABUF_MAP, XNVME_CLI_LOPT},
 			XNVME_CLI_SYNC_OPTS,
 		},
 	},
