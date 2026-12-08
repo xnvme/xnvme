@@ -31,8 +31,13 @@ lets it idle. The slot table the host and the kernel share is the one
 ## Registering memory
 
 `xnvme_buf_register()` works as {ref}`sec-backends-upcie-cuda-memory-register`
-describes for **upcie-cuda**, with HIP device memory, exported through the HIP
-runtime where a server holds the controller. Which controllers reach a
+describes for **upcie-cuda**, with HIP device memory. Which controllers reach a
 registration is as {ref}`sec-backends-upcie-cuda-iommu-register` describes:
 every one where the process drives them itself, and those it was registered
 through where they are served.
+
+For served controllers: ROCm exports the whole buffer object a range lies in,
+and allocations below 2 MiB share one buffer object. The registrations in one
+object are handled together. A controller reaches all of them once one of them
+is registered through that controller, and closing a controller drops them only
+when no other controller reaches the object.

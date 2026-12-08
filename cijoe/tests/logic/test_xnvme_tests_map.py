@@ -71,6 +71,15 @@ def test_register_read(cijoe, device, be_opts, cli_args):
     assert not err
 
 
+@xnvme_parametrize(labels=["pcie"], opts=["be"])
+def test_hip_register_packed(cijoe, device, be_opts, cli_args):
+    if be_opts["be"] != "upcie-hip":
+        pytest.skip(reason="Registers memory from hipMalloc()")
+
+    err, _ = cijoe.run(f"xnvme test map register_packed {cli_args}")
+    assert not err
+
+
 @xnvme_parametrize(labels=["dmabuf"], opts=["be"])
 def test_register_packed_async(cijoe, device, be_opts, cli_args):
     """io_uring_dmabuf looks registered device memory up for a command on a queue"""
