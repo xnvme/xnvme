@@ -44,6 +44,14 @@ struct nvme_qpair {
 	uint8_t phase;
 	uint8_t _rsdv[3];
 	struct nvme_request_pool *rpool; ///< Command Identifier tracking and user-callback
+
+	/**
+	 * Called with each completion that nvme_qpair_reap_cid() takes and that is neither the
+	 * one it waits for nor that of a command given up on, as the completion of an
+	 * Asynchronous Event Request the caller keeps in flight; NULL drops them
+	 */
+	void (*cpl_other)(void *arg, const struct nvme_completion *cpl);
+	void *cpl_other_arg; ///< Passed to cpl_other
 };
 
 /**
@@ -157,8 +165,9 @@ nvme_qpair_reap_cpl(struct nvme_qpair *qp, int timeout_ms, struct nvme_completio
  * Reaps completions until the one of the given command identifier and returns it in cpl
  *
  * Completions of other commands are consumed on the way. The request of one that
- * nvme_qpair_submit_sync() gave up on is freed; any other is dropped. Thus, no other
- * command may be in flight on the queue, except those that timed out, while this runs.
+ * nvme_qpair_submit_sync() gave up on is freed; any other goes to qp->cpl_other, or is
+ * dropped without one. Thus, no other command may be in flight on the queue while this
+ * runs, except those that timed out and those whose completion qp->cpl_other takes.
  *
  * timeout_ms counts the polls that find no completion, as nvme_qpair_reap_cpl() does, so
  * each completion passed over can make the wait a little longer.
@@ -188,6 +197,10 @@ nvme_qpair_reap_cid(struct nvme_qpair *qp, uint16_t cid, int timeout_ms,
 		if (qp->rpool && cpl->cid < NVME_REQUEST_POOL_LEN &&
 		    qp->rpool->reqs[cpl->cid].timedout) {
 			nvme_request_free(qp->rpool, cpl->cid);
+			continue;
+		}
+		if (qp->cpl_other) {
+			qp->cpl_other(qp->cpl_other_arg, cpl);
 			continue;
 		}
 		UPCIE_DEBUG("Dropping the completion of cid(%u) waiting for cid(%u)", cpl->cid,
@@ -252,7 +265,8 @@ nvme_qpair_enqueue(struct nvme_qpair *qp, struct nvme_command *cmd)
  * and sets up PRP1/PRP2 manually. The function does not modify or validate the PRP fields.
  *
  * The completion is taken by its cid with nvme_qpair_reap_cid(), so no other command may be in
- * flight on the qpair while this runs, except those that timed out here.
+ * flight on the qpair while this runs, except those that timed out here and those whose
+ * completion qp->cpl_other takes.
  *
  * @param qp         Pointer to the submission queue pair.
  * @param cmd        Pointer to the command to submit; `cid` will be assigned.
