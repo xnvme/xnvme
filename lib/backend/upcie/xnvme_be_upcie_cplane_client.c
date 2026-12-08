@@ -285,7 +285,7 @@ cplane_client_qpair_take(struct xnvme_be_upcie_ctrlr *ctrlr, const struct nvme_i
 
 int
 xnvme_be_upcie_cplane_alloc_qpair(struct xnvme_be_upcie_ctrlr *ctrlr, struct nvme_qpair *qpair,
-				  uint16_t depth)
+				  uint16_t depth, uint32_t *lost)
 {
 	struct nvme_ioqpair allocation;
 	int err;
@@ -294,7 +294,7 @@ xnvme_be_upcie_cplane_alloc_qpair(struct xnvme_be_upcie_ctrlr *ctrlr, struct nvm
 		return -ENOTCONN;
 	}
 
-	err = xnvme_be_upcie_ipc_client_qpair_alloc(ctrlr, depth, &allocation);
+	err = xnvme_be_upcie_ipc_client_qpair_alloc(ctrlr, depth, &allocation, lost);
 	if (err) {
 		XNVME_DEBUG("FAILED: asking for a queue; err(%d)", err);
 		return err;
@@ -305,7 +305,8 @@ xnvme_be_upcie_cplane_alloc_qpair(struct xnvme_be_upcie_ctrlr *ctrlr, struct nvm
 
 int
 xnvme_be_upcie_cplane_alloc_qpair_at(struct xnvme_be_upcie_ctrlr *ctrlr, struct nvme_qpair *qpair,
-				     uint16_t depth, const void *sq, const void *cq)
+				     uint16_t depth, const void *sq, const void *cq,
+				     uint32_t *lost)
 {
 	struct nvme_ioqpair allocation;
 	int err;
@@ -314,7 +315,7 @@ xnvme_be_upcie_cplane_alloc_qpair_at(struct xnvme_be_upcie_ctrlr *ctrlr, struct 
 		return -ENOTCONN;
 	}
 
-	err = xnvme_be_upcie_ipc_client_qpair_alloc_at(ctrlr, depth, sq, cq, &allocation);
+	err = xnvme_be_upcie_ipc_client_qpair_alloc_at(ctrlr, depth, sq, cq, &allocation, lost);
 	if (err) {
 		XNVME_DEBUG("FAILED: asking for a placed queue; err(%d)", err);
 		return err;
@@ -333,7 +334,15 @@ xnvme_be_upcie_ctrlr_ioq(struct xnvme_be_upcie_ctrlr *ctrlr)
 		return NULL;
 	}
 	if (ctrlr->sync.rpool) {
-		return &ctrlr->sync;
+		if (!ctrlr->sync_served ||
+		    (xnvme_be_upcie_ipc_client_lost((uint32_t)ctrlr->index) ==
+		     ctrlr->sync_lost_seen)) {
+			return &ctrlr->sync;
+		}
+		/* A reset or a removal took it from the controller; the server frees it without a
+		 * delete, and a new one is created in its place */
+		xnvme_be_upcie_cplane_free_qpair(ctrlr, &ctrlr->sync);
+		ctrlr->sync_served = 0;
 	}
 	if (!g_upcie_rte.connection.alive) {
 		/* The owner creates it at open, so missing means the controller never came up */
@@ -341,12 +350,13 @@ xnvme_be_upcie_ctrlr_ioq(struct xnvme_be_upcie_ctrlr *ctrlr)
 		return NULL;
 	}
 
-	err = xnvme_be_upcie_cplane_alloc_qpair(ctrlr, &ctrlr->sync, 16);
+	err = xnvme_be_upcie_cplane_alloc_qpair(ctrlr, &ctrlr->sync, 16, &ctrlr->sync_lost_seen);
 	if (err) {
 		XNVME_DEBUG("FAILED: xnvme_be_upcie_cplane_alloc_qpair(); err(%d)", err);
 		errno = -err;
 		return NULL;
 	}
+	ctrlr->sync_served = 1;
 
 	return &ctrlr->sync;
 }
@@ -428,6 +438,13 @@ xnvme_be_upcie_cplane_queue_poke_idle(struct xnvme_queue_upcie *upcie_queue)
 	struct timespec ts;
 	uint64_t now_ns;
 
+	/* A reset or a removal took the queue, so what is in flight never completes */
+	if (upcie_queue->base.outstanding &&
+	    (xnvme_be_upcie_ipc_client_lost((uint32_t)state->ctrlr->index) !=
+	     upcie_queue->lost_seen)) {
+		return cplane_client_queue_fail_inflight(upcie_queue);
+	}
+
 	if (++upcie_queue->pokes_idle < XNVME_BE_UPCIE_POKES_IDLE_MAX) {
 		return 0;
 	}
@@ -505,6 +522,15 @@ xnvme_be_upcie_cplane_queue_reap_idle(struct xnvme_queue_upcie *upcie_queue,
 	struct xnvme_be_upcie_state *state = &xnvme_be_state(upcie_queue->base.dev)->upcie_state;
 	struct timespec ts;
 	uint64_t now_ns;
+
+	/* A reset or a removal took the queue, so what is in flight never completes */
+	if (upcie_queue->base.outstanding &&
+	    (xnvme_be_upcie_ipc_client_lost((uint32_t)state->ctrlr->index) !=
+	     upcie_queue->lost_seen)) {
+		*ncompleted =
+			cplane_client_queue_fail_inflight_reap(upcie_queue, completions, max);
+		return -ENXIO;
+	}
 
 	if (++upcie_queue->pokes_idle < XNVME_BE_UPCIE_POKES_IDLE_MAX) {
 		return 0;

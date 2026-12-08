@@ -731,9 +731,7 @@ xnvme_be_upcie_ctrlr_init(struct xnvme_dev *dev)
 failed:
 	if (ctrlr) {
 		/* Only the served path maps BAR0 into ctrlr; a direct open maps it in ctrl */
-		if (ctrlr->bar0) {
-			munmap(ctrlr->bar0, ctrlr->bar0_nbytes);
-		}
+		xnvme_be_upcie_ipc_client_bar0_unmap(ctrlr);
 		if (ctrlr->attached) {
 			xnvme_be_upcie_ipc_client_detach(ctrlr);
 		}
@@ -760,9 +758,7 @@ xnvme_be_upcie_ctrlr_term(void *handle)
 		 * controller itself is the server's and is not closed here. */
 		xnvme_be_upcie_ctrlr_admin_prp_release(ctrlr);
 		xnvme_be_upcie_cplane_free_qpair(ctrlr, &ctrlr->sync);
-		if (ctrlr->bar0) {
-			munmap(ctrlr->bar0, ctrlr->bar0_nbytes);
-		}
+		xnvme_be_upcie_ipc_client_bar0_unmap(ctrlr);
 		xnvme_be_upcie_ipc_client_detach(ctrlr);
 		/* The connection is not closed here: it is the process's rather
 		 * than this controller's, so it goes with the runtime, which

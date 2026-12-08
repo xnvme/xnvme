@@ -1179,6 +1179,43 @@ def test_upcie_ipc_client_takes_the_removal(cijoe, device, be_opts, cli_args):
 
 
 @xnvme_parametrize(labels=["pcie"], opts=["be"])
+def test_upcie_ipc_client_submits_nothing_once_the_server_is_gone(
+    cijoe, device, be_opts, cli_args
+):
+    """
+    A client of libxnvme whose server stops returns -ENXIO for a read on a queue
+    and on the sync path, rather than writing the doorbells of a controller the
+    server no longer holds, and xnvme_buf_unregister() of a buffer it
+    registered succeeds. The device fixture starts a fresh server afterwards.
+    """
+
+    homi_id = _served(cijoe, be_opts)
+    uri = device["uri"]
+
+    out = f"/tmp/dev-event-server-gone-{homi_id}.out"
+    cijoe.run(f"rm -f {out}")
+    cijoe.run(
+        f"setsid sh -c 'xnvme test dev-event server-gone {uri} --be {be_opts['be']}"
+        f" --homi-id {homi_id}; echo rc=$?' < /dev/null > {out} 2>&1 &"
+    )
+    for _ in range(30):
+        if not cijoe.run(f"grep -q 'waiting for the server to go' {out}")[0]:
+            break
+        sleep(1)
+
+    HomiServer.stop(cijoe)
+
+    for _ in range(30):
+        if not cijoe.run(f"grep -q '^rc=' {out}")[0]:
+            break
+        sleep(1)
+
+    _, state = cijoe.run(f"cat {out}")
+    output = state.output()
+    assert "the server went" in output and "rc=0" in output, output
+
+
+@xnvme_parametrize(labels=["pcie"], opts=["be"])
 def test_upcie_ipc_client_of_libxnvme(cijoe, device, be_opts, cli_args):
     """
     A client of libxnvme opens the controller, identifies it and reads a block

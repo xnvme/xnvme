@@ -9,12 +9,16 @@
  * Threshold below the Composite Temperature, which has the controller report a SMART / Health
  * critical warning; the test waits for the event on the descriptor and restores the threshold.
  * 'removed' waits for the removal of the controller, as when its device is unbound from vfio-pci.
+ * 'server-gone' waits until the server of a client stops, then expects -ENXIO for a read on a
+ * queue and on the sync path, and xnvme_buf_unregister() to succeed, as the server took back its
+ * mappings.
  */
 #include <errno.h>
 #include <libxnvme.h>
 #include <poll.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 
 #define EVENT_TIMEOUT_MS 10000
 #define REMOVAL_TIMEOUT_MS 120000
@@ -252,6 +256,118 @@ sub_removed(struct xnvme_cli *cli)
 	return 0;
 }
 
+/* Read LBA 0 through `ctx`, on a queue or the sync path */
+static int
+read_lba0(struct xnvme_dev *dev, struct xnvme_cmd_ctx *ctx, void *buf)
+{
+	struct xnvme_cmd_prep_nvm_read_args args = {
+		.nsid = xnvme_dev_get_nsid(dev),
+		.slba = 0,
+		.nlb = 0,
+	};
+	int err;
+
+	err = xnvme_cmd_prep_nvm_read(&ctx->cmd, &args);
+	if (err) {
+		return err;
+	}
+
+	return xnvme_cmd_pass(ctx, buf, xnvme_dev_get_geo(dev)->lba_nbytes, NULL, 0);
+}
+
+static int
+sub_server_gone(struct xnvme_cli *cli)
+{
+	struct xnvme_dev *dev = cli->args.dev;
+	struct xnvme_queue *queue = NULL;
+	struct xnvme_cmd_ctx *qctx = NULL;
+	struct xnvme_dev_event ev = {0};
+	struct xnvme_cmd_ctx ctx = {0};
+	void *host = NULL, *buf = NULL;
+	int err, waited_ms = 0;
+
+	host = xnvme_buf_virt_alloc(4096, 4096);
+	buf = xnvme_buf_alloc(dev, xnvme_dev_get_geo(dev)->lba_nbytes);
+	if (!host || !buf) {
+		err = -ENOMEM;
+		xnvme_cli_perr("allocating the buffers", err);
+		goto exit;
+	}
+	err = xnvme_buf_register(dev, host, 4096);
+	if (err) {
+		xnvme_cli_perr("xnvme_buf_register()", err);
+		goto exit;
+	}
+	err = xnvme_queue_init(dev, 2, 0, &queue);
+	if (err) {
+		xnvme_cli_perr("xnvme_queue_init()", err);
+		goto exit;
+	}
+	/* The sync path creates its queue on the first command */
+	xnvme_dev_get_cmd_ctx(dev, &ctx);
+	err = read_lba0(dev, &ctx, buf);
+	if (err || xnvme_cmd_ctx_cpl_status(&ctx)) {
+		xnvme_cli_pinf("FAILED: a read on the sync path; err(%d)", err);
+		err = err ? err : -EIO;
+		goto exit;
+	}
+	xnvme_cli_pinf("waiting for the server to go");
+
+	do {
+		err = xnvme_dev_event_get(dev, &ev);
+		if ((err == -EAGAIN) || !err) {
+			usleep(100 * 1000);
+			waited_ms += 100;
+		}
+	} while (((err == -EAGAIN) || !err) && (waited_ms < REMOVAL_TIMEOUT_MS));
+	if (err != -ENOTCONN) {
+		xnvme_cli_pinf("FAILED: waiting for the server to go; err(%d)", err);
+		err = err ? err : -ETIMEDOUT;
+		goto exit;
+	}
+	xnvme_cli_pinf("the server went");
+
+	qctx = xnvme_queue_get_cmd_ctx(queue);
+	err = read_lba0(dev, qctx, buf);
+	xnvme_queue_put_cmd_ctx(queue, qctx);
+	if (err != -ENXIO) {
+		xnvme_cli_pinf("FAILED: a read on a queue returned %d, expected -ENXIO", err);
+		err = -EIO;
+		goto exit;
+	}
+
+	err = xnvme_buf_unregister(dev, host);
+	if (err) {
+		xnvme_cli_pinf("FAILED: xnvme_buf_unregister() returned %d, expected 0", err);
+		err = -EIO;
+		goto exit;
+	}
+	xnvme_buf_virt_free(host);
+	host = NULL;
+
+	xnvme_dev_get_cmd_ctx(dev, &ctx);
+	err = read_lba0(dev, &ctx, buf);
+	if (err != -ENXIO) {
+		xnvme_cli_pinf("FAILED: a read on the sync path returned %d, expected -ENXIO",
+			       err);
+		err = -EIO;
+		goto exit;
+	}
+	xnvme_cli_pinf("reads return -ENXIO and the registration is dropped");
+	err = 0;
+
+exit:
+	if (queue) {
+		xnvme_queue_term(queue);
+	}
+	xnvme_buf_free(dev, buf);
+	if (host) {
+		xnvme_buf_virt_free(host);
+	}
+
+	return err;
+}
+
 static struct xnvme_cli_sub g_subs[] = {
 	{
 		"none",
@@ -293,6 +409,20 @@ static struct xnvme_cli_sub g_subs[] = {
 			{XNVME_CLI_OPT_URI, XNVME_CLI_POSA},
 
 			XNVME_CLI_ADMIN_OPTS,
+		},
+	},
+	{
+		"server-gone",
+		"Wait for the server to go, then expect -ENXIO for reads",
+		"Register a buffer and create a queue as a client of a server, wait until "
+		"xnvme_dev_event_get() returns -ENOTCONN, then expect -ENXIO for a read on the "
+		"queue and on the sync path, and xnvme_buf_unregister() to succeed",
+		sub_server_gone,
+		{
+			{XNVME_CLI_OPT_POSA_TITLE, XNVME_CLI_SKIP},
+			{XNVME_CLI_OPT_URI, XNVME_CLI_POSA},
+
+			XNVME_CLI_ASYNC_OPTS,
 		},
 	},
 };

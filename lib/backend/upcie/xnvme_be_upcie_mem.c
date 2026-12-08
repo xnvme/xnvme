@@ -300,8 +300,9 @@ _host_unregister(const struct xnvme_dev *XNVME_UNUSED(dev), void *vaddr)
 		return err;
 	}
 
+	/* A server that went away took back its mappings with the connection */
 	err = xnvme_be_upcie_ipc_client_unregister(last->vaddr);
-	if (err) {
+	if (err && !__atomic_load_n(&g_upcie_rte.connection.gone, __ATOMIC_RELAXED)) {
 		XNVME_DEBUG("FAILED: unmapping vaddr(%p); err(%d)", last->vaddr, err);
 		return err;
 	}

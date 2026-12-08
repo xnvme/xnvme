@@ -123,9 +123,7 @@ Everything else is a request, because the resources belong to the server:
   and for Asynchronous Event Request. A command that does not complete
   within `NVME_ADMIN_TIMEOUT_MS` marks the controller failed for every
   client, since a late completion would answer the next command; see
-  **Removal and failure**. The server
-  cannot yet reset a controller, so a failed controller is served again
-  only after **homi** is restarted.
+  **Removal and failure**.
 - **Asynchronous events.** The server enables the SMART / Health critical
   warnings and the notices the controller reports in OAES, and keeps an
   Asynchronous Event Request of its own in flight. When it completes, the
@@ -146,16 +144,27 @@ Everything else is a request, because the resources belong to the server:
   failure or reset is returned once the queue is empty.
 - **Removal and failure.** When the device is unbound from vfio-pci, the
   kernel asks the server for it with the request interrupt, and the unbind
-  waits until the server closes it. The server stops taking requests that
-  name the controller, sends `UPCIE_IPC_DEVICE_EVENT_REMOVED` to the clients
-  attached to it, shuts the controller down and closes the device. A
-  client's queue pairs on the controller keep their memory until the client
-  disconnects. The server marks a controller failed, and sends
-  `UPCIE_IPC_DEVICE_EVENT_FAILED`, when an admin command does not complete,
-  when vfio-pci reports an error, and when CSTS reports Controller Fatal
-  Status or reads as all ones while the controller's thread polls. A client
-  of libxnvme takes them as `XNVME_DEV_EVENT_REMOVED` and
-  `XNVME_DEV_EVENT_FAILED`.
+  waits until the server closes it. The server shuts the controller down,
+  stops taking requests that name the controller, sends
+  `UPCIE_IPC_DEVICE_EVENT_REMOVED` to the clients attached to it, and closes
+  the device. It frees the queue pairs of clients that are gone, and those
+  of an attached client when the client detaches or disconnects, since the
+  client may write to them until it takes the event. The server marks
+  a controller failed, and sends `UPCIE_IPC_DEVICE_EVENT_FAILED`, when an
+  admin command does not complete, when vfio-pci reports an error, and when
+  CSTS reports Controller Fatal Status or reads as all ones while the
+  controller's thread polls. A client recovers a failed controller with
+  `UPCIE_IPC_OP_DEVICE_RESET`: the server resets the controller, sets it up
+  again, and sends each attached client `NVME_IPC_OP_CTRLR_RESET`; the
+  client's queue pairs are then gone from the controller, and
+  `NVME_IPC_OP_QPAIR_FREE` frees their memory without a delete command. A
+  client of libxnvme takes these events as `XNVME_DEV_EVENT_REMOVED`,
+  `XNVME_DEV_EVENT_FAILED` and `XNVME_DEV_EVENT_RESET`. On a removal or a
+  reset, libxnvme returns `-ENXIO` for a command on a queue the controller
+  no longer has, and completes the commands in flight on it with Command
+  Aborted due to SQ Deletion; on a removal, it also replaces its mapping of
+  BAR0, so the kernel's unbind does not wait for the client to close the
+  device.
 
 ### Threads
 

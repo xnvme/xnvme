@@ -63,12 +63,13 @@ xnvme_be_upcie_ipc_client_admin(struct xnvme_be_upcie_ctrlr *ctrlr, const struct
 /**
  * Have the server create an I/O queue pair of `depth` entries in the heap
  *
- * @return 0 on success, with the queues and the PRP scratch as heap offsets in `allocation`,
+ * @return 0 on success, with the queues and the PRP scratch as heap offsets in `allocation`, and
+ * xnvme_be_upcie_ipc_client_lost() of the controller at the reply in `lost` unless it is NULL,
  * negative errno on error
  */
 int
 xnvme_be_upcie_ipc_client_qpair_alloc(struct xnvme_be_upcie_ctrlr *ctrlr, uint16_t depth,
-				      struct nvme_ioqpair *allocation);
+				      struct nvme_ioqpair *allocation, uint32_t *lost);
 
 /**
  * Have the server create an I/O queue pair of `depth` entries with the SQ at `sq` and the CQ at
@@ -78,14 +79,14 @@ xnvme_be_upcie_ipc_client_qpair_alloc(struct xnvme_be_upcie_ctrlr *ctrlr, uint16
  * xnvme_be_upcie_ipc_client_register(), whose registrations have region handles to name them by.
  *
  * @return 0 on success, with the stand-in queues and the PRP scratch as heap offsets in
- * `allocation`, -EINVAL for a queue in memory that is not registered, -EOPNOTSUPP for one in
- * registered memory that no region handle covers or where the controller does not reach it at
- * one address, negative errno on error
+ * `allocation` and the count in `lost` as xnvme_be_upcie_ipc_client_qpair_alloc(), -EINVAL for a
+ * queue in memory that is not registered, -EOPNOTSUPP for one in registered memory that no region
+ * handle covers or where the controller does not reach it at one address, negative errno on error
  */
 int
 xnvme_be_upcie_ipc_client_qpair_alloc_at(struct xnvme_be_upcie_ctrlr *ctrlr, uint16_t depth,
 					 const void *sq, const void *cq,
-					 struct nvme_ioqpair *allocation);
+					 struct nvme_ioqpair *allocation, uint32_t *lost);
 
 /**
  * Export `[offset, offset + nbytes)` of the doorbells in BAR0 of `ctrlr` as a dma-buf
@@ -139,6 +140,21 @@ xnvme_be_upcie_ipc_client_unregister(void *vaddr);
  */
 int
 xnvme_be_upcie_ipc_client_alignment(size_t *align);
+
+/**
+ * Unmap the BAR0 mapping of `ctrlr`, also when a removal replaced it
+ */
+void
+xnvme_be_upcie_ipc_client_bar0_unmap(struct xnvme_be_upcie_ctrlr *ctrlr);
+
+/**
+ * The RESET and REMOVED notices of the controller at the server's `index` so far; a queue made
+ * before the last of them is no longer on the controller. The reply to QPAIR_ALLOC arrives after
+ * the notices of what the server did before it, so the count at the reply, which
+ * xnvme_be_upcie_ipc_client_qpair_alloc() gives, is that of the queue pair.
+ */
+uint32_t
+xnvme_be_upcie_ipc_client_lost(uint32_t index);
 
 /** Whether the server ended the connection; notices waiting on it are taken */
 int

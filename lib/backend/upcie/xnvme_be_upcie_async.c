@@ -12,6 +12,7 @@
 #include <xnvme_queue.h>
 #include <xnvme_be_upcie.h>
 #include <xnvme_be_upcie_cplane_client.h>
+#include <xnvme_be_upcie_ipc_client.h>
 #include <xnvme_be_state.h>
 
 int
@@ -27,7 +28,7 @@ xnvme_be_upcie_queue_init(struct xnvme_queue *queue, int XNVME_UNUSED(opts))
 	}
 
 	err = xnvme_be_upcie_cplane_alloc_qpair(state->ctrlr, &upcie_queue->qpair,
-						queue->base.capacity + 1);
+						queue->base.capacity + 1, &upcie_queue->lost_seen);
 	if (err) {
 		XNVME_DEBUG("FAILED: creating a queue of %u; err(%d)", queue->base.capacity + 1,
 			    err);
@@ -235,6 +236,14 @@ xnvme_be_upcie_async_cmd_io(struct xnvme_cmd_ctx *ctx, void *dbuf, size_t dbuf_n
 		}
 	}
 
+	/* The doorbells are of a controller that the server no longer holds, or of a queue that a
+	 * reset or a removal took from the controller */
+	if (__atomic_load_n(&g_upcie_rte.connection.gone, __ATOMIC_RELAXED) ||
+	    (xnvme_be_upcie_ipc_client_lost((uint32_t)state->ctrlr->index) !=
+	     upcie_queue->lost_seen)) {
+		nvme_request_free(upcie_queue->qpair.rpool, req->cid);
+		return -ENXIO;
+	}
 	err = nvme_qpair_enqueue(&upcie_queue->qpair, cmd);
 	if (err) {
 		XNVME_DEBUG("FAILED: nvme_qpair_enqueue(); err(%d)", err);
@@ -311,6 +320,14 @@ xnvme_be_upcie_async_cmd_iov(struct xnvme_cmd_ctx *ctx, struct iovec *dvec, size
 		}
 	}
 
+	/* The doorbells are of a controller that the server no longer holds, or of a queue that a
+	 * reset or a removal took from the controller */
+	if (__atomic_load_n(&g_upcie_rte.connection.gone, __ATOMIC_RELAXED) ||
+	    (xnvme_be_upcie_ipc_client_lost((uint32_t)state->ctrlr->index) !=
+	     upcie_queue->lost_seen)) {
+		nvme_request_free(upcie_queue->qpair.rpool, req->cid);
+		return -ENXIO;
+	}
 	err = nvme_qpair_enqueue(&upcie_queue->qpair, cmd);
 	if (err) {
 		XNVME_DEBUG("FAILED: nvme_qpair_enqueue(); err(%d)", err);
