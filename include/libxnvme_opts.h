@@ -77,9 +77,10 @@ struct xnvme_opts {
 	uint32_t homi_id;
 
 	/**
-	 * upcie: with homi_id 0, open the controller as its owner and use it directly, without
-	 * serving it to this process; for a process that serves it to others with
-	 * xnvme_cplane_serve()
+	 * upcie: with homi_id 0, open the controller as its owner, without serving it to this
+	 * process; for 'xnvme homi serve' alone, which serves it to others with
+	 * xnvme_cplane_serve(). The owner sends admin commands and commands on the sync queue,
+	 * and creating a queue or registering memory returns -ENOTSUP.
 	 */
 	uint8_t homi_owner;
 

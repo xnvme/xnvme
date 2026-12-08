@@ -20,15 +20,13 @@ xnvme_be_upcie_queue_init(struct xnvme_queue *queue, int XNVME_UNUSED(opts))
 	struct xnvme_be_upcie_state *state = &xnvme_be_state(queue->base.dev)->upcie_state;
 	int err;
 
-	if (g_upcie_rte.connection.alive) {
-		err = xnvme_be_upcie_cplane_alloc_qpair(state->ctrlr, &upcie_queue->qpair,
-							queue->base.capacity + 1);
-	} else {
-		err = xnvme_be_upcie_qpair_create(
-			state->ctrlr->ctrl, &upcie_queue->qpair, queue->base.capacity + 1,
-			&upcie_queue->offsets.sq, &upcie_queue->offsets.cq,
-			&upcie_queue->offsets.prp, 0, 0);
+	/* Only a client of a server creates queues; the process that serves uses its sync pair */
+	if (!g_upcie_rte.connection.alive) {
+		return -ENOTSUP;
 	}
+
+	err = xnvme_be_upcie_cplane_alloc_qpair(state->ctrlr, &upcie_queue->qpair,
+						queue->base.capacity + 1);
 	if (err) {
 		XNVME_DEBUG("FAILED: creating a queue of %u; err(%d)", queue->base.capacity + 1,
 			    err);
@@ -47,13 +45,7 @@ xnvme_be_upcie_queue_term(struct xnvme_queue *queue)
 	if (queue->base.opts & XNVME_QUEUE_EXTERNAL) {
 		return xnvme_be_upcie_queue_term_external(queue);
 	}
-	if (g_upcie_rte.connection.alive) {
-		xnvme_be_upcie_cplane_free_qpair(state->ctrlr, &upcie_queue->qpair);
-	} else {
-		xnvme_be_upcie_qpair_delete(state->ctrlr->ctrl, &upcie_queue->qpair,
-					    upcie_queue->offsets.sq, upcie_queue->offsets.cq,
-					    upcie_queue->offsets.prp);
-	}
+	xnvme_be_upcie_cplane_free_qpair(state->ctrlr, &upcie_queue->qpair);
 
 	return 0;
 }
@@ -117,8 +109,7 @@ xnvme_be_upcie_queue_poke(struct xnvme_queue *queue, uint32_t max)
 		return reaped;
 	}
 
-	return g_upcie_rte.connection.alive ? xnvme_be_upcie_cplane_queue_poke_idle(upcie_queue)
-					    : 0;
+	return xnvme_be_upcie_cplane_queue_poke_idle(upcie_queue);
 }
 
 /**
@@ -178,9 +169,7 @@ xnvme_be_upcie_queue_reap(struct xnvme_queue *queue, struct xnvme_cmd_ctx **comp
 		return 0;
 	}
 
-	return g_upcie_rte.connection.alive ? xnvme_be_upcie_cplane_queue_reap_idle(
-						      upcie_queue, completions, max, ncompleted)
-					    : 0;
+	return xnvme_be_upcie_cplane_queue_reap_idle(upcie_queue, completions, max, ncompleted);
 }
 
 int
