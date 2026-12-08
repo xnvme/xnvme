@@ -299,17 +299,23 @@ xnvme_buf_is_host(const void *vaddr)
 }
 
 int
-xnvme_buf_export_dmabuf(void *vaddr, void **base, size_t *nbytes, int *fd)
+xnvme_buf_export_dmabuf(void *vaddr, void **base, size_t *nbytes, int *fd, uint64_t *offset)
 {
+	size_t dmabuf_nbytes = 0;
 	int err;
 
 	if (xnvme_buf_is_cuda(vaddr)) {
+		*offset = 0;
 		err = xnvme_cuda_buf_get_range(vaddr, base, nbytes);
 		return err ? err : xnvme_cuda_buf_export_dmabuf(*base, *nbytes, fd);
 	}
 	if (xnvme_buf_is_hip(vaddr)) {
 		err = xnvme_hip_buf_get_range(vaddr, base, nbytes);
-		return err ? err : xnvme_hip_buf_export_dmabuf(*base, *nbytes, fd);
+		if (err) {
+			return err;
+		}
+
+		return xnvme_hip_buf_export_dmabuf(*base, *nbytes, fd, offset, &dmabuf_nbytes);
 	}
 
 	XNVME_DEBUG("FAILED: vaddr(%p) is neither CUDA nor HIP device memory", vaddr);

@@ -6,6 +6,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <libxnvme.h>
+#ifdef XNVME_HIP_ENABLED
+#include <hip/hip_runtime_api.h>
+#endif
 
 static int
 test_mem_map_unmap(struct xnvme_cli *cli)
@@ -196,6 +199,64 @@ read_lbas(struct xnvme_dev *dev, uint16_t nlb, void *buf)
 	return err;
 }
 
+struct read_done {
+	int done;
+	int err;
+};
+
+static void
+on_read(struct xnvme_cmd_ctx *ctx, void *cb_arg)
+{
+	struct read_done *done = cb_arg;
+
+	done->done = 1;
+	done->err = xnvme_cmd_ctx_cpl_status(ctx) ? -EIO : 0;
+	xnvme_queue_put_cmd_ctx(ctx->async.queue, ctx);
+}
+
+/**
+ * As read_lbas(), through a queue
+ *
+ * On io_uring_dmabuf it is a command on a queue that looks registered device memory up; the
+ * sync interface there is the kernel's ioctl.
+ */
+static int
+read_lbas_queued(struct xnvme_dev *dev, uint16_t nlb, void *buf)
+{
+	struct read_done done = {0};
+	struct xnvme_queue *queue = NULL;
+	struct xnvme_cmd_ctx *ctx;
+	int err;
+
+	err = xnvme_queue_init(dev, 2, 0, &queue);
+	if (err) {
+		return err;
+	}
+
+	ctx = xnvme_queue_get_cmd_ctx(queue);
+	if (!ctx) {
+		err = -ENOMEM;
+		goto exit;
+	}
+	xnvme_cmd_ctx_set_cb(ctx, on_read, &done);
+
+	err = xnvme_nvm_read(ctx, xnvme_dev_get_nsid(dev), 0x0, nlb, buf, NULL);
+	if (err) {
+		xnvme_queue_put_cmd_ctx(queue, ctx);
+		goto exit;
+	}
+
+	err = xnvme_queue_drain(queue);
+	if (err >= 0) {
+		err = done.done ? done.err : -EIO;
+	}
+
+exit:
+	xnvme_queue_term(queue);
+
+	return err;
+}
+
 /**
  * A read of several pages into registered memory lands where one into memory from
  * xnvme_buf_alloc() does
@@ -281,6 +342,170 @@ exit:
 	}
 
 	return err;
+}
+
+/**
+ * A read into a small buffer from hipMalloc() lands where one into memory from xnvme_buf_alloc()
+ * does
+ *
+ * ROCm packs allocations below 2 MiB into a shared buffer object one after the other, so the
+ * buffer behind the spacer does not start where its dma-buf does. The buffer is filled with a
+ * pattern before the read, so a read that landed elsewhere in the object leaves it as it was.
+ * The spacer is registered too and given back before the read, so the object has to stay
+ * registered for the buffer. A difference is reported with how much of the buffer and of the
+ * spacer still hold their fill: a read that landed in the spacer changes it, and one that was
+ * lost leaves both.
+ */
+static int
+register_packed(struct xnvme_cli *cli, int (*read_fn)(struct xnvme_dev *, uint16_t, void *))
+{
+#ifdef XNVME_HIP_ENABLED
+	struct xnvme_dev *dev = cli->args.dev;
+	const struct xnvme_geo *geo = xnvme_dev_get_geo(dev);
+	const uintptr_t object_mask = (2UL << 20) - 1;
+	size_t align, reg_nbytes, nbytes = 4 * 4096;
+	uint8_t *host_ref = NULL, *host_buf = NULL, *host_spacer = NULL;
+	void *spacer = NULL, *buf = NULL, *ref = NULL;
+	int registered = 0, spacer_registered = 0;
+	int err;
+
+	if (geo->mdts_nbytes && (geo->mdts_nbytes < nbytes)) {
+		nbytes = geo->mdts_nbytes;
+	}
+	nbytes -= nbytes % geo->lba_nbytes;
+	if (!nbytes) {
+		xnvme_cli_pinf("SKIPPED: mdts_nbytes(%u) is below lba_nbytes(%u)",
+			       geo->mdts_nbytes, geo->lba_nbytes);
+		return 0;
+	}
+
+	err = xnvme_buf_get_alignment(dev, &align);
+	if (err) {
+		xnvme_cli_perr("xnvme_buf_get_alignment()", err);
+		return err;
+	}
+	reg_nbytes = (nbytes + align - 1) & ~(align - 1);
+	xnvme_cli_pinf("alignment: %zu, nbytes: %zu, reg_nbytes: %zu", align, nbytes, reg_nbytes);
+
+	host_ref = malloc(nbytes);
+	host_buf = malloc(nbytes);
+	host_spacer = malloc(align);
+	ref = xnvme_buf_alloc(dev, nbytes);
+	if (!host_ref || !host_buf || !host_spacer || !ref) {
+		err = -ENOMEM;
+		xnvme_cli_perr("allocating the reference", err);
+		goto exit;
+	}
+
+	if ((hipMalloc(&spacer, align) != hipSuccess) ||
+	    (hipMalloc(&buf, reg_nbytes) != hipSuccess) ||
+	    (hipMemsetD8(spacer, 0x5A, align) != hipSuccess) ||
+	    (hipMemsetD8(buf, 0xA5, reg_nbytes) != hipSuccess)) {
+		err = -ENOMEM;
+		xnvme_cli_perr("hipMalloc()", err);
+		goto exit;
+	}
+	// A fill of device memory returns before it is done, and can then land after the read
+	if (hipStreamSynchronize(NULL) != hipSuccess) {
+		err = -EIO;
+		xnvme_cli_perr("hipStreamSynchronize()", err);
+		goto exit;
+	}
+	xnvme_cli_pinf("spacer: %p, buf: %p", spacer, buf);
+	// ROCm's objects for small allocations are 2 MiB and start on that boundary
+	if (!((uintptr_t)buf & object_mask) ||
+	    (((uintptr_t)spacer ^ (uintptr_t)buf) & ~object_mask)) {
+		err = -EINVAL;
+		xnvme_cli_perr("the buffer is not packed behind the spacer in one object", err);
+		goto exit;
+	}
+
+	err = xnvme_buf_register(dev, spacer, align);
+	if (err) {
+		xnvme_cli_perr("xnvme_buf_register(spacer)", err);
+		goto exit;
+	}
+	spacer_registered = 1;
+	err = xnvme_buf_register(dev, buf, reg_nbytes);
+	if (err) {
+		xnvme_cli_perr("xnvme_buf_register()", err);
+		goto exit;
+	}
+	registered = 1;
+	spacer_registered = 0;
+	err = xnvme_buf_unregister(dev, spacer);
+	if (err) {
+		xnvme_cli_perr("xnvme_buf_unregister(spacer)", err);
+		goto exit;
+	}
+
+	err = read_fn(dev, (uint16_t)(nbytes / geo->lba_nbytes - 1), ref);
+	if (err) {
+		xnvme_cli_pinf("FAILED: reading into memory from xnvme_buf_alloc(), err: %d", err);
+		goto exit;
+	}
+	err = read_fn(dev, (uint16_t)(nbytes / geo->lba_nbytes - 1), buf);
+	if (err) {
+		xnvme_cli_pinf("FAILED: reading into registered memory, err: %d", err);
+		goto exit;
+	}
+	// Memory from xnvme_buf_alloc() is the device's or the host's, by the backend
+	if ((hipMemcpy(host_ref, ref, nbytes, hipMemcpyDefault) != hipSuccess) ||
+	    (hipMemcpyDtoH(host_buf, buf, nbytes) != hipSuccess) ||
+	    (hipMemcpyDtoH(host_spacer, spacer, align) != hipSuccess)) {
+		err = -EIO;
+		xnvme_cli_perr("hipMemcpyDtoH()", err);
+		goto exit;
+	}
+	if (memcmp(host_ref, host_buf, nbytes)) {
+		size_t nbuf = 0, nspacer = 0;
+
+		for (size_t i = 0; i < nbytes; ++i) {
+			nbuf += host_buf[i] == 0xA5;
+		}
+		for (size_t i = 0; i < align; ++i) {
+			nspacer += host_spacer[i] == 0x5A;
+		}
+		xnvme_cli_pinf("FAILED: the read into registered memory differs; fill left in "
+			       "%zu of %zu bytes of the buffer, %zu of %zu of the spacer",
+			       nbuf, nbytes, nspacer, align);
+		err = -EIO;
+	}
+
+exit:
+	if (spacer_registered && xnvme_buf_unregister(dev, spacer)) {
+		xnvme_cli_pinf("FAILED: unregistering the spacer");
+		err = err ? err : -EIO;
+	}
+	if (registered && xnvme_buf_unregister(dev, buf)) {
+		xnvme_cli_pinf("FAILED: unregistering");
+		err = err ? err : -EIO;
+	}
+	hipFree(buf);
+	hipFree(spacer);
+	xnvme_buf_free(dev, ref);
+	free(host_spacer);
+	free(host_buf);
+	free(host_ref);
+
+	if (!err) {
+		xnvme_cli_pinf("LGTM: %zu bytes read into registered memory", nbytes);
+	}
+
+	return err;
+#else
+	(void)cli;
+	(void)read_fn;
+	xnvme_cli_pinf("SKIPPED: xNVMe is built without HIP");
+
+	return 0;
+#endif
+}
+
+static int
+test_register_packed_async(struct xnvme_cli *cli)
+{
+	return register_packed(cli, read_lbas_queued);
 }
 
 /**
@@ -418,6 +643,20 @@ static struct xnvme_cli_sub g_subs[] = {
 			{XNVME_CLI_OPT_URI, XNVME_CLI_POSA},
 
 			XNVME_CLI_SYNC_OPTS,
+		},
+	},
+	{
+		"register_packed_async",
+		"Read through a queue into device memory packed behind another allocation and "
+		"compare",
+		"Read through a queue into device memory packed behind another allocation and "
+		"compare",
+		test_register_packed_async,
+		{
+			{XNVME_CLI_OPT_POSA_TITLE, XNVME_CLI_SKIP},
+			{XNVME_CLI_OPT_URI, XNVME_CLI_POSA},
+
+			XNVME_CLI_ASYNC_OPTS,
 		},
 	},
 	{

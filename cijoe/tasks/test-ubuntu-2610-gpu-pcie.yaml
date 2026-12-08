@@ -48,5 +48,6 @@ steps:
 - name: test_dmabuf
   uses: core.testrunner
   with:
-    args: 'tests/tools/test_xnvmeperf_dmabuf.py --timeout=1800 --timeout-method=thread'
+    args: 'tests/tools/test_xnvmeperf_dmabuf.py tests/logic/test_xnvme_tests_map.py::test_register_packed_async --timeout=1800
+      --timeout-method=thread'
     random_order: false

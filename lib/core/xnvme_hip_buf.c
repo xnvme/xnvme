@@ -4,6 +4,8 @@
 
 #ifdef XNVME_HIP_ENABLED
 #include <hip/hip_runtime.h>
+#include <hsa/hsa.h>
+#include <hsa/hsa_ext_amd.h>
 #include <libxnvme.h>
 #include <xnvme_host_buf.h>
 #include <errno.h>
@@ -162,22 +164,43 @@ xnvme_hip_buf_get_range(void *vaddr, void **base, size_t *nbytes)
 	return 0;
 }
 
+// ROCm exports the whole buffer object the range lies in, which small allocations
+// share: 'offset' is where the range starts in the dma-buf, of 'dmabuf_nbytes'
 int
-xnvme_hip_buf_export_dmabuf(void *base, size_t nbytes, int *fd)
+xnvme_hip_buf_export_dmabuf(void *vaddr, size_t nbytes, int *fd, uint64_t *offset,
+			    size_t *dmabuf_nbytes)
 {
 	size_t export_nbytes;
+	hsa_status_t status;
+	off_t size;
 
 	export_nbytes = _page_ceil(nbytes);
 	if (!export_nbytes) {
 		return -EINVAL;
 	}
 
-	if (hipMemGetHandleForAddressRange(fd, (hipDeviceptr_t)base, export_nbytes,
-					   hipMemRangeHandleTypeDmaBufFd, 0) != hipSuccess) {
-		XNVME_DEBUG("FAILED: hipMemGetHandleForAddressRange(%p, %zu)", base,
-			    export_nbytes);
+	status = hsa_amd_portable_export_dmabuf(vaddr, export_nbytes, fd, offset);
+	if ((status == HSA_STATUS_ERROR_INVALID_ARGUMENT) ||
+	    (status == HSA_STATUS_ERROR_INVALID_ALLOCATION)) {
+		XNVME_DEBUG("FAILED: range(%p, %zu) is not within one HIP allocation", vaddr,
+			    nbytes);
+		return -EINVAL;
+	}
+	if (status != HSA_STATUS_SUCCESS) {
+		XNVME_DEBUG("FAILED: hsa_amd_portable_export_dmabuf(%p, %zu); status(%d)", vaddr,
+			    nbytes, (int)status);
 		return -EIO;
 	}
+
+	size = lseek(*fd, 0, SEEK_END);
+	if ((size < 0) || ((*offset + nbytes) > (uint64_t)size)) {
+		XNVME_DEBUG("FAILED: offset(%" PRIu64 ") + nbytes(%zu) > dma-buf size(%jd)",
+			    *offset, nbytes, (intmax_t)size);
+		close(*fd);
+		*fd = -1;
+		return -EIO;
+	}
+	*dmabuf_nbytes = (size_t)size;
 
 	return 0;
 }
@@ -233,8 +256,9 @@ xnvme_hip_buf_get_range(void *XNVME_UNUSED(vaddr), void **XNVME_UNUSED(base),
 }
 
 int
-xnvme_hip_buf_export_dmabuf(void *XNVME_UNUSED(base), size_t XNVME_UNUSED(nbytes),
-			    int *XNVME_UNUSED(fd))
+xnvme_hip_buf_export_dmabuf(void *XNVME_UNUSED(vaddr), size_t XNVME_UNUSED(nbytes),
+			    int *XNVME_UNUSED(fd), uint64_t *XNVME_UNUSED(offset),
+			    size_t *XNVME_UNUSED(dmabuf_nbytes))
 {
 	XNVME_DEBUG("FAILED: xNVMe was compiled without HIP");
 	return -ENOTSUP;

@@ -22,7 +22,8 @@ int
 xnvme_be_liburing_dmabuf_ref(const struct xnvme_dev *dev, const void *vaddr, size_t nbytes);
 
 int
-xnvme_be_liburing_dmabuf_add(const struct xnvme_dev *dev, void *vaddr, size_t nbytes, int fd);
+xnvme_be_liburing_dmabuf_add(const struct xnvme_dev *dev, void *vaddr, size_t nbytes, int fd,
+			     uint64_t dmabuf_offset);
 
 int
 xnvme_be_liburing_dmabuf_unref(const struct xnvme_dev *dev, const void *vaddr);
