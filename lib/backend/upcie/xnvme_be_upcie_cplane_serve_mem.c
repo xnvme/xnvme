@@ -284,9 +284,11 @@ _imp_put(void)
 }
 
 static struct _cplane_region {
-	uint64_t phys0;
+	dev_t st_dev; ///< With st_ino, the dma-buf; its registrations keep it, and so the inode
+	ino_t st_ino;
 	uint64_t nbytes;
 	uint32_t page_size;
+	uint32_t access; ///< UPCIE_IPC_DMA_MAP_FLAG_READ and _WRITE
 
 	uint64_t desc_offset;
 	uint64_t handles[DMAMEM_IOMMU_MAP_PA_DEVS_MAX]; ///< By device of the range; 0 when shared
@@ -372,16 +374,19 @@ _region_iova_alloc(uint64_t nbytes, uint64_t align)
 	return cand;
 }
 
+/* The region of the dma-buf `st`, or a free slot; two dma-bufs may share pages, so the pages do
+ * not name one */
 static struct _cplane_region *
-_region_slot(uint64_t phys0, uint64_t nbytes, uint32_t page_size)
+_region_slot(const struct stat *st, uint64_t nbytes, uint32_t page_size, uint32_t access)
 {
 	struct _cplane_region *free_slot = NULL;
 
 	for (int i = 0; i < XNVME_BE_UPCIE_CPLANE_REGIONS_MAX; ++i) {
 		struct _cplane_region *region = &g_regions[i];
 
-		if (region->refs && (region->phys0 == phys0) && (region->nbytes == nbytes) &&
-		    (region->page_size == page_size)) {
+		if (region->refs && (region->st_dev == st->st_dev) &&
+		    (region->st_ino == st->st_ino) && (region->nbytes == nbytes) &&
+		    (region->page_size == page_size) && (region->access == access)) {
 			return region;
 		}
 		if (!free_slot && !region->refs) {
@@ -415,14 +420,21 @@ _region_dev_put(struct _cplane_region *region, int dev)
 
 static int
 _registration_arithmetic(struct xnvme_be_upcie_cplane_registration *reg, int dmabuf_fd,
-			 uint64_t nbytes, uint32_t page_size, uint32_t nphys, const uint64_t *phys,
-			 const char *bdf)
+			 uint64_t nbytes, uint32_t page_size, uint32_t access, uint32_t nphys,
+			 const uint64_t *phys, const char *bdf)
 {
 	struct hostmem_shared_desc *desc;
 	uint64_t iova_base, offset = 0;
+	struct stat st;
 	int dev, err;
 
 	struct _cplane_region *region;
+
+	if (fstat(dmabuf_fd, &st)) {
+		err = -errno;
+		XNVME_DEBUG("FAILED: fstat(dma-buf); err(%d)", err);
+		return err;
+	}
 
 	err = _imp_get(bdf);
 	if (err) {
@@ -436,7 +448,7 @@ _registration_arithmetic(struct xnvme_be_upcie_cplane_registration *reg, int dma
 		return dev;
 	}
 
-	region = _region_slot(phys[0], nbytes, page_size);
+	region = _region_slot(&st, nbytes, page_size, access);
 	if (!region) {
 		XNVME_DEBUG("FAILED: more than %d regions installed",
 			    XNVME_BE_UPCIE_CPLANE_REGIONS_MAX);
@@ -461,9 +473,11 @@ _registration_arithmetic(struct xnvme_be_upcie_cplane_registration *reg, int dma
 		desc = (void *)((char *)g_upcie_rte.aspace.mem.dmem.base_va + offset);
 		hostmem_shared_desc_fill_arithmetic(desc, nbytes, iova_base);
 
-		region->phys0 = phys[0];
+		region->st_dev = st.st_dev;
+		region->st_ino = st.st_ino;
 		region->nbytes = nbytes;
 		region->page_size = page_size;
+		region->access = access;
 		region->iova_base = iova_base;
 		region->desc_offset = offset;
 		region->map_fd = g_iova_range.imp->fd;
@@ -472,9 +486,12 @@ _registration_arithmetic(struct xnvme_be_upcie_cplane_registration *reg, int dma
 	/* Each controller translates through a domain of its own, so the region goes into the
 	 * domain of every controller it is registered through, at the one IOVA */
 	if (!(region->devs & (1U << dev))) {
-		err = iommu_map_pa_add(
-			region->map_fd, bdf, dmabuf_fd, region->iova_base, page_size, nphys, phys,
-			IOMMU_MAP_PA_PROT_READ | IOMMU_MAP_PA_PROT_WRITE, &region->handles[dev]);
+		const uint32_t prot =
+			((access & UPCIE_IPC_DMA_MAP_FLAG_READ) ? IOMMU_MAP_PA_PROT_READ : 0) |
+			((access & UPCIE_IPC_DMA_MAP_FLAG_WRITE) ? IOMMU_MAP_PA_PROT_WRITE : 0);
+
+		err = iommu_map_pa_add(region->map_fd, bdf, dmabuf_fd, region->iova_base,
+				       page_size, nphys, phys, prot, &region->handles[dev]);
 		if ((err == -EADDRINUSE) && region->devs) {
 			/* A domain shared with a device it is installed for already */
 			region->handles[dev] = 0;
@@ -508,14 +525,19 @@ static struct _cplane_file_map {
 	dev_t st_dev;
 	ino_t st_ino;
 	uint64_t nbytes;
+	uint32_t access; ///< UPCIE_IPC_DMA_MAP_FLAG_READ and _WRITE
 	uint64_t iova;
 	uint64_t desc_offset;
 	int refs;
 } g_file_maps[XNVME_BE_UPCIE_CPLANE_REGIONS_MAX];
 
+/*
+ * The dma-buf is mapped before fstat(), so the inode is looked up only for a descriptor the
+ * kernel took as memory; fstat() of another file, as one of FUSE, can wait for its server
+ */
 static int
 _registration_map_file(struct xnvme_be_upcie_cplane_registration *reg, int dmabuf_fd,
-		       uint64_t nbytes)
+		       uint64_t nbytes, uint32_t access)
 {
 	struct _cplane_file_map *map = NULL;
 	struct hostmem_shared_desc *desc;
@@ -523,14 +545,27 @@ _registration_map_file(struct xnvme_be_upcie_cplane_registration *reg, int dmabu
 	struct stat st;
 	int err;
 
-	if (fstat(dmabuf_fd, &st)) {
-		return -errno;
+	err = iommufd_ioas_map_file(
+		&g_upcie_rte.aspace.iommufd, dmabuf_fd, 0, nbytes,
+		((access & UPCIE_IPC_DMA_MAP_FLAG_READ) ? IOMMU_IOAS_MAP_READABLE : 0) |
+			((access & UPCIE_IPC_DMA_MAP_FLAG_WRITE) ? IOMMU_IOAS_MAP_WRITEABLE : 0),
+		&iova);
+	if (err) {
+		return err;
 	}
+	if (fstat(dmabuf_fd, &st)) {
+		err = -errno;
+		iommufd_ioas_unmap(&g_upcie_rte.aspace.iommufd, iova, nbytes);
+		return err;
+	}
+
+	/* A dma-buf mapped already is described once; the mapping just made goes again */
 	for (int i = 0; i < XNVME_BE_UPCIE_CPLANE_REGIONS_MAX; ++i) {
 		struct _cplane_file_map *cand = &g_file_maps[i];
 
 		if (cand->refs && (cand->st_dev == st.st_dev) && (cand->st_ino == st.st_ino) &&
-		    (cand->nbytes == nbytes)) {
+		    (cand->nbytes == nbytes) && (cand->access == access)) {
+			iommufd_ioas_unmap(&g_upcie_rte.aspace.iommufd, iova, nbytes);
 			err = _registration_own(reg, cand->nbytes, cand->iova, 0, 0, NULL);
 			if (err) {
 				return err;
@@ -547,13 +582,8 @@ _registration_map_file(struct xnvme_be_upcie_cplane_registration *reg, int dmabu
 	if (!map) {
 		XNVME_DEBUG("FAILED: more than %d dma-bufs mapped",
 			    XNVME_BE_UPCIE_CPLANE_REGIONS_MAX);
+		iommufd_ioas_unmap(&g_upcie_rte.aspace.iommufd, iova, nbytes);
 		return -ENOSPC;
-	}
-
-	err = iommufd_ioas_map_file(&g_upcie_rte.aspace.iommufd, dmabuf_fd, 0, nbytes,
-				    IOMMU_IOAS_MAP_READABLE | IOMMU_IOAS_MAP_WRITEABLE, &iova);
-	if (err) {
-		return err;
 	}
 
 	err = xnvme_be_upcie_cplane_serve_buf_alloc(sizeof(*desc), 0, &offset, NULL);
@@ -574,6 +604,7 @@ _registration_map_file(struct xnvme_be_upcie_cplane_registration *reg, int dmabu
 	map->st_dev = st.st_dev;
 	map->st_ino = st.st_ino;
 	map->nbytes = nbytes;
+	map->access = access;
 	map->iova = iova;
 	map->desc_offset = offset;
 	map->refs = 1;
@@ -589,7 +620,7 @@ _xnvme_be_upcie_cplane_serve_unregister_mem(struct xnvme_be_upcie_cplane_registr
 
 static int
 _xnvme_be_upcie_cplane_serve_register_mem(int dmabuf_fd, uint64_t nbytes, uint32_t page_size,
-					  const char *bdf,
+					  uint32_t access, const char *bdf,
 					  struct xnvme_be_upcie_cplane_registration *out)
 {
 	uint64_t *phys = NULL;
@@ -597,6 +628,10 @@ _xnvme_be_upcie_cplane_serve_register_mem(int dmabuf_fd, uint64_t nbytes, uint32
 	int import_fd, err;
 
 	if ((dmabuf_fd < 0) || !nbytes || !page_size || !bdf || !out) {
+		return -EINVAL;
+	}
+	if (!access || (access & ~(UPCIE_IPC_DMA_MAP_FLAG_READ | UPCIE_IPC_DMA_MAP_FLAG_WRITE))) {
+		XNVME_DEBUG("FAILED: access(0x%x)", access);
 		return -EINVAL;
 	}
 	if (!xnvme_is_pow2(page_size)) {
@@ -624,7 +659,7 @@ _xnvme_be_upcie_cplane_serve_register_mem(int dmabuf_fd, uint64_t nbytes, uint32
 
 	if ((g_upcie_rte.aspace.kind == UPCIE_IPC_ASPACE_KIND_IOMMUFD) &&
 	    (g_upcie_rte.dmabuf_map != XNVME_BE_UPCIE_DMABUF_MAP_PA)) {
-		err = _registration_map_file(out, dmabuf_fd, nbytes);
+		err = _registration_map_file(out, dmabuf_fd, nbytes, access);
 		if (!err) {
 			return 0;
 		}
@@ -671,8 +706,8 @@ _xnvme_be_upcie_cplane_serve_register_mem(int dmabuf_fd, uint64_t nbytes, uint32
 	if (g_upcie_rte.mode == XNVME_BE_UPCIE_MODE_UIO_LUT) {
 		err = _registration_lut(out, nbytes, page_size, nphys, phys);
 	} else {
-		err = _registration_arithmetic(out, dmabuf_fd, nbytes, page_size, nphys, phys,
-					       bdf);
+		err = _registration_arithmetic(out, dmabuf_fd, nbytes, page_size, access, nphys,
+					       phys, bdf);
 	}
 	if (err) {
 		goto failed;
@@ -691,13 +726,14 @@ failed:
 
 int
 xnvme_be_upcie_cplane_serve_register_mem(int dmabuf_fd, uint64_t nbytes, uint32_t page_size,
-					 const char *bdf,
+					 uint32_t access, const char *bdf,
 					 struct xnvme_be_upcie_cplane_registration *out)
 {
 	int err;
 
 	pthread_mutex_lock(&g_register_lock);
-	err = _xnvme_be_upcie_cplane_serve_register_mem(dmabuf_fd, nbytes, page_size, bdf, out);
+	err = _xnvme_be_upcie_cplane_serve_register_mem(dmabuf_fd, nbytes, page_size, access, bdf,
+							out);
 	pthread_mutex_unlock(&g_register_lock);
 
 	return err;

@@ -47,6 +47,19 @@ def test_dmabuf_udmabuf_overlap(cijoe, device, be_opts, cli_args):
 
 
 @xnvme_parametrize(labels=["pcie"], opts=["be"])
+def test_dmabuf_udmabuf_shared_page(cijoe, device, be_opts, cli_args):
+    """
+    Two udmabufs of one memfd that share their first page, each read into at
+    its own LBA, receive each its own data; reads only
+    """
+
+    _skip_without_udmabuf(cijoe, be_opts)
+
+    err, state = cijoe.run(f"xnvme test dmabuf-udmabuf shared-page {cli_args}")
+    assert not err, state.output()
+
+
+@xnvme_parametrize(labels=["pcie"], opts=["be"])
 def test_dmabuf_udmabuf_many(cijoe, device, be_opts, cli_args):
     """100 udmabufs registered at once, each read into"""
 

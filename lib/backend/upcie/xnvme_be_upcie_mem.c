@@ -737,7 +737,9 @@ _local_map(const struct xnvme_dev *dev, int fd, void *vaddr, size_t nbytes)
 	}
 	reg = &g_dmabuf_local.entries[at].reg;
 
-	err = xnvme_be_upcie_cplane_serve_register_mem(fd, nbytes, 4096, dev->ident.uri, reg);
+	err = xnvme_be_upcie_cplane_serve_register_mem(
+		fd, nbytes, 4096, UPCIE_IPC_DMA_MAP_FLAG_READ | UPCIE_IPC_DMA_MAP_FLAG_WRITE,
+		dev->ident.uri, reg);
 	if (err) {
 		XNVME_DEBUG("FAILED: xnvme_be_upcie_cplane_serve_register_mem(); err(%d)", err);
 		return err;

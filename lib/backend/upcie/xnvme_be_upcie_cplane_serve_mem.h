@@ -49,9 +49,18 @@ struct xnvme_be_upcie_cplane_registration {
 	struct hostmem_shared_desc *desc;
 };
 
+/**
+ * Register a dma-buf for the devices to reach
+ *
+ * @param access UPCIE_IPC_DMA_MAP_FLAG_READ and UPCIE_IPC_DMA_MAP_FLAG_WRITE, the access the
+ *               devices get where an IOMMU translates; at least one of them
+ *
+ * @return 0 on success, -EINVAL for an access of neither or of other bits, negative errno on
+ *         error
+ */
 int
 xnvme_be_upcie_cplane_serve_register_mem(int dmabuf_fd, uint64_t nbytes, uint32_t page_size,
-					 const char *bdf,
+					 uint32_t access, const char *bdf,
 					 struct xnvme_be_upcie_cplane_registration *out);
 
 /** Idempotent: `reg` is reset to hold nothing */

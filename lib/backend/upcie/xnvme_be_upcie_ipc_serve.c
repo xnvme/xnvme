@@ -240,10 +240,12 @@ _dma_unregister(struct ipc_map *map)
 static int
 _dma_register(struct ipc_map *map, int fd, const struct upcie_ipc_dma_map *cmd)
 {
+	const uint32_t access =
+		cmd->flags & (UPCIE_IPC_DMA_MAP_FLAG_READ | UPCIE_IPC_DMA_MAP_FLAG_WRITE);
 	uint32_t first = cmd->hdr.dev_index;
 	int err;
 
-	err = xnvme_be_upcie_cplane_serve_register_mem(fd, cmd->size, cmd->page_size,
+	err = xnvme_be_upcie_cplane_serve_register_mem(fd, cmd->size, cmd->page_size, access,
 						       g_upcie_ipc_uris[first], &map->regs[first]);
 	if (err) {
 		XNVME_DEBUG("FAILED: xnvme_be_upcie_cplane_serve_register_mem(); err(%d)", err);
@@ -262,8 +264,8 @@ _dma_register(struct ipc_map *map, int fd, const struct upcie_ipc_dma_map *cmd)
 		if ((i == first) || !g_upcie_ipc_ctrlrs[i].ctrl) {
 			continue;
 		}
-		err = xnvme_be_upcie_cplane_serve_register_mem(fd, cmd->size, cmd->page_size,
-							       g_upcie_ipc_uris[i], &map->regs[i]);
+		err = xnvme_be_upcie_cplane_serve_register_mem(
+			fd, cmd->size, cmd->page_size, access, g_upcie_ipc_uris[i], &map->regs[i]);
 		if (err) {
 			XNVME_DEBUG("FAILED: register_mem(%s); err(%d)", g_upcie_ipc_uris[i], err);
 			_dma_unregister(map);
