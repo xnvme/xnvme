@@ -805,3 +805,72 @@ def test_perf_buf_alloc_args(cijoe, device, be_opts, cli_args, args):
     )
     assert err, f"allocated with {args}"
     assert "Invalid argument" in state.output(), state.output()
+
+
+def _perf_mediate_skip(cijoe, device, be_opts, opens=True):
+    """Skip unless 'xnvme perf-mediate' is built, on x86_64 with upcie, and, when
+    opens, can open the device: on vfio-pci with /dev/iommu and no HOMI server"""
+
+    if get_osname() != "linux" or be_opts["be"] != "upcie":
+        pytest.skip(reason="perf-mediate drives the NVMe driver of the upcie backend")
+    err, state = cijoe.run("uname -m")
+    if err or state.output().strip() != "x86_64":
+        pytest.skip(reason="perf-mediate is built on x86_64 only")
+    if not opens:
+        return
+    if get_homi_id():
+        pytest.skip(reason="A HOMI server holds the controller")
+    if not _on_vfio_pci(cijoe, device):
+        pytest.skip(reason="perf-mediate opens a controller on vfio-pci")
+    err, _ = cijoe.run("test -c /dev/iommu")
+    if err:
+        pytest.skip(reason="perf-mediate maps through an iommufd")
+
+
+@pytest.mark.parametrize("mode", ["direct", "mediate"])
+@xnvme_parametrize(labels=["nvm"], opts=["be"])
+def test_perf_mediate(cijoe, device, be_opts, cli_args, mode):
+    """'perf-mediate' reads at random LBAs, directly or through a server thread, and
+    waits --pace-ns after each polling pass that did work"""
+
+    _perf_mediate_skip(cijoe, device, be_opts)
+
+    cpulist = "0,1" if mode == "mediate" else "1"
+    err, state = cijoe.run(
+        f"xnvme perf-mediate {mode} {device['uri']} --cpulist {cpulist}"
+        " --qdepth 8 --runtime 1 --pace-ns 1000"
+    )
+    assert not err, state.output()
+
+    result = yaml.safe_load(state.output())["xnvme_perf_mediate"]
+    assert result["mode"] == mode, state.output()
+    assert result["nclients"] == 1, state.output()
+    assert result["client_cpus"] == [1], state.output()
+    assert result["server_cpu"] == (0 if mode == "mediate" else -1), state.output()
+    assert result["pace_ns"] == 1000, state.output()
+    assert result["iops"] > 0, state.output()
+    assert result["errors"] == 0, state.output()
+    assert [c["bdf"] for c in result["controllers"]] == [device["uri"]]
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        "--iosize 100",
+        "--iosize 1048576",
+        "--qdepth 0",
+        "--qdepth 513",
+        "--runtime 0",
+        "--cpulist 1",
+    ],
+)
+@xnvme_parametrize(labels=["nvm"], opts=["be"])
+def test_perf_mediate_args(cijoe, device, be_opts, cli_args, args):
+    """'perf-mediate' fails, before opening a controller, for arguments it cannot use"""
+
+    _perf_mediate_skip(cijoe, device, be_opts, opens=False)
+
+    mode = "mediate" if args.startswith("--cpulist") else "direct"
+    err, state = cijoe.run(f"xnvme perf-mediate {mode} {device['uri']} {args}")
+    assert err, f"ran with {args}"
+    assert "Invalid argument" in state.output(), state.output()

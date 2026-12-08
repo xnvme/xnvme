@@ -37,6 +37,24 @@ if thread_dep.found()
       install_dir: xnvme_libexecdir,
     )
   endforeach
+
+  # Mediation of NVMe reads, on the NVMe driver of the upcie backend through its private headers;
+  # it times with the TSC, so x86_64 only
+  if conf_data.get('XNVME_BE_UPCIE_ENABLED') and host_machine.cpu_family() == 'x86_64'
+    libexec_names += 'xnvme-perf-mediate'
+    executable(
+      'xnvme-perf-mediate',
+      [files('perf_mediate.c'), xnvme_vcs_h],
+      include_directories: xnvmelib_inc,
+      link_args: link_args_hardening,
+      pie: get_option('hardening'),
+      link_with: xnvmelib,
+      install_rpath: xnvmelib_rpath,
+      dependencies: [thread_dep, upcie_dep],
+      install: true,
+      install_dir: xnvme_libexecdir,
+    )
+  endif
 else
   warning('No support for threads, skipping xnvmeperf')
 endif

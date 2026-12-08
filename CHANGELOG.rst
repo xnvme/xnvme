@@ -95,6 +95,14 @@ of libxnvme.
   - ``xnvme homi serve`` has ``--dmabuf-map auto|map_file|map_pa``, which
     sets ``opts.dmabuf_map``, and prints the value as ``dmabuf_map`` once
     it serves
+  - ``xnvme perf-mediate`` is added. ``direct`` and ``mediate`` measure NVMe
+    reads that client threads submit to queue pairs of their own against
+    reads that a server thread checks and submits for them, on controllers
+    on vfio-pci behind an iommufd; ``format`` erases namespace 1 of each
+    controller. It is built on x86_64 with the ``upcie`` backend.
+    ``cijoe/tasks/bench_mediate.yaml`` runs a matrix of measurements
+  - The option ``--pace-ns`` is added to the command-line library, as
+    ``XNVME_CLI_OPT_PACE_NS`` and ``xnvme_cli_args.pace_ns``
 
   - The options ``--device-heap-size``, ``--p2p-cq-mirror`` and
     ``--sq-hostmem`` are removed. ``--gpu-id`` is now an option of

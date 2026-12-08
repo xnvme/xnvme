@@ -1,7 +1,7 @@
 .. _sec-tools-xnvmeperf:
 
-xnvme perf-storage, perf-buf and perf-xfer
-##########################################
+xnvme perf-storage, perf-buf, perf-xfer and perf-mediate
+########################################################
 
 **xnvme perf-storage** is a multi-threaded async I/O benchmark for NVMe
 devices. It runs a time-bounded async I/O loop and reports per-device and
@@ -18,6 +18,11 @@ bounce path described below.
 ``lookup`` times looking up the device address of registered memory, and
 ``alloc`` times allocating buffers for I/O and freeing them.
 
+**xnvme perf-mediate** measures what it costs a server to mediate a client's
+NVMe reads, against clients that submit to queue pairs of their own. It
+drives controllers on vfio-pci with the NVMe driver of the ``upcie`` backend,
+and is built on x86_64 with that backend.
+
 ``xnvme perf-xfer htod``, ``--buf-host-bounce`` and the GPU buffers of
 ``run`` on ``io_uring_dmabuf`` need a build with CUDA or HIP
 (``XNVME_CUDA_ENABLED`` or ``XNVME_HIP_ENABLED``); without one they return
@@ -30,6 +35,9 @@ bounce path described below.
    :language: bash
 
 .. literalinclude:: xnvmeperf_buf_usage.out
+   :language: bash
+
+.. literalinclude:: xnvmeperf_mediate_usage.out
    :language: bash
 
 ``run`` — Benchmark
@@ -205,3 +213,37 @@ is written and compared too, unless the backend takes no metadata buffer.
 Example::
 
    xnvme perf-storage verify --iosize 4096 --count 256 /dev/nvme0n1
+
+``perf-mediate`` — Mediated NVMe reads
+======================================
+
+``direct`` and ``mediate`` read at random LBAs of namespace 1 of each
+controller in the URI, a comma-separated list of up to four PCI addresses of
+controllers on vfio-pci, which ``perf-mediate`` opens into one IOAS of one
+iommufd. In ``direct`` mode, each client thread submits to an I/O queue pair
+of its own. In ``mediate`` mode, each client thread places its reads as
+requests in a ring, naming the buffer by a region, an offset and a length,
+and one server thread checks each request against the client's grant, writes
+the submission entry on the client's queue pair and returns the completion
+through the client's completion ring. The checks are those a HOMI server that
+mediates I/O applies: the opcode, the namespace, the LBA range, the length
+against the LBA count and MDTS, and the region's bounds and generation.
+
+A client thread runs on each CPU of ``--cpulist``; in ``mediate`` mode, the
+first CPU runs the server and the others the clients. The YAML gives the
+IOPS, the nanoseconds per I/O of the clients in ``direct`` mode and of the
+server in ``mediate`` mode, the server's busy share, the completions per
+polling pass and the doorbell writes per I/O. ``--pace-ns`` makes the server,
+or each client in ``direct`` mode, wait after a polling pass that did work, so
+that completions collect into larger batches. Four clients mediated by a
+server on CPU 4, with 512-byte reads on two controllers::
+
+   xnvme perf-mediate mediate 0000:01:00.0,0000:02:00.0 --cpulist 4,2,6,8,10 --iosize 512 --qdepth 256
+
+``format`` formats namespace 1 of each controller with its current LBA format
+and protection information and no secure erase, so that reads find
+deallocated LBAs. Everything on the namespaces is lost.
+
+``cijoe/tasks/bench_mediate.yaml`` runs a matrix of these measurements, which
+``cijoe/configs/bench-mediate.toml`` sets, and summarises the repetitions of
+each entry in ``artifacts/bench_mediate.md``.

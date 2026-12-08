@@ -946,6 +946,12 @@ static struct xnvme_cli_opt_attr xnvme_cli_opts[] = {
 		.descr = "Run for 'NUM' seconds",
 	},
 	{
+		.opt = XNVME_CLI_OPT_PACE_NS,
+		.vtype = XNVME_CLI_OPT_VTYPE_NUM,
+		.name = "pace-ns",
+		.descr = "Wait 'NUM' nanoseconds after each polling pass that did work",
+	},
+	{
 		.opt = XNVME_CLI_OPT_REPORT_FREQ,
 		.vtype = XNVME_CLI_OPT_VTYPE_FLOAT,
 		.name = "report-freq",
@@ -1936,6 +1942,9 @@ xnvme_cli_assign_arg(struct xnvme_cli *cli, struct xnvme_cli_opt_attr *opt_attr,
 		break;
 	case XNVME_CLI_OPT_RUNTIME:
 		args->runtime = num;
+		break;
+	case XNVME_CLI_OPT_PACE_NS:
+		args->pace_ns = num;
 		break;
 	case XNVME_CLI_OPT_REPORT_FREQ:
 		args->report_freq = fnum;
