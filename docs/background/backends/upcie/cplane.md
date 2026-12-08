@@ -301,20 +301,24 @@ CMBLOC and CMBSZ report one, as a dma-buf on `DEVICE_REGION_EXPORT`. Registered
 through another controller, the CMB is a target that controller transfers data
 to and from without host memory in between.
 
-A host-driven GPU client can also ask for a queue whose completion queue alone
-lies in a region it registered, which is what `XNVME_QUEUE_P2P_CQ_MIRROR` needs,
-and a GPU-issuing client asks the same way for `XNVME_QUEUE_SQ_HOSTMEM`: the
-submission queue and the PRP scratch stay in the server's heap and the
-controller completes beside the client's data. The server resolves the offset
-through the registration as it does for a queue the GPU issues on, and the
-allocation it returns names a completion queue in its heap that the controller
-never writes; the client mirrors into it. `upcie-cuda` names an offset into the heap it
-registered at open; `upcie-hip` keeps its completion queue in uncached memory
-of its own outside that heap, so it registers that region by itself, whole,
-and names offset zero in it. The server resolves a queue's addresses through
-its own copy of the registration's description, not the one in the heap, and
-refuses to unregister memory a queue lies in with `-EBUSY` until the queue is
-freed.
+The server also takes a request for a queue whose submission or completion
+queue lies in a region a client registered. It resolves the queue's addresses
+through its own copy of the registration's description, not the one in the
+heap, and returns `-EBUSY` for unregistering memory a queue lies in until the
+queue is freed. The upcie client of xNVMe asks for such a queue when
+`xnvme_queue_create()` is given a placed or an external queue on a controller
+that another process serves.
+
+A host-driven GPU client asks the same way for a queue whose completion queue
+alone lies in memory it registered, which is what `XNVME_QUEUE_P2P_CQ_MIRROR`
+needs, and a GPU-issuing client for `XNVME_QUEUE_SQ_HOSTMEM`: the submission
+queue and the PRP scratch stay in the server's heap and the controller
+completes beside the client's data. The allocation the server returns names a
+completion queue in its heap that the controller never writes; the client
+mirrors into it. `upcie-cuda` keeps the completion queue in the heap it
+registered at open; `upcie-hip` keeps it in uncached memory of its own outside
+that heap, which it registers by itself, whole. A queue the GPU issues on has
+both its queues in memory the client registered.
 
 I/O the GPU issues itself needs no server at all: a controller this process
 opened builds the same queue in the same device memory, and only the
