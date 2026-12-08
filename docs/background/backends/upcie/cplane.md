@@ -118,7 +118,8 @@ Everything else is a request, because the resources belong to the server:
   the commands that create or delete I/O queues, for Doorbell Buffer Config
   and for Asynchronous Event Request. A command that does not complete
   within `NVME_ADMIN_TIMEOUT_MS` marks the controller failed for every
-  client, since a late completion would answer the next command. The server
+  client, since a late completion would answer the next command; see
+  **Removal and failure**. The server
   cannot yet reset a controller, so a failed controller is served again
   only after **homi** is restarted.
 - **Asynchronous events.** The server enables the SMART / Health critical
@@ -139,6 +140,18 @@ Everything else is a request, because the resources belong to the server:
   `xnvme_dev_event_fd()`. Each controller queues 16 events in the client;
   an asynchronous event arriving at a full queue is dropped, and a removal,
   failure or reset is returned once the queue is empty.
+- **Removal and failure.** When the device is unbound from vfio-pci, the
+  kernel asks the server for it with the request interrupt, and the unbind
+  waits until the server closes it. The server stops taking requests that
+  name the controller, sends `UPCIE_IPC_DEVICE_EVENT_REMOVED` to the clients
+  attached to it, shuts the controller down and closes the device. A
+  client's queue pairs on the controller keep their memory until the client
+  disconnects. The server marks a controller failed, and sends
+  `UPCIE_IPC_DEVICE_EVENT_FAILED`, when an admin command does not complete,
+  when vfio-pci reports an error, and when CSTS reports Controller Fatal
+  Status or reads as all ones while the controller's thread polls. A client
+  of libxnvme takes them as `XNVME_DEV_EVENT_REMOVED` and
+  `XNVME_DEV_EVENT_FAILED`.
 
 ### Threads
 
