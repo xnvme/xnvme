@@ -825,18 +825,62 @@ _reset(void *XNVME_UNUSED(arg), uint32_t XNVME_UNUSED(dev_index))
 	return -ENOSYS;
 }
 
+#define NVME_REG_CMBLOC 0x38
+#define NVME_REG_CMBSZ 0x3C
+#define NVME_REG_CMBMSC 0x50
+
+/**
+ * The BAR, offset and size of a controller's memory buffer, from CMBLOC and CMBSZ
+ *
+ * With CAP.CMBS set, both registers read as zero until CMBMSC.CRE is set, so it is set here as
+ * the Linux driver sets it; CMBMSC.CMSE stays clear, so the controller takes an address in the
+ * buffer as a bus address, as a peer device's DMA gives it.
+ *
+ * @return 0 on success; -ENOENT for a controller without a memory buffer
+ */
+static int
+_cmb_range(struct nvme_controller *ctrl, uint32_t *bir, uint64_t *offset, uint64_t *nbytes)
+{
+	void *bar0 = ctrl->dev.func.bars[0].region;
+	uint32_t cmbloc, cmbsz;
+	uint64_t szu;
+
+	if (!bar0) {
+		return -ENOENT;
+	}
+	cmbsz = mmio_read32(bar0, NVME_REG_CMBSZ);
+	if (!cmbsz && ((ctrl->base.cap >> 57) & 0x1)) {
+		mmio_write32(bar0, NVME_REG_CMBMSC, 0x1);
+		cmbsz = mmio_read32(bar0, NVME_REG_CMBSZ);
+	}
+	if (!(cmbsz >> 12)) {
+		return -ENOENT;
+	}
+	cmbloc = mmio_read32(bar0, NVME_REG_CMBLOC);
+
+	szu = 4096ULL << (4 * ((cmbsz >> 8) & 0xF));
+	*bir = cmbloc & 0x7;
+	*offset = (uint64_t)(cmbloc >> 12) * szu;
+	*nbytes = (uint64_t)(cmbsz >> 12) * szu;
+
+	return 0;
+}
+
 /*
- * Export a range of a controller's doorbells, as nvme_server_region_export() does: from SQ0TDBL to
- * the end of the page holding the last doorbell of the queues the controller allocated. The
- * range holds every client's doorbells, since the dma-buf outlives the queues the client holds.
+ * Export a range of a controller's doorbells or of its memory buffer. The doorbells are exported
+ * as nvme_server_region_export() does: from SQ0TDBL to the end of the page holding the last
+ * doorbell of the queues the controller allocated. The range holds every client's doorbells,
+ * since the dma-buf outlives the queues the client holds. The memory buffer is exported in any
+ * range within the one CMBLOC and CMBSZ give, for a client to register as a peer's memory.
  */
 static int
 _region_export(void *XNVME_UNUSED(arg), struct upcie_server_conn *XNVME_UNUSED(conn),
 	       uint32_t dev_index, uint32_t index, uint64_t offset, uint64_t nbytes, int *fd)
 {
 	struct nvme_controller *ctrl;
-	uint32_t qid_max;
-	uint64_t end;
+	uint64_t end, cmb_offset, cmb_nbytes;
+	uint32_t qid_max, cmb_bir;
+	int doorbells, cmb;
 	int err;
 
 	if ((dev_index >= g_upcie_ipc_nctrlrs) || !g_upcie_ipc_ctrlrs[dev_index].ctrl) {
@@ -845,8 +889,13 @@ _region_export(void *XNVME_UNUSED(arg), struct upcie_server_conn *XNVME_UNUSED(c
 	ctrl = g_upcie_ipc_ctrlrs[dev_index].ctrl;
 	qid_max = XNVME_MAX(ctrl->base.nsqa, ctrl->base.ncqa);
 	end = (nvme_reg_cqhdbl(ctrl->base.cap, qid_max) + 4 + 4095) & ~(uint64_t)4095;
-	if ((index != VFIO_PCI_BAR0_REGION_INDEX) || (offset < NVME_REG_SQ0TDBL) ||
-	    (offset > end) || (nbytes > end - offset)) {
+	doorbells = (index == VFIO_PCI_BAR0_REGION_INDEX) && (offset >= NVME_REG_SQ0TDBL) &&
+		    (offset <= end) && (nbytes <= end - offset);
+	cmb = !doorbells && !_cmb_range(ctrl, &cmb_bir, &cmb_offset, &cmb_nbytes) &&
+	      (index == cmb_bir) && (offset >= cmb_offset) && nbytes &&
+	      (offset - cmb_offset <= cmb_nbytes) &&
+	      (nbytes <= cmb_nbytes - (offset - cmb_offset));
+	if (!doorbells && !cmb) {
 		return -EACCES;
 	}
 

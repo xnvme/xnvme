@@ -273,6 +273,12 @@ addresses of its own, so its registration at the same address through another
 controller returns `-EBUSY`. There is one registration per dma-buf and
 controller, given back on `xnvme_buf_unregister()` or with the connection.
 
+A client can also register the memory buffer of a controller the server holds.
+The server exports a range of the controller's doorbells, and of its CMB where
+CMBLOC and CMBSZ report one, as a dma-buf on `DEVICE_REGION_EXPORT`. Registered
+through another controller, the CMB is a target that controller transfers data
+to and from without host memory in between.
+
 The server also takes a request for a queue whose submission or completion
 queue lies in a region a client registered. It resolves the queue's addresses
 through its own copy of the registration's description, not the one in the
