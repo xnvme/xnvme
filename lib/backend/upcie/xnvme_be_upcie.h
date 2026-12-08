@@ -48,7 +48,7 @@ struct xnvme_queue_upcie {
 	uint64_t served_gone_ns; ///< When the server was found gone; 0 while it answers
 	uint32_t pokes_idle;     ///< Pokes since the last completion
 	int32_t doorbells_fd;    ///< An external queue's doorbell dma-buf; -1 when there is none
-	uint8_t _rvds[136];
+	uint8_t _rvds[120];
 };
 XNVME_STATIC_ASSERT(sizeof(struct xnvme_queue_upcie) == XNVME_BE_QUEUE_STATE_NBYTES,
 		    "Incorrect size")
