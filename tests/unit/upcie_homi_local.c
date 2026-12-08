@@ -53,7 +53,7 @@ static struct fake {
 	pthread_t thread;
 	volatile int stop;
 	volatile int mute;       ///< Leave the commands without a completion
-	uint8_t opcs[64];        ///< The opcodes completed, in order
+	uint8_t opcs[1024];      ///< The opcodes completed, in order
 	volatile uint32_t nopcs; ///< How many of 'opcs' are set
 	uint16_t head;           ///< The next submission queue entry to take
 	uint16_t cq_tail;
@@ -63,6 +63,7 @@ static struct fake {
 	uint16_t aer_cid;      ///< Its cid
 	volatile int aer_post; ///< Set to complete it with aer_cdw0; cleared once completed
 	uint32_t aer_cdw0;
+	int cfg; ///< Configuration space, a memfd; ctrl's config_fd is a dup of it
 } g_fake;
 
 #define LOG_FILL 0xA5 ///< The byte a Get Log Page fills the page with
@@ -96,6 +97,29 @@ fake_log(const struct nvme_command *cmd)
 	       nbytes);
 }
 
+/**
+ * CC.EN shows in CSTS.RDY, and CC.SHN in CSTS.SHST as complete. A change of CC.EN resets the
+ * controller, which then holds no command and takes the admin queue from its first entry.
+ */
+static void
+fake_cc(struct fake *f)
+{
+	uint32_t cc = __atomic_load_n((uint32_t *)(f->bar0 + 0x14), __ATOMIC_ACQUIRE);
+	uint32_t csts = __atomic_load_n((uint32_t *)(f->bar0 + 0x1C), __ATOMIC_ACQUIRE);
+	uint32_t want = (csts & ~0xDU) | (cc & 0x1) | ((cc & (0x3 << 14)) ? (0x2 << 2) : 0);
+
+	if ((cc & 0x1) != (csts & 0x1)) {
+		f->head = 0;
+		f->cq_tail = 0;
+		f->phase = 1;
+		f->aer_held = 0;
+		__atomic_store_n((uint32_t *)(f->bar0 + NVME_REG_SQ0TDBL), 0, __ATOMIC_RELEASE);
+	}
+	if (want != csts) {
+		__atomic_store_n((uint32_t *)(f->bar0 + 0x1C), want, __ATOMIC_RELEASE);
+	}
+}
+
 static void *
 fake_main(void *arg)
 {
@@ -103,8 +127,10 @@ fake_main(void *arg)
 	struct nvme_command *sq = f->ctrl.aq.sq;
 
 	while (!f->stop) {
-		uint32_t tail = __atomic_load_n((uint32_t *)(f->bar0 + NVME_REG_SQ0TDBL),
-						__ATOMIC_ACQUIRE);
+		uint32_t tail;
+
+		fake_cc(f);
+		tail = __atomic_load_n((uint32_t *)(f->bar0 + NVME_REG_SQ0TDBL), __ATOMIC_ACQUIRE);
 
 		if (__atomic_load_n(&f->aer_post, __ATOMIC_ACQUIRE) && f->aer_held && !f->mute) {
 			f->aer_held = 0;
@@ -175,7 +201,12 @@ fake_up(void)
 
 	ctrl->dev.backend = UPCIE_IPC_BACKEND_UIO;
 	ctrl->dev.device_fd = -1;
-	ctrl->dev.config_fd = -1;
+	/* DEVICE_RESET sets Bus Master Enable in the Command register, at offset 4 */
+	g_fake.cfg = memfd_create("config", 0);
+	assert((g_fake.cfg >= 0) && !ftruncate(g_fake.cfg, 256));
+	assert(pwrite(g_fake.cfg, &(uint16_t){0x0006}, sizeof(uint16_t), 4) == sizeof(uint16_t));
+	ctrl->dev.config_fd = dup(g_fake.cfg);
+	assert(ctrl->dev.config_fd >= 0);
 	snprintf(ctrl->dev.func.bdf, sizeof(ctrl->dev.func.bdf), "%s", URI);
 	ctrl->dev.func.bars[0].region = g_fake.bar0;
 	ctrl->dev.func.bars[0].size = BAR0_NBYTES;
@@ -191,6 +222,7 @@ fake_up(void)
 	ctrl->aq.depth = AQ_DEPTH;
 	ctrl->aq.tail_last_written = UINT16_MAX;
 	ctrl->aq.phase = 1;
+	ctrl->aq_alive = 1;
 	g_fake.phase = 1;
 
 	assert(!pthread_create(&g_fake.thread, NULL, fake_main, &g_fake));
@@ -265,7 +297,9 @@ connect_attach(struct upcie_ipc_conn *conn)
 static struct events {
 	struct nvme_ipc_async_event ev[4];
 	int n;
-	uint32_t device[4]; ///< The UPCIE_IPC_DEVICE_EVENT_* of the device events
+	int nreset;          ///< The NVME_IPC_OP_CTRLR_RESET notices
+	uint32_t generation; ///< That of the last of them
+	uint32_t device[4];  ///< The UPCIE_IPC_DEVICE_EVENT_* of the device events
 	int ndevice;
 } g_events;
 
@@ -281,6 +315,13 @@ on_notice(void *XNVME_UNUSED(arg), const struct upcie_ipc_hdr *msg)
 				((const struct upcie_ipc_device_event *)msg)->event;
 		}
 		g_events.ndevice += 1;
+		return;
+	}
+	if ((msg->op == UPCIE_IPC_OP_DOMAIN) &&
+	    (msg->nbytes >= sizeof(struct nvme_ipc_ctrlr_reset)) &&
+	    (h->op == NVME_IPC_OP_CTRLR_RESET)) {
+		g_events.nreset += 1;
+		g_events.generation = ((const struct nvme_ipc_ctrlr_reset *)msg)->generation;
 		return;
 	}
 	if ((msg->op != UPCIE_IPC_OP_DOMAIN) ||
@@ -770,6 +811,56 @@ test_qpair_create_timeout(struct upcie_ipc_conn *conn)
 	return 0;
 }
 
+/*
+ * DEVICE_RESET resets the controller and sets it up again: the client is sent
+ * NVME_IPC_OP_CTRLR_RESET, the queue pair it held is lost and handed back with QPAIR_FREE without
+ * a delete command, a new one is created, and the server holds an Asynchronous Event Request
+ * again
+ */
+static int
+test_reset(struct upcie_ipc_conn *conn)
+{
+	struct upcie_ipc_hdr reset = {
+		.op = UPCIE_IPC_OP_DEVICE_RESET, .nbytes = sizeof(reset), .dev_index = 0};
+	struct nvme_completion cpl = {0};
+	uint32_t qid = 0, again = 0, before;
+	int err, freed, alloced, deleted = 0, held;
+
+	memset(&g_events, 0, sizeof(g_events));
+	err = qpair_alloc(conn, &qid);
+	if (err) {
+		printf("FAILED: QPAIR_ALLOC before the reset; err(%d)\n", err);
+		return 1;
+	}
+
+	err = upcie_ipc_conn_request(conn, &reset, sizeof(reset), NULL, 0, NULL, NULL);
+	upcie_ipc_conn_alive(conn);
+	g_fake.ctrl.base.admin_timeout_ms = ADMIN_TIMEOUT_MS;
+
+	before = __atomic_load_n(&g_fake.nopcs, __ATOMIC_ACQUIRE);
+	freed = qpair_free(conn, qid);
+	for (uint32_t i = before; i < __atomic_load_n(&g_fake.nopcs, __ATOMIC_ACQUIRE); ++i) {
+		deleted += (g_fake.opcs[i] == 0x00) || (g_fake.opcs[i] == 0x04);
+	}
+	alloced = qpair_alloc(conn, &again);
+	if (!alloced) {
+		qpair_free(conn, again);
+	}
+	held = fake_held();
+
+	if (err || (g_events.nreset != 1) || (g_events.generation != 1) || freed || deleted ||
+	    alloced || !held || admin(conn, 0x0A, &cpl)) {
+		printf("FAILED: DEVICE_RESET; err(%d) notices(%d) generation(%u) free(%d) "
+		       "deletes(%d) alloc(%d) aer held(%d)\n",
+		       err, g_events.nreset, g_events.generation, freed, deleted, alloced, held);
+		return 1;
+	}
+	printf("PASSED: DEVICE_RESET sets the controller up again and the client hands back its "
+	       "lost queue pair\n");
+
+	return 0;
+}
+
 static int
 test_admin_timeout(struct upcie_ipc_conn *conn)
 {
@@ -854,6 +945,7 @@ main(void)
 	failed += test_client_attach_undone();
 	failed += test_csts_fatal(&conn);
 	failed += test_qpair_create_timeout(&conn);
+	failed += test_reset(&conn);
 	// The controller is failed after it, for every client
 	failed += test_admin_timeout(&conn);
 	// Last: it stops the fake and removes the controller
@@ -861,6 +953,7 @@ main(void)
 	xnvme_be_upcie_ipc_serve_disconnect_local(&conn);
 
 	xnvme_be_upcie_ipc_serve_stop();
+	close(g_fake.cfg);
 
 	return failed ? 1 : 0;
 }
