@@ -420,6 +420,21 @@ _bar0_map(uint32_t index, void **bar0, uint64_t *bar0_nbytes)
 	return 0;
 }
 
+/* Detach from the device at `index`, attached by an open that then failed */
+static void
+_attach_undo(uint32_t index)
+{
+	int err;
+
+	pthread_mutex_lock(&g_ipc_lock);
+	err = g_ipc.open ? upcie_ipc_mem_detach(&g_ipc.mem, index) : -ENOTCONN;
+	if (err) {
+		XNVME_DEBUG("FAILED: upcie_ipc_mem_detach(%u); err(%d)", index, err);
+	}
+	_events_close(index);
+	pthread_mutex_unlock(&g_ipc_lock);
+}
+
 int
 xnvme_be_upcie_ipc_client_init_connection(uint32_t homi_id, const char *bdf,
 					  struct xnvme_be_upcie_ctrlr *ctrlr)
@@ -428,7 +443,7 @@ xnvme_be_upcie_ipc_client_init_connection(uint32_t homi_id, const char *bdf,
 	char name[sizeof(ctrlr->bdf)] = {0};
 	void *bar0 = NULL;
 	uint64_t bar0_nbytes = 0;
-	int index, err;
+	int index, was_attached = 0, err;
 
 	if (!bdf) {
 		return -EINVAL;
@@ -441,6 +456,9 @@ xnvme_be_upcie_ipc_client_init_connection(uint32_t homi_id, const char *bdf,
 		return err;
 	}
 	index = _index_of(bdf, name, sizeof(name));
+	if ((index >= 0) && (index < XNVME_CPLANE_MAX_CTRLRS)) {
+		was_attached = _attached((uint32_t)index);
+	}
 	err = (index < 0) ? index : _events_open((uint32_t)index);
 	err = err ? err : upcie_ipc_mem_attach(&g_ipc.mem, (uint32_t)index);
 	if (err) {
@@ -470,19 +488,25 @@ xnvme_be_upcie_ipc_client_init_connection(uint32_t homi_id, const char *bdf,
 	ctrlr->index = index;
 
 	err = _bar0_map((uint32_t)index, &bar0, &bar0_nbytes);
-	if (err) {
-		return err;
+	if (!err) {
+		err = _nvme_request(ctrlr, &c.hdr, NVME_IPC_OP_CTRLR, sizeof(c));
+		if (err) {
+			XNVME_DEBUG("FAILED: NVME_IPC_OP_CTRLR; err(%d)", err);
+		}
 	}
-	err = _nvme_request(ctrlr, &c.hdr, NVME_IPC_OP_CTRLR, sizeof(c));
-	if (err) {
-		XNVME_DEBUG("FAILED: NVME_IPC_OP_CTRLR; err(%d)", err);
-		munmap(bar0, bar0_nbytes);
-		return err;
-	}
-	if (c.base.cap != nvme_mmio_cap_read(bar0)) {
+	if (!err && (c.base.cap != nvme_mmio_cap_read(bar0))) {
 		XNVME_DEBUG("FAILED: the server's CAP is not what this BAR0 reads");
-		munmap(bar0, bar0_nbytes);
-		return -EPROTO;
+		err = -EPROTO;
+	}
+	if (err) {
+		if (bar0) {
+			munmap(bar0, bar0_nbytes);
+		}
+		/* An attachment of an earlier open is that open's to undo */
+		if (!was_attached) {
+			_attach_undo((uint32_t)index);
+		}
+		return err;
 	}
 
 	ctrlr->bar0 = bar0;

@@ -650,6 +650,34 @@ test_client_events(void)
 	return failed;
 }
 
+/*
+ * An open that fails after the attach, here at mapping BAR0, which the fake's device cannot
+ * export, detaches again: the controller's event queue is gone with the attachment
+ */
+static int
+test_client_attach_undone(void)
+{
+	struct xnvme_be_upcie_ctrlr ctrlr = {0};
+	struct xnvme_dev_event ev;
+	int err, got;
+
+	g_upcie_rte.self_served = 1;
+	err = xnvme_be_upcie_ipc_client_init_connection(0, URI, &ctrlr);
+	got = xnvme_be_upcie_ipc_client_event_get(0, &ev);
+	xnvme_be_upcie_ipc_client_disconnect();
+	g_upcie_rte.self_served = 0;
+
+	if (!err || ctrlr.attached || (got != -ENOTCONN)) {
+		printf("FAILED: an open failing after the attach; err(%d) attached(%d) "
+		       "event_get(%d), expected -ENOTCONN\n",
+		       err, ctrlr.attached, got);
+		return 1;
+	}
+	printf("PASSED: an open failing after the attach detaches again; err(%d)\n", err);
+
+	return 0;
+}
+
 /** Whether the client was sent the one device event `event` */
 static int
 device_event_is(uint32_t event)
@@ -776,6 +804,7 @@ main(void)
 	failed += test_aer_in_request(&conn);
 	failed += test_aer_idle(&conn);
 	failed += test_client_events();
+	failed += test_client_attach_undone();
 	failed += test_csts_fatal(&conn);
 	// The controller is failed after it, for every client
 	failed += test_admin_timeout(&conn);
