@@ -9,6 +9,7 @@ Start here:
   xnvme perf-storage       Run I/O benchmarks against NVMe devices
   xnvme perf-buf           Run benchmarks of memory registration with a device
   xnvme perf-xfer          Run data transfer benchmarks between memories
+  xnvme perf-mediate       Compare NVMe reads submitted by clients with reads a server mediates
 
 Set up the host:
   xnvme env                Relevant system config and library introspection
