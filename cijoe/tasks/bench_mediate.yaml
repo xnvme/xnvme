@@ -1,0 +1,32 @@
+---
+doc: |
+  Measure NVMe reads submitted directly by clients against reads mediated by
+  a server, on controllers bound to vfio-pci
+
+  Runs the matrix of xnvme.bench_mediate.runs with 'xnvme perf-mediate', as
+  configs/bench-mediate.toml sets it, on a target with xNVMe installed and
+  the controllers bound to vfio-pci behind an iommufd:
+
+    cd cijoe
+    XNVME_BENCH_HOST=<address> cijoe tasks/bench_mediate.yaml \
+      --config configs/bench-mediate.toml --output out-bench-mediate
+
+  The task only reads from the controllers. Reads of deallocated LBAs
+  measure the controllers' command rate rather than their media; 'xnvme
+  perf-mediate format' erases namespace 1 of each controller for that, and
+  is not part of this task. The results are artifacts/bench_mediate.json and
+  artifacts/bench_mediate.md.
+
+steps:
+- name: sysinfo
+  run: |
+    hostname
+    uname -a
+    cat /proc/cmdline
+    lscpu
+    for c in {{ config.xnvme.bench_mediate.server_cpu }} {{ config.xnvme.bench_mediate.client_cpus | join(' ') }}; do echo "cpu$c: L3 $(cat /sys/devices/system/cpu/cpu$c/cache/index3/shared_cpu_list)"; done
+    for b in {{ config.xnvme.bench_mediate.bdfs | join(' ') }}; do lspci -s $b -vv | grep -E "Non-Volatile|LnkCap:|LnkSta:"; echo "$b: driver $(basename $(readlink /sys/bus/pci/devices/$b/driver)), iommu group $(basename $(readlink /sys/bus/pci/devices/$b/iommu_group))"; done
+    xnvme perf-mediate --version
+
+- name: measure
+  uses: bench_mediate
