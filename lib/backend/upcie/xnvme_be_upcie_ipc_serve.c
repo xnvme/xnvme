@@ -221,10 +221,12 @@ _dma_count(const struct ipc_map *map, int delta)
 	pthread_mutex_unlock(&g_upcie_ipc_lock);
 }
 
+/* Every registration, also through a controller removed since, which lowered g_upcie_ipc_nctrlrs
+ */
 static void
 _dma_unregister(struct ipc_map *map)
 {
-	for (uint32_t i = 0; i < g_upcie_ipc_nctrlrs; ++i) {
+	for (uint32_t i = 0; i < XNVME_CPLANE_MAX_CTRLRS; ++i) {
 		if (map->registered & (1ULL << i)) {
 			xnvme_be_upcie_cplane_serve_unregister_mem(&map->regs[i]);
 		}
