@@ -60,6 +60,19 @@ def test_dmabuf_udmabuf_shared_page(cijoe, device, be_opts, cli_args):
 
 
 @xnvme_parametrize(labels=["pcie"], opts=["be"])
+def test_dmabuf_udmabuf_close_registered(cijoe, device, be_opts, cli_args):
+    """
+    Closing the controller while a udmabuf is registered through it leaves the
+    process no descriptor of the dma-buf but its own; no I/O
+    """
+
+    _skip_without_udmabuf(cijoe, be_opts)
+
+    err, state = cijoe.run(f"xnvme test dmabuf-udmabuf close-registered {cli_args}")
+    assert not err, state.output()
+
+
+@xnvme_parametrize(labels=["pcie"], opts=["be"])
 def test_dmabuf_udmabuf_many(cijoe, device, be_opts, cli_args):
     """100 udmabufs registered at once, each read into"""
 
