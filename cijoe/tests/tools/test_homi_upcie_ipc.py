@@ -10,7 +10,7 @@ import base64
 
 import pytest
 
-from ..conftest import xnvme_parametrize
+from ..conftest import HomiServer, xnvme_parametrize
 from .test_homi import _lblk_read, _served, _sock
 
 _CLIENT_PY = r"""
@@ -562,6 +562,39 @@ elif case == "disconnect":
 """
 
 
+def _behind_iommufd(cijoe, device):
+    """
+    Whether the upcie backend opens `device` on vfio-pci through an iommufd;
+    XNVME_UPCIE_VFIO_MODE=type1 in the target's environment makes it use
+    VFIO_TYPE1 even where an iommufd is available
+    """
+
+    err, _ = cijoe.run(
+        "test -c /dev/iommu && test -d /dev/vfio/devices && test"
+        f" \"$(basename $(readlink /sys/bus/pci/devices/{device['uri']}/driver))\" = vfio-pci"
+        ' && test "${XNVME_UPCIE_VFIO_MODE:-}" != type1'
+    )
+
+    return not err
+
+
+def _served_mapping(cijoe, device, be_opts, dmabuf_map):
+    """
+    Skip as _served() does; behind an iommufd, serve with 'xnvme homi serve
+    --dmabuf-map `dmabuf_map`', so a dma-buf takes that path or fails, rather
+    than the other where the one asked for fails. Return the homi id and
+    whether the server maps that way.
+    """
+
+    homi_id = _served(cijoe, be_opts)
+    if not _behind_iommufd(cijoe, device):
+        return homi_id, False
+
+    HomiServer.start(cijoe, be_opts["be"], be_opts.get("label"), dmabuf_map=dmabuf_map)
+
+    return homi_id, True
+
+
 def _run_client(cijoe, homi_id, case):
     script = base64.b64encode(_CLIENT_PY.encode()).decode()
     err, state = cijoe.run(
@@ -607,10 +640,11 @@ def test_upcie_ipc_dmabuf_at_an_iova_the_server_chooses(
     DMA_MAP of a dma-buf with UPCIE_IPC_DMA_MAP_FLAG_ANY_IOVA registers it,
     describes it in the heap, and lists it in STATUS until DMA_UNMAP; a second DMA_UNMAP finds nothing. Host memory
     through udmabuf, so no GPU is needed, but dmabuf_import is where
-    IOMMU_IOAS_MAP_FILE does not take the dma-buf.
+    IOMMU_IOAS_MAP_FILE does not take the dma-buf. Behind an iommufd the server
+    maps with dmabuf_import and iommu_map_pa only, --dmabuf-map map_pa.
     """
 
-    homi_id = _served(cijoe, be_opts)
+    homi_id, _ = _served_mapping(cijoe, device, be_opts, "map_pa")
 
     err, _ = cijoe.run("test -c /dev/udmabuf && test -c /dev/dmabuf_import")
     if err:
@@ -628,10 +662,10 @@ def test_upcie_ipc_dmabuf_reaches_every_controller(cijoe, device, be_opts, cli_a
     queue of each controller whose namespace 1 reads with the NVM Read command
     lands in the dma-buf. The count fails without the registration through
     every controller even where the controllers share an IOMMU domain and the
-    reads pass. Host memory through udmabuf, as above.
+    reads pass. Host memory through udmabuf, as above, mapped as above.
     """
 
-    homi_id = _served(cijoe, be_opts)
+    homi_id, _ = _served_mapping(cijoe, device, be_opts, "map_pa")
 
     err, _ = cijoe.run("test -c /dev/udmabuf && test -c /dev/dmabuf_import")
     if err:
