@@ -836,7 +836,53 @@ exit:
 	return err;
 }
 
+/**
+ * A device opened for another server than the runtime of this process was set up for returns
+ * -EINVAL, rather than reaching the controller through the runtime it has
+ */
+static int
+test_homi_id(struct xnvme_cli *cli)
+{
+	struct xnvme_opts opts = {0};
+	struct xnvme_dev *dev = NULL;
+	int err;
+
+	err = xnvme_cli_to_opts(cli, &opts);
+	if (err) {
+		xnvme_cli_perr("xnvme_cli_to_opts()", err);
+		return err;
+	}
+
+	opts.homi_id += 1;
+	err = xnvme_dev_open_uri(cli->args.uri, &opts, &dev);
+	if (err != -EINVAL) {
+		xnvme_cli_pinf("FAILED: opened with homi_id(%u) beside homi_id(%u); err(%d)",
+			       opts.homi_id, opts.homi_id - 1, err);
+		if (!err) {
+			xnvme_dev_close(dev);
+		}
+		return err ? err : -EIO;
+	}
+	xnvme_cli_pinf("PASSED: homi_id(%u) beside homi_id(%u) returns -EINVAL", opts.homi_id,
+		       opts.homi_id - 1);
+
+	return 0;
+}
+
 static struct xnvme_cli_sub g_subs[] = {
+	{
+		"homi-id",
+		"Expect -EINVAL for a device opened for another server",
+		"Open the device a second time with a homi_id one above the first: the open "
+		"returns -EINVAL, as the runtime of the process was set up for the first",
+		test_homi_id,
+		{
+			{XNVME_CLI_OPT_POSA_TITLE, XNVME_CLI_SKIP},
+			{XNVME_CLI_OPT_URI, XNVME_CLI_POSA},
+
+			XNVME_CLI_SYNC_OPTS,
+		},
+	},
 	{
 		"owner",
 		"Expect -ENOTSUP for a queue and for memory to register on an owned controller",

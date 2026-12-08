@@ -24,6 +24,16 @@ def test_queue_info_owner(cijoe, device, be_opts, cli_args):
 
 
 @xnvme_parametrize(labels=["pcie"], opts=["be"])
+def test_queue_info_homi_id(cijoe, device, be_opts, cli_args):
+    """A device opened for another server than the process's runtime returns -EINVAL"""
+
+    _skip_unless_placing(be_opts)
+
+    err, state = cijoe.run(f"xnvme test queue-info homi-id {cli_args}")
+    assert not err, state.output()
+
+
+@xnvme_parametrize(labels=["pcie"], opts=["be"])
 def test_queue_info_create(cijoe, device, be_opts, cli_args):
     """Queue pairs created in memory the caller provides, without I/O"""
 
