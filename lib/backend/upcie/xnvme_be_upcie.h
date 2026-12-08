@@ -180,7 +180,8 @@ struct xnvme_be_upcie_rte {
 	int aspace_alive;           ///< Whether aspace is open
 	struct xnvme_be_upcie_rte_mem mem;
 	struct xnvme_be_upcie_rte_connection connection; ///< Set when another process owns this
-	int self_served; ///< Whether this process serves its controllers to itself, in-process
+	int self_served;  ///< Whether this process serves its controllers to itself, in-process
+	uint32_t homi_id; ///< The xnvme_opts.homi_id it was set up for; 0 without a server
 	enum xnvme_be_upcie_dmabuf_map dmabuf_map;
 	int is_initialized;
 };

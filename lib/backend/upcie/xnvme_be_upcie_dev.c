@@ -223,6 +223,7 @@ _rte_term(void)
 		 * below this is ours to release. */
 		xnvme_be_upcie_cplane_disconnect();
 		if (!g_upcie_rte.self_served) {
+			g_upcie_rte.homi_id = 0;
 			g_upcie_rte.is_initialized = 0;
 			return;
 		}
@@ -245,6 +246,7 @@ _rte_term(void)
 
 	g_upcie_rte.mode = XNVME_BE_UPCIE_MODE_UNSET;
 	g_upcie_rte.dmabuf_map = XNVME_BE_UPCIE_DMABUF_MAP_AUTO;
+	g_upcie_rte.homi_id = 0;
 	g_upcie_rte.is_initialized = 0;
 }
 
@@ -435,6 +437,11 @@ _rte_init(enum xnvme_be_upcie_mode mode, struct xnvme_opts *opts, const char *bd
 	}
 
 	if (g_upcie_rte.is_initialized) {
+		if (g_upcie_rte.homi_id != opts->homi_id) {
+			XNVME_DEBUG("FAILED: existing upcie RTE homi_id(%u) != requested(%u)",
+				    g_upcie_rte.homi_id, opts->homi_id);
+			return -EINVAL;
+		}
 		if (g_upcie_rte.mode != mode) {
 			XNVME_DEBUG("FAILED: existing upcie RTE mode(%d) != requested(%d)",
 				    g_upcie_rte.mode, mode);
@@ -462,6 +469,7 @@ _rte_init(enum xnvme_be_upcie_mode mode, struct xnvme_opts *opts, const char *bd
 			g_upcie_rte.mode = XNVME_BE_UPCIE_MODE_UNSET;
 			return err;
 		}
+		g_upcie_rte.homi_id = opts->homi_id;
 		g_upcie_rte.is_initialized = 1;
 
 		return 0;
@@ -792,6 +800,13 @@ int
 xnvme_be_upcie_dev_open(struct xnvme_dev *dev)
 {
 	struct xnvme_be_upcie_state *state = &xnvme_be_state(dev)->upcie_state;
+
+	/* A second handle of a URI shares its controller, without _rte_init() */
+	if (g_upcie_rte.homi_id != dev->opts.homi_id) {
+		XNVME_DEBUG("FAILED: existing upcie RTE homi_id(%u) != requested(%u)",
+			    g_upcie_rte.homi_id, dev->opts.homi_id);
+		return -EINVAL;
+	}
 
 	dev->ident.dtype =
 		dev->opts.nsid ? XNVME_DEV_TYPE_NVME_NAMESPACE : XNVME_DEV_TYPE_NVME_CONTROLLER;
