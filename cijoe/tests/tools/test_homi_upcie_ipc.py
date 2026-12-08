@@ -20,20 +20,21 @@ import ctypes, fcntl, mmap, os, socket, struct, sys, time
 ipc_path, case = sys.argv[1], sys.argv[2]
 
 HDR = struct.Struct("<HHIIIII Q")  # msg_id, op, nbytes, flags, error, dev_index, nfds
-OP_VERSION, OP_REGION_INFO, OP_DMA_MAP, OP_DMA_UNMAP = 1, 3, 5, 6
+OP_VERSION, OP_REGION_INFO, OP_DEVICE_RESET, OP_DMA_MAP, OP_DMA_UNMAP = 1, 3, 4, 5, 6
 OP_ATTACH, OP_HEAP_ALLOC, OP_HEAP_FREE, OP_STATUS, OP_DOMAIN = 7, 8, 9, 11, 12
 OP_REGION_EXPORT, OP_DETACH = 15, 16
-NVME_CTRLR, NVME_ADMIN_CMD, NVME_QPAIR_ALLOC, NVME_QPAIR_FREE = 1, 2, 3, 5
+NVME_CTRLR, NVME_ADMIN_CMD, NVME_QPAIR_ALLOC, NVME_QPAIR_FREE, NVME_CTRLR_RESET = 1, 2, 3, 5, 6
 DMA_MAP_RW_DMABUF_ANY_IOVA = 0x1 | 0x2 | 0x4 | 0x8
 DMA_MAP_R_DMABUF_ANY_IOVA = 0x1 | 0x4 | 0x8
 DMA_MAP_NO_DESC = 0xFFFFFFFFFFFFFFFF
 MAP_KIND_DMABUF = 4
-TYPE_REPLY, FLAG_ERROR = 0x1, 0x20
+TYPE_REPLY, FLAG_NO_REPLY, FLAG_ERROR = 0x1, 0x10, 0x20
 ASPACE_NONE, ASPACE_IOMMUFD, ASPACE_TYPE1 = 1, 2, 3
 ENODEV, EINVAL, ENOENT, EPERM, EBUSY = 19, 22, 2, 1, 16
 HOSTMEM_SHARED_LUT, HOSTMEM_SHARED_ARITHMETIC = 1, 2
 
 msg_id = 0
+notices = []  # (op, dev_index, body) of each notice that came before a reply
 
 
 def ask(s, op, body=b"", dev=0, fds=()):
@@ -44,10 +45,14 @@ def ask(s, op, body=b"", dev=0, fds=()):
         socket.send_fds(s, [msg], list(fds))
     else:
         s.sendall(msg)
-    data, fds, _, _ = socket.recv_fds(s, 65536, 8)
-    if len(data) < HDR.size:
-        raise SystemExit(f"op({op}): a reply of {len(data)} bytes")
-    rid, rop, nbytes, flags, error, _, nfds, _ = HDR.unpack_from(data)
+    while True:
+        data, fds, _, _ = socket.recv_fds(s, 65536, 8)
+        if len(data) < HDR.size:
+            raise SystemExit(f"op({op}): a reply of {len(data)} bytes")
+        rid, rop, nbytes, flags, error, rdev, nfds, _ = HDR.unpack_from(data)
+        if (flags & 0xF) == TYPE_REPLY or not flags & FLAG_NO_REPLY:
+            break
+        notices.append((rop, rdev, data[HDR.size :]))
     if (rid, rop, nbytes, flags & 0xF) != (msg_id, op, len(data), TYPE_REPLY):
         raise SystemExit(f"op({op}): reply id({rid}) op({rop}) nbytes({nbytes}) flags({flags})")
     if len(fds) != nfds:
@@ -606,6 +611,44 @@ elif case == "admin":
     assert not heap_free(s, offset), "HEAP_FREE"
     print(f"admin vid {vid:#06x} sn {sn}")
 
+elif case == "reset":
+    s = connect()
+    err, att, fds = attach(s)
+    assert not err, f"ATTACH: error({err})"
+    heap = mmap.mmap(fds[0], os.fstat(fds[0]).st_size)
+    err, buf = heap_alloc(s, 4096, 4096)
+    assert not err, f"HEAP_ALLOC: error({err})"
+    prp = heap_iova(heap, att["desc_offset"], buf)
+    q = Queue(s, 0)
+    assert not q.submit(heap, 0x02, 0, prp, 0), "read of LBA 0 before the reset"
+
+    o = connect()
+    err, _, _ = attach(o)
+    assert not err, f"ATTACH of a second client: error({err})"
+    assert ask(s, OP_DEVICE_RESET)[0] == EBUSY, "DEVICE_RESET with another client attached"
+    o.close()
+    # The server releases the other client after its connection closes
+    for _ in range(100):
+        err = ask(s, OP_DEVICE_RESET)[0]
+        if err != EBUSY:
+            break
+        time.sleep(0.1)
+    assert not err, f"DEVICE_RESET: error({err})"
+    resets = [
+        struct.unpack_from("<I", body, 8)[0]
+        for (op, dev, body) in notices
+        if op == OP_DOMAIN and dev == 0 and struct.unpack_from("<I", body)[0] == NVME_CTRLR_RESET
+    ]
+    assert len(resets) == 1, f"CTRLR_RESET notices before the reply: {notices}"
+
+    # The reset deleted the queue pair, so QPAIR_FREE frees its memory without a delete
+    q.free()
+    q = Queue(s, 0)
+    assert not q.submit(heap, 0x02, 0, prp, 0), "read of LBA 0 after the reset"
+    q.free()
+    assert not heap_free(s, buf), "HEAP_FREE"
+    print(f"reset generation {resets[0]}")
+
 elif case == "qpair":
     s = connect()
     err, att, fds = attach(s)
@@ -1012,6 +1055,20 @@ def test_upcie_ipc_nvme_qpair_placed_in_heap_allocations(
     homi_id = _served(cijoe, be_opts)
 
     assert "placed qid" in _run_client(cijoe, homi_id, "placed")
+
+
+@xnvme_parametrize(labels=["pcie"], opts=["be"])
+def test_upcie_ipc_nvme_device_reset(cijoe, device, be_opts, cli_args):
+    """
+    DEVICE_RESET is refused with EBUSY while another client is attached; with
+    the client alone, the controller is reset, the client is sent
+    CTRLR_RESET before the reply, QPAIR_FREE gives back the queue pair the
+    reset deleted, and a new queue pair reads
+    """
+
+    homi_id = _served(cijoe, be_opts)
+
+    assert "reset generation" in _run_client(cijoe, homi_id, "reset")
 
 
 @xnvme_parametrize(labels=["pcie"], opts=["be"])
