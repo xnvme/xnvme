@@ -167,7 +167,7 @@ DEVENV_RIGS ?= /opt/systems-devenv/rigs
 rig_file = $(firstword $(wildcard $(abspath $(1)) $(CURDIR)/cijoe/rigs/$(1).toml $(DEVENV_RIGS)/$(1).toml))
 RIG_CONFIGS = $(foreach r,$(RIG),--config $(or $(call rig_file,$(r)),$(error no rig '$(r)'; is this the systems-devenv host container?)))
 
-DEVENV_IMAGE ?= ghcr.io/refenv/systems-devenv/host:v0.19.0
+DEVENV_IMAGE ?= ghcr.io/refenv/systems-devenv/host:v0.21.0
 DEVENV_ENGINE ?= docker
 DEVENV_NAME ?= systems-devenv-$(notdir $(CURDIR))
 DEVENV_HOME ?= $(CURDIR)/.devenv
