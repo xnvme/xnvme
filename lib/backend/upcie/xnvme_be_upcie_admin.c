@@ -30,8 +30,13 @@ xnvme_be_upcie_sync_cmd_admin(struct xnvme_cmd_ctx *ctx, void *dbuf, size_t dbuf
 		return xnvme_be_upcie_cplane_sync_cmd_admin(ctx, dbuf, dbuf_nbytes);
 	}
 
-	/* Queue setup submits on the admin queue too, under this lock */
+	/* Queue setup submits on the admin queue too, and the server removes a controller under it
+	 */
 	xnvme_lock();
+	if (ctrl->removed) {
+		xnvme_unlock();
+		return -ENODEV;
+	}
 
 	req = nvme_request_alloc(ctrl->aq.rpool);
 	if (!req) {
@@ -92,7 +97,7 @@ xnvme_be_upcie_sync_cmd_pseudo(struct xnvme_cmd_ctx *ctx, void *dbuf, size_t dbu
 {
 	struct xnvme_be_upcie_state *state = &xnvme_be_state(ctx->dev)->upcie_state;
 	struct nvme_controller *ctrl = state->ctrlr->ctrl;
-	void *bar0 = ctrl->dev.func.bars[0].region;
+	void *bar0;
 
 	switch (xnvme_cmd_sqe_get_opc(&ctx->cmd)) {
 	case XNVME_SPEC_PSEUDO_OPC_SHOW_REGS:
@@ -102,8 +107,14 @@ xnvme_be_upcie_sync_cmd_pseudo(struct xnvme_cmd_ctx *ctx, void *dbuf, size_t dbu
 				    dbuf_nbytes);
 			return -EINVAL;
 		}
-		memcpy(dbuf, bar0, dbuf_nbytes);
-		return 0;
+		/* The server unmaps BAR0 of a controller it removes under this lock */
+		xnvme_lock();
+		bar0 = ctrl->dev.func.bars[0].region;
+		if (bar0) {
+			memcpy(dbuf, bar0, dbuf_nbytes);
+		}
+		xnvme_unlock();
+		return bar0 ? 0 : -ENODEV;
 
 	case XNVME_SPEC_PSEUDO_OPC_CONTROLLER_RESET:
 		XNVME_DEBUG(

@@ -7,6 +7,7 @@ protocol rather than against uPCIe's own client.
 """
 
 import base64
+from time import sleep
 
 import pytest
 
@@ -966,6 +967,68 @@ def test_upcie_ipc_client_takes_an_asynchronous_event(cijoe, device, be_opts, cl
         f" --homi-id {homi_id}"
     )
     assert not err, state.output()
+
+
+def _bound(cijoe, sysfs):
+    err, state = cijoe.run(f"readlink {sysfs}/driver")
+
+    return not err and state.output().strip().endswith("/vfio-pci")
+
+
+@xnvme_parametrize(labels=["pcie"], opts=["be"])
+def test_upcie_ipc_client_takes_the_removal(cijoe, device, be_opts, cli_args):
+    """
+    Unbinding the device from vfio-pci while xnvme homi serve serves it
+    completes, as the server closes the device at the kernel's request, and a
+    client of libxnvme takes XNVME_DEV_EVENT_REMOVED. The device is bound to
+    vfio-pci again, and the server stopped, for the next testcase to start one
+    with the device
+    """
+
+    homi_id = _served(cijoe, be_opts)
+    uri = device["uri"]
+    sysfs = f"/sys/bus/pci/devices/{uri}"
+    if not _bound(cijoe, sysfs):
+        pytest.skip(reason="The removal is the request interrupt of vfio-pci")
+
+    out = f"/tmp/dev-event-removed-{homi_id}.out"
+    cijoe.run(f"rm -f {out}")
+    cijoe.run(
+        f"setsid sh -c 'xnvme test dev-event removed {uri} --be {be_opts['be']}"
+        f" --homi-id {homi_id}; echo rc=$?' < /dev/null > {out} 2>&1 &"
+    )
+    for _ in range(30):
+        if not cijoe.run(f"grep -q 'waiting for the removal' {out}")[0]:
+            break
+        sleep(1)
+
+    # In the background, as the write blocks until the server closes the device
+    cijoe.run(
+        f"setsid sh -c 'echo {uri} > /sys/bus/pci/drivers/vfio-pci/unbind'"
+        " < /dev/null > /dev/null 2>&1 &"
+    )
+    unbound = False
+    try:
+        for _ in range(30):
+            if cijoe.run(f"test -e {sysfs}/driver")[0]:
+                unbound = True
+                break
+            sleep(1)
+        for _ in range(10):
+            if not cijoe.run(f"grep -q '^rc=' {out}")[0]:
+                break
+            sleep(1)
+    finally:
+        # A server still holding the device lets a blocked unbind finish
+        HomiServer.stop(cijoe)
+        if not _bound(cijoe, sysfs):
+            cijoe.run(f"echo {uri} > /sys/bus/pci/drivers/vfio-pci/bind")
+
+    _, state = cijoe.run(f"cat {out}")
+    output = state.output()
+    assert unbound, "the unbind did not complete while the server held the device"
+    assert "event: kind(2)" in output and "rc=0" in output, output
+    assert _bound(cijoe, sysfs), "the device was not bound to vfio-pci again"
 
 
 @xnvme_parametrize(labels=["pcie"], opts=["be"])

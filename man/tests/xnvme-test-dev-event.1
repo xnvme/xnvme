@@ -21,6 +21,10 @@ Take the events that wait; then \fBxnvme_dev_event_get\fP() returns \fB-EAGAIN\f
 .B
 \fBxnvme-test-dev-event-temperature\fP(1)
 Set the Temperature Threshold below the Composite Temperature, wait on the descriptor of \fBxnvme_dev_event_fd\fP() for the event, check it with \fBxnvme_dev_event_get\fP(), and restore the threshold
+.TP
+.B
+\fBxnvme-test-dev-event-removed\fP(1)
+Wait on the descriptor of \fBxnvme_dev_event_fd\fP() for XNVME_DEV_EVENT_REMOVED, as when the device is unbound from its driver, then check that an admin command fails
 .RE
 .PP
 
