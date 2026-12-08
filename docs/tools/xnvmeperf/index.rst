@@ -331,10 +331,10 @@ Example::
 ``hip-run`` and ``hip-verify`` are the counterparts of ``cuda-run`` and
 ``cuda-verify``, and require the ``upcie-hip`` backend. A HIP block drives
 each queue, with a thread per queue slot, so ``--qdepth`` is at most the
-number of threads a block can have. Both take ``--sq-hostmem``, and
-``--homi-id`` to run as clients of a HOMI server. As a client of a HOMI
-server, ``--qdepth`` is at most 32, or 128 with ``--sq-hostmem``, since each
-queue in GPU memory must fit a GPU page of 4 KiB.
+number of threads a block can have, and at most 32, or 128 with
+``--sq-hostmem``, since each queue in GPU memory must fit a GPU page of 4 KiB.
+Both take ``--sq-hostmem``, and ``--homi-id`` to run as clients of a HOMI
+server.
 
 .. literalinclude:: xnvmeperf_hip_run_usage.out
    :language: bash

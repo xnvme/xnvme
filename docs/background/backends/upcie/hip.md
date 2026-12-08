@@ -61,15 +61,13 @@ memory, allocated with the first queue. The GPU caches the memory that
 `hipMalloc()` returns, and a kernel polling a completion queue there does not
 see what the controller writes. The pool is one buffer object, since the
 controller's writes to a buffer object registered after another one did not
-show at the addresses the GPU uses. A process that drives the controllers
-itself maps the pool once; a client of a HOMI server registers it with the
-server once for each controller. Each queue pair takes a region of 256 KiB, so
-a process has at most 64 of them, each at most 2047 entries deep. For a client
-of a HOMI server, each queue in device memory must fit a GPU page of 4 KiB,
-which limits the depth to 63, or to 255 with `XNVME_QUEUE_SQ_HOSTMEM`. A queue
-whose delete fails keeps its region until its controller is closed; for a
-client of a HOMI server, whose server keeps the queue until the client
-disconnects, until the last `upcie-hip` device of the process is closed.
+show at the addresses the GPU uses. The process registers the pool with its
+server once. Each queue pair takes a region of 256 KiB, so a process has at
+most 64 of them. Each queue in device memory must fit a GPU page of 4 KiB,
+which limits the depth to 63, or to 255 with `XNVME_QUEUE_SQ_HOSTMEM`. The
+server keeps a queue until the process deletes it or disconnects, so a queue
+whose delete fails keeps its region until the last `upcie-hip` device of the
+process is closed.
 
 Passing `XNVME_QUEUE_SQ_HOSTMEM` places the submission queue in host memory,
 taken from the process's heap or, on a served controller, from the server's,

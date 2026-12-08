@@ -108,8 +108,9 @@ _map(const struct xnvme_dev *dev, void *vaddr, size_t nbytes, uint64_t *offset)
 	const struct xnvme_be_upcie_state *state = &xnvme_be_state(dev)->upcie_state;
 
 	*offset = 0;
+	/* Only a client of a server registers memory */
 	if (!g_upcie_rte.connection.alive) {
-		return xnvme_be_upcie_dmamem_map(state->dmem, vaddr, nbytes, NULL);
+		return -ENOTSUP;
 	}
 
 	return _served_map(state, vaddr, nbytes, offset);
@@ -120,11 +121,7 @@ _unmap(const struct xnvme_dev *dev, void *vaddr, uint64_t offset, const struct x
 {
 	const struct xnvme_be_upcie_state *state = &xnvme_be_state(dev)->upcie_state;
 
-	if (g_upcie_rte.connection.alive) {
-		return _served_unmap(state, (char *)vaddr - offset, last);
-	}
-
-	return xnvme_be_upcie_dmamem_unmap(state->dmem, vaddr);
+	return _served_unmap(state, (char *)vaddr - offset, last);
 }
 
 static int
