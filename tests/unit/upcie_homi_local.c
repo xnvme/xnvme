@@ -18,6 +18,11 @@
  * - QPAIR_ALLOC creates a queue pair with a Create I/O CQ and a Create I/O SQ, QPAIR_FREE deletes
  * it with a Delete I/O SQ and a Delete I/O CQ, and a second QPAIR_FREE of it returns -ENOENT;
  * - a queue pair the client still holds when it disconnects is deleted on the client's behalf;
+ * - the server enables the SMART / Health critical warnings and keeps an Asynchronous Event
+ *   Request in flight, which the thread holds until the case completes it; the server then reads
+ *   the log page the event names, submits the request again, and sends the client
+ *   NVME_IPC_OP_ASYNC_EVENT, both when the event completes during a request of the client and
+ *   when it completes while the admin queue is idle;
  * - an admin command the controller does not complete within the admin timeout returns -ETIMEDOUT.
  *
  * No device is needed.
@@ -45,41 +50,84 @@ static struct fake {
 	uint16_t head;           ///< The next submission queue entry to take
 	uint16_t cq_tail;
 	uint8_t phase;
+	uint32_t aec;          ///< Command Dword 11 of the last Set Features
+	volatile int aer_held; ///< Whether an Asynchronous Event Request waits for an event
+	uint16_t aer_cid;      ///< Its cid
+	volatile int aer_post; ///< Set to complete it with aer_cdw0; cleared once completed
+	uint32_t aer_cdw0;
 } g_fake;
+
+#define LOG_FILL 0xA5 ///< The byte a Get Log Page fills the page with
+
+/** Complete the command of `cid` with `cdw0`, as the controller posts a completion */
+static void
+fake_post(struct fake *f, uint16_t cid, uint32_t cdw0)
+{
+	volatile struct nvme_completion *cpl =
+		&((struct nvme_completion *)f->ctrl.aq.cq)[f->cq_tail];
+
+	cpl->cdw0 = cdw0;
+	cpl->sqhd = f->head;
+	cpl->sqid = 0;
+	cpl->cid = cid;
+	__atomic_store_n(&cpl->status, f->phase, __ATOMIC_RELEASE);
+	f->cq_tail = (f->cq_tail + 1) % AQ_DEPTH;
+	if (!f->cq_tail) {
+		f->phase ^= 1;
+	}
+}
+
+/** Write the log page a Get Log Page asks for, through its PRP1 into the heap */
+static void
+fake_log(const struct nvme_command *cmd)
+{
+	struct dmamem_heap *heap = &g_upcie_rte.mem.heap;
+	size_t nbytes = (size_t)((cmd->cdw10 >> 16) + 1) * 4;
+
+	memset(dmamem_heap_at_va(heap, cmd->prp1 - dmamem_heap_at_iova(heap, 0)), LOG_FILL,
+	       nbytes);
+}
 
 static void *
 fake_main(void *arg)
 {
 	struct fake *f = arg;
 	struct nvme_command *sq = f->ctrl.aq.sq;
-	struct nvme_completion *cq = f->ctrl.aq.cq;
 
 	while (!f->stop) {
 		uint32_t tail = __atomic_load_n((uint32_t *)(f->bar0 + NVME_REG_SQ0TDBL),
 						__ATOMIC_ACQUIRE);
 
+		if (__atomic_load_n(&f->aer_post, __ATOMIC_ACQUIRE) && f->aer_held && !f->mute) {
+			f->aer_held = 0;
+			fake_post(f, f->aer_cid, f->aer_cdw0);
+			__atomic_store_n(&f->aer_post, 0, __ATOMIC_RELEASE);
+		}
 		if ((tail == f->head) || f->mute) {
 			usleep(100);
 			continue;
 		}
 		while (f->head != tail) {
 			struct nvme_command *cmd = &sq[f->head];
-			volatile struct nvme_completion *cpl = &cq[f->cq_tail];
 
 			f->head = (f->head + 1) % AQ_DEPTH;
 			if (f->nopcs < sizeof(f->opcs)) {
 				f->opcs[f->nopcs] = cmd->opc;
 				__atomic_store_n(&f->nopcs, f->nopcs + 1, __ATOMIC_RELEASE);
 			}
-			cpl->cdw0 = 0;
-			cpl->sqhd = f->head;
-			cpl->sqid = 0;
-			cpl->cid = cmd->cid;
-			__atomic_store_n(&cpl->status, f->phase, __ATOMIC_RELEASE);
-			f->cq_tail = (f->cq_tail + 1) % AQ_DEPTH;
-			if (!f->cq_tail) {
-				f->phase ^= 1;
+			switch (cmd->opc) {
+			case 0x0C: ///< Asynchronous Event Request, completed by the case
+				f->aer_held = 1;
+				f->aer_cid = cmd->cid;
+				continue;
+			case 0x09: ///< Set Features
+				f->aec = cmd->cdw11;
+				break;
+			case 0x02: ///< Get Log Page
+				fake_log(cmd);
+				break;
 			}
+			fake_post(f, cmd->cid, 0);
 		}
 	}
 
@@ -202,6 +250,82 @@ connect_attach(struct upcie_ipc_conn *conn)
 	}
 }
 
+/** The events the client was sent */
+static struct events {
+	struct nvme_ipc_async_event ev[4];
+	int n;
+} g_events;
+
+static void
+on_notice(void *XNVME_UNUSED(arg), const struct upcie_ipc_hdr *msg)
+{
+	const struct nvme_ipc_hdr *h = (const void *)msg;
+
+	if ((msg->op != UPCIE_IPC_OP_DOMAIN) ||
+	    (msg->nbytes < offsetof(struct nvme_ipc_async_event, log)) ||
+	    (h->op != NVME_IPC_OP_ASYNC_EVENT)) {
+		return;
+	}
+	if (g_events.n < 4) {
+		memcpy(&g_events.ev[g_events.n], msg,
+		       XNVME_MIN(msg->nbytes, sizeof(g_events.ev[0])));
+	}
+	g_events.n += 1;
+}
+
+/** Have the controller complete the Asynchronous Event Request it holds */
+static void
+fake_event(uint32_t cdw0)
+{
+	g_fake.aer_cdw0 = cdw0;
+	__atomic_store_n(&g_fake.aer_post, 1, __ATOMIC_RELEASE);
+	while (__atomic_load_n(&g_fake.aer_post, __ATOMIC_ACQUIRE)) {
+		usleep(100);
+	}
+}
+
+/**
+ * Wait until the controller holds an Asynchronous Event Request again; nothing waits for its
+ * completion, so the server's request may return before the thread takes it
+ */
+static int
+fake_held(void)
+{
+	for (int i = 0; (i < 10000) && !g_fake.aer_held; ++i) {
+		usleep(100);
+	}
+
+	return g_fake.aer_held;
+}
+
+/** Whether the one event sent is `cdw0`, with `nbytes` of the log page as the thread wrote it */
+static int
+event_is(uint32_t cdw0, uint32_t nbytes)
+{
+	const struct nvme_ipc_async_event *ev = &g_events.ev[0];
+
+	const uint32_t msg_nbytes = offsetof(struct nvme_ipc_async_event, log) + nbytes;
+
+	/* The notice carries the log read and no more, so a client of the base length takes
+	 * every event but one with the Changed Namespace List */
+	if ((g_events.n != 1) || (ev->hdr.hdr.dev_index != 0) || (ev->cdw0 != cdw0) ||
+	    (ev->log_nbytes != nbytes) || (ev->hdr.hdr.nbytes != msg_nbytes)) {
+		printf("  %d events; the first cdw0(0x%x) log_nbytes(%u) nbytes(%u), expected one "
+		       "with cdw0(0x%x) log_nbytes(%u) nbytes(%u)\n",
+		       g_events.n, ev->cdw0, ev->log_nbytes, ev->hdr.hdr.nbytes, cdw0, nbytes,
+		       msg_nbytes);
+		return 0;
+	}
+	for (uint32_t i = 0; i < nbytes; ++i) {
+		if (ev->log[i] != LOG_FILL) {
+			printf("  log[%u] is 0x%02x, expected 0x%02x\n", i, ev->log[i], LOG_FILL);
+			return 0;
+		}
+	}
+
+	return 1;
+}
+
 /** Whether the opcodes the controller completed since `from` are `want`, in order */
 static int
 opcs_since(uint32_t from, const uint8_t *want, uint32_t nwant)
@@ -209,7 +333,11 @@ opcs_since(uint32_t from, const uint8_t *want, uint32_t nwant)
 	uint32_t n = __atomic_load_n(&g_fake.nopcs, __ATOMIC_ACQUIRE) - from;
 
 	if (n != nwant) {
-		printf("  %u commands reached the controller, expected %u\n", n, nwant);
+		printf("  %u commands reached the controller, expected %u:", n, nwant);
+		for (uint32_t i = 0; i < n; ++i) {
+			printf(" 0x%02x", g_fake.opcs[from + i]);
+		}
+		printf("\n");
 		return 0;
 	}
 	for (uint32_t i = 0; i < nwant; ++i) {
@@ -328,6 +456,83 @@ test_release(void)
 }
 
 static int
+test_aer_start(void)
+{
+	/* Identify, Get Features, Set Features and the Asynchronous Event Request */
+	const uint8_t start[] = {0x06, 0x0A, 0x09, 0x0C};
+
+	if (!fake_held() || !opcs_since(0, start, sizeof(start)) ||
+	    ((g_fake.aec & 0xFF) != 0xFF)) {
+		printf("FAILED: at ctrlr_add, Set Features AEC(0x%x), request held(%d)\n",
+		       g_fake.aec, g_fake.aer_held);
+		return 1;
+	}
+	printf("PASSED: the server enables the critical warnings and submits an Asynchronous "
+	       "Event Request\n");
+
+	return 0;
+}
+
+static int
+test_aer_in_request(struct upcie_ipc_conn *conn)
+{
+	/* The client's Get Features, then the server's Get Log Page and Asynchronous Event Request
+	 */
+	const uint8_t want[] = {0x0A, 0x02, 0x0C};
+	const uint32_t cdw0 = (0x02U << 16) | 0x01U; ///< SMART / Health status, its log page
+	uint32_t from;
+	int err;
+
+	memset(&g_events, 0, sizeof(g_events));
+	fake_event(cdw0);
+	from = g_fake.nopcs;
+	err = admin(conn, 0x0A, NULL);
+	if (err || !fake_held() || !opcs_since(from, want, sizeof(want)) || !event_is(cdw0, 512)) {
+		printf("FAILED: an event completing in a request; err(%d)\n", err);
+		return 1;
+	}
+	printf("PASSED: an event that completes during a request is sent with its log page\n");
+
+	return 0;
+}
+
+static int
+test_aer_idle(struct upcie_ipc_conn *conn)
+{
+	const uint8_t want[] = {0x02, 0x0C};
+	const uint8_t resubmit = 0x0C;
+	const uint32_t changed = (0x04U << 16) | 0x02U; ///< Notice, Changed Namespace List
+	const uint32_t other = (0x0DU << 16) | 0x02U;   ///< Notice, a page the client reads itself
+	uint32_t from;
+	int err;
+
+	memset(&g_events, 0, sizeof(g_events));
+	fake_event(changed);
+	from = g_fake.nopcs;
+	xnvme_be_upcie_ipc_serve_poll();
+	err = upcie_ipc_conn_alive(conn);
+	if (err || !fake_held() || !opcs_since(from, want, sizeof(want)) ||
+	    !event_is(changed, 4096)) {
+		printf("FAILED: an event completing while idle; err(%d)\n", err);
+		return 1;
+	}
+
+	memset(&g_events, 0, sizeof(g_events));
+	fake_event(other);
+	from = g_fake.nopcs;
+	xnvme_be_upcie_ipc_serve_poll();
+	err = upcie_ipc_conn_alive(conn);
+	if (err || !fake_held() || !opcs_since(from, &resubmit, 1) || !event_is(other, 0)) {
+		printf("FAILED: an event of a log page the server does not read; err(%d)\n", err);
+		return 1;
+	}
+	printf("PASSED: an event that completes while idle is sent at the next poll, and without "
+	       "a log page the server does not read\n");
+
+	return 0;
+}
+
+static int
 test_admin_timeout(struct upcie_ipc_conn *conn)
 {
 	int err;
@@ -357,10 +562,14 @@ main(void)
 	assert(xnvme_be_upcie_ipc_serve_ctrlr_add(&g_fake.ctrl, URI) == 0);
 
 	connect_attach(&conn);
+	conn.notice = on_notice;
+	failed += test_aer_start();
 	failed += test_ctrlr(&conn);
 	failed += test_admin(&conn);
 	failed += test_qpair(&conn);
 	failed += test_release();
+	failed += test_aer_in_request(&conn);
+	failed += test_aer_idle(&conn);
 	// Last: the controller is failed after it, for every client
 	failed += test_admin_timeout(&conn);
 	xnvme_be_upcie_ipc_serve_disconnect_local(&conn);
