@@ -383,15 +383,9 @@ _rte_heap_init(void)
  * is under does not enter into it: what crosses is descriptors, and a
  * descriptor is a descriptor whichever way the controller is reached.
  */
-/**
- * Parse xnvme_opts.dmabuf_map for a process that opens the controllers itself
- *
- * @return 0 on success; -EINVAL for an unknown name, or for map_file or map_pa on a controller
- *         that is not behind an iommufd, where neither applies
- */
-static int
-_dmabuf_map_from_opts(enum xnvme_be_upcie_mode mode, const struct xnvme_opts *opts,
-		      enum xnvme_be_upcie_dmabuf_map *map)
+int
+xnvme_be_upcie_dmabuf_map_from_opts(enum xnvme_be_upcie_mode mode, const struct xnvme_opts *opts,
+				    enum xnvme_be_upcie_dmabuf_map *map)
 {
 	const char *name = opts->dmabuf_map;
 
@@ -402,6 +396,16 @@ _dmabuf_map_from_opts(enum xnvme_be_upcie_mode mode, const struct xnvme_opts *op
 	if (!strcmp(name, "map_file")) {
 		*map = XNVME_BE_UPCIE_DMABUF_MAP_FILE;
 	} else if (!strcmp(name, "map_pa")) {
+		if (!UPCIE_HAVE_DMABUF_IMPORT) {
+			XNVME_DEBUG("FAILED: dmabuf_map('map_pa'); built without "
+				    "<linux/dmabuf_import.h>");
+			return -ENOTSUP;
+		}
+		if (!UPCIE_HAVE_IOMMU_MAP_PA) {
+			XNVME_DEBUG("FAILED: dmabuf_map('map_pa'); built without "
+				    "<linux/iommu_map_pa.h>");
+			return -ENOTSUP;
+		}
 		*map = XNVME_BE_UPCIE_DMABUF_MAP_PA;
 	} else {
 		XNVME_DEBUG("FAILED: dmabuf_map('%s') is not 'auto', 'map_file' or 'map_pa'",
@@ -424,7 +428,7 @@ _rte_init(enum xnvme_be_upcie_mode mode, struct xnvme_opts *opts, const char *bd
 	int err;
 
 	if (!opts->homi_id) {
-		err = _dmabuf_map_from_opts(mode, opts, &dmabuf_map);
+		err = xnvme_be_upcie_dmabuf_map_from_opts(mode, opts, &dmabuf_map);
 		if (err) {
 			return err;
 		}

@@ -109,7 +109,9 @@ with the `dmabuf_import` and `iommu_map_pa` modules, while `map_file` and
 `map_pa` use one of the two only, so a dma-buf that path does not accept fails
 to register. The server prints the value as `dmabuf_map` once it serves, and
 does not start with `map_file` or `map_pa` for controllers that are not on
-vfio-pci behind an iommufd.
+vfio-pci behind an iommufd. Nor does it start with `map_pa` when xNVMe was
+built without `<linux/dmabuf_import.h>` or `<linux/iommu_map_pa.h>`, the
+headers that the DKMS package of the two modules installs.
 
 While it runs, clients connect by passing the same
 `--homi-id`:
