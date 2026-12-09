@@ -190,7 +190,8 @@ foreach test_source, tests_args : tests
       [thread_dep]
       + (test_source == 'liburing.c' ? [uring_dep] : [])
       + (test_source == 'map.c' and conf_data.get('XNVME_HIP_ENABLED') ? [hip_dep] : [])
-      + (test_source in ['dmabuf_vfio.c', 'upcie_nvme.c'] ? [upcie_dep] : [])
+      + (test_source == 'dmabuf_vfio.c' ? [upcie_dep] : [])
+      + (test_source == 'upcie_nvme.c' ? [upcie_ipc_dep] : [])
     ),
     install_rpath: xnvmelib_rpath,
     install: true,

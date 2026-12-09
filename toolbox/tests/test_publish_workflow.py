@@ -308,9 +308,13 @@ def test_the_release_checklist_requires_the_tag_in_the_archives_of_a_release():
     assert check["env"]["VERSION"] == "${{ needs.gates.outputs.version }}"
     assert len(archives) == 2
     assert all(line.endswith("${VERSION:+--release} || status=1") for line in archives)
-    assert "--archive src/xnvme-src.tar.gz --subprojects upcie,ufuse " in archives[0]
-    assert "--archive fat/xnvme-src.tar.gz --subprojects upcie,ufuse,spdk " in (
-        archives[1]
+    assert (
+        "--archive src/xnvme-src.tar.gz --subprojects upcie,upcie-ipc,ufuse "
+        in archives[0]
+    )
+    assert (
+        "--archive fat/xnvme-src.tar.gz --subprojects upcie,upcie-ipc,ufuse,spdk "
+        in archives[1]
     )
     downloaded = {
         step["with"]["name"]: step["with"]["path"]

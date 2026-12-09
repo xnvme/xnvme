@@ -217,7 +217,7 @@ must not interleave. The client serialises those so a caller does not have to.
 
 A reply is never waited on. One thread answers every connection, so the server
 sends without blocking, and a reply the socket cannot take waits in the
-connection's outbox in uPCIe's `upcie_server.h` until the client reads.
+connection's outbox in upcie-ipc's `upcie_server.h` until the client reads.
 
 ### Liveness
 

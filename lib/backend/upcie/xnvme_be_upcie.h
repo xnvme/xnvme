@@ -11,7 +11,7 @@
 #include <xnvme_be_cref.h>
 #include <xnvme_queue.h>
 
-#include <upcie/upcie.h>
+#include <upcie/upcie_ipc_all.h>
 
 #include "nvme/nvme_command.h"
 #include "nvme/nvme_request.h"
