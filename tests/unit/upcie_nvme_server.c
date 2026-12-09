@@ -229,6 +229,92 @@ out:
 	return ret;
 }
 
+/**
+ * A placed queue in a region that is retired, named by a handle of an earlier generation, named by
+ * another client, or in another address space than the client's for the controller, is refused,
+ * and nothing is held
+ */
+static int
+test_a_stale_or_foreign_region_is_refused(void)
+{
+	static struct fixture f;
+	struct nvme_server_qpair_hold hold;
+	struct nvme_ipc_qpair_alloc at;
+	struct upcie_server_conn *b;
+	struct upcie_server_map *map;
+	uint64_t old;
+	int sv_b[2] = {-1, -1};
+	int ret = -1, err;
+
+	if (fixture_init(&f)) {
+		return -1;
+	}
+	if (socketpair(AF_UNIX, SOCK_SEQPACKET, 0, sv_b) || upcie_server_adopt(&f.srv, sv_b[0])) {
+		goto out;
+	}
+	b = conn_of(&f.srv, sv_b[0]);
+	map = upcie_server_map_add(f.a, UPCIE_IPC_MAP_KIND_HOST_FD, 0x10000000ULL, 1 << 20);
+	if (!b || !map) {
+		goto out;
+	}
+	memset(&at, 0, sizeof(at));
+	at.hdr.hdr.nbytes = sizeof(at);
+	at.depth = 32;
+	at.sq.region = NVME_IPC_QUEUE_IN_HEAP;
+	at.cq.offset = 4096;
+
+	old = upcie_server_region_set(f.a, map,
+				      UPCIE_IPC_DMA_MAP_FLAG_READ | UPCIE_IPC_DMA_MAP_FLAG_WRITE);
+	at.cq.region = old;
+	err = nvme_server_qpair_hold(&f.ns, b, 0, &at.hdr.hdr, &hold);
+	if ((err != -ESTALE) || held_count(map)) {
+		printf("# FAILED: a region of another client; err(%d)\n", err);
+		goto out;
+	}
+	if (upcie_server_region_retire(map)) {
+		goto out;
+	}
+	err = nvme_server_qpair_hold(&f.ns, f.a, 0, &at.hdr.hdr, &hold);
+	if ((err != -ESTALE) || held_count(map)) {
+		printf("# FAILED: a retired region; err(%d)\n", err);
+		goto out;
+	}
+	at.cq.region = upcie_server_region_set(
+		f.a, map, UPCIE_IPC_DMA_MAP_FLAG_READ | UPCIE_IPC_DMA_MAP_FLAG_WRITE);
+	at.sq.region = old;
+	at.sq.offset = 8192;
+	err = nvme_server_qpair_hold(&f.ns, f.a, 0, &at.hdr.hdr, &hold);
+	if ((err != -ESTALE) || held_count(map)) {
+		printf("# FAILED: an SQ named by a handle of an earlier generation; err(%d) "
+		       "held(%" PRIu64 ")\n",
+		       err, held_count(map));
+		goto out;
+	}
+	at.sq.region = NVME_IPC_QUEUE_IN_HEAP;
+	at.sq.offset = 0;
+
+	map->status.aspace = 1;
+	err = nvme_server_qpair_hold(&f.ns, f.a, 0, &at.hdr.hdr, &hold);
+	if ((err != -EINVAL) || held_count(map)) {
+		printf("# FAILED: a region in another address space; err(%d)\n", err);
+		goto out;
+	}
+	map->status.aspace = 0;
+	err = nvme_server_qpair_hold(&f.ns, f.a, 0, &at.hdr.hdr, &hold);
+	if (err || (hold.cq_held != map)) {
+		printf("# FAILED: the current handle; err(%d)\n", err);
+		goto out;
+	}
+	nvme_server_qpair_unhold(&hold);
+	ret = 0;
+out:
+	fixture_term(&f);
+	if (sv_b[1] >= 0) {
+		close(sv_b[1]);
+	}
+	return ret;
+}
+
 int
 main(void)
 {
@@ -238,6 +324,8 @@ main(void)
 	} tests[] = {
 		{"a_placed_queue_starts_on_a_page", test_a_placed_queue_starts_on_a_page},
 		{"a_hold_is_checked_and_let_go", test_a_hold_is_checked_and_let_go},
+		{"a_stale_or_foreign_region_is_refused",
+		 test_a_stale_or_foreign_region_is_refused},
 	};
 	int failed = 0;
 
