@@ -107,7 +107,7 @@ def heap_iova(heap, desc_offset, offset):
 
 
 def attach(s, dev=0):
-    err, rep, fds = ask(s, OP_ATTACH, bytes(40), dev)
+    err, rep, fds = ask(s, OP_ATTACH, bytes(48), dev)
     if err:
         return err, None, fds
     heap_nbytes, desc_offset, ioas_id, kind, policy, aspace_fd, arrangement, bdf = (
