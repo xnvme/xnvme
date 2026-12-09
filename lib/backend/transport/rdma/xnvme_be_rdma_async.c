@@ -117,7 +117,10 @@ xnvme_be_rdma_queue_poke(struct xnvme_queue *q, uint32_t max)
  * those back as well.
  *
  * A qpair that failed has aborted its commands in flight into the ring. Their contexts are
- * handed back as any other, and the reap returns the error.
+ * handed back as any other, and the reap returns -EIO whatever error the poll reported. The poll
+ * error is not returned for a failed qpair, since it may be one that xnvme_queue_reap() documents
+ * with another meaning: -EINVAL for an unknown CID reads as an argument error, and -EINTR, -EAGAIN
+ * or -EBUSY from a failed receive repost reads as an intact queue to reap again.
  */
 int
 xnvme_be_rdma_queue_reap(struct xnvme_queue *q, struct xnvme_cmd_ctx **completions, uint32_t max,
@@ -141,11 +144,11 @@ xnvme_be_rdma_queue_reap(struct xnvme_queue *q, struct xnvme_cmd_ctx **completio
 	q->base.outstanding -= stored;
 	*ncompleted = stored;
 
-	if (err < 0) {
-		return err;
+	if (xnvme_transport_qpair_has_error(qpair)) {
+		return -EIO;
 	}
 
-	return xnvme_transport_qpair_has_error(qpair) ? -EIO : 0;
+	return err < 0 ? err : 0;
 }
 
 int
