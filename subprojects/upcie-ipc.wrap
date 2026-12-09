@@ -1,0 +1,11 @@
+# SPDX-FileCopyrightText: Samsung Electronics Co., Ltd
+#
+# SPDX-License-Identifier: BSD-3-Clause
+
+[wrap-git]
+url = https://github.com/safl/upcie-ipc.git
+revision = f4ba7b4428c7e3b4c44853de2b6c20f80c0bb0bb
+depth = 1
+
+[provide]
+dependency_names = upcie-ipc

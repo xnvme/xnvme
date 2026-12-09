@@ -48,6 +48,7 @@ subprojects/*
 !subprojects/spdk.wrap
 !subprojects/ufuse.wrap
 !subprojects/upcie.wrap
+!subprojects/upcie-ipc.wrap
 !subprojects/libnvme-vfio.wrap
 !subprojects/packagefiles
 dist
