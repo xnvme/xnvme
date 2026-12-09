@@ -1217,6 +1217,42 @@ def test_upcie_ipc_client_submits_nothing_once_the_server_is_gone(
 
 
 @xnvme_parametrize(labels=["pcie"], opts=["be"])
+def test_upcie_ipc_client_reconnects_once_a_server_returns(
+    cijoe, device, be_opts, cli_args
+):
+    """
+    A client of libxnvme whose server stops closes the device, and in the same
+    process opens it again once a new server serves it, then reads on the sync
+    path and on a queue
+    """
+
+    homi_id = _served(cijoe, be_opts)
+    uri = device["uri"]
+
+    def wait_for(pattern):
+        for _ in range(60):
+            if not cijoe.run(f"grep -q '{pattern}' {out}")[0]:
+                return
+            sleep(1)
+
+    out = f"/tmp/dev-event-reconnect-{homi_id}.out"
+    cijoe.run(f"rm -f {out}")
+    cijoe.run(
+        f"setsid sh -c 'xnvme test dev-event reconnect {uri} --be {be_opts['be']}"
+        f" --homi-id {homi_id}; echo rc=$?' < /dev/null > {out} 2>&1 &"
+    )
+    wait_for("waiting for the server to go")
+    HomiServer.stop(cijoe)
+    wait_for("waiting for the server to come back")
+    HomiServer.start(cijoe, be_opts["be"], be_opts.get("label"))
+    wait_for("^rc=")
+
+    _, state = cijoe.run(f"cat {out}")
+    output = state.output()
+    assert "reads after reconnecting complete" in output and "rc=0" in output, output
+
+
+@xnvme_parametrize(labels=["pcie"], opts=["be"])
 def test_upcie_ipc_client_of_libxnvme(cijoe, device, be_opts, cli_args):
     """
     A client of libxnvme opens the controller, identifies it and reads a block
