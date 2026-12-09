@@ -35,6 +35,17 @@ REPOS/subprojects/upcie/
 
   Repos: https://github.com/safl/upcie
 
+REPOS/subprojects/upcie-ipc/
+  Summary: Header-only device server protocol on top of uPCIe, used by the
+  ``upcie`` backend and by ``homi`` to serve and reach a controller across
+  processes. Retrieved by ``subprojects/upcie-ipc.wrap`` at the commit it
+  pins.
+
+  License: BSD-3-Clause
+  https://github.com/safl/upcie-ipc/blob/HEAD/LICENSE
+
+  Repos: https://github.com/safl/upcie-ipc
+
 REPOS/subprojects/ufuse/
   Summary: Header-only library for the FUSE and CUSE wire protocols, used by
   the character devices of ``homi`` and ``qublk``. Retrieved by
