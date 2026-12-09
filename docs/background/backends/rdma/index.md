@@ -43,5 +43,6 @@ The `hostnqn` option sets the host NQN used in the Fabrics Connect command.
 * Metadata buffers are not supported and fail with `-ENOSYS`
 * Vectored (`iovec`) commands are not supported
 * `xnvme_queue_wait()` and `xnvme_queue_get_completion_fd()` are not supported,
-  use `xnvme_queue_poke()` or `xnvme_queue_drain()`
+  use `xnvme_queue_poke()` or `xnvme_queue_drain()`, or `xnvme_queue_reap()`
+  on a queue initialized with `XNVME_QUEUE_REAP`
 * The library is not thread-safe, which includes the queues of a device
