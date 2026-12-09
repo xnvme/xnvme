@@ -564,6 +564,12 @@ elif case == "doorbells":
         err, _, fds = ask(s, OP_REGION_EXPORT, struct.pack("<IIQQ", index, 0, offset, nbytes))
         return err, fds
 
+    # Checked before the export, so a kernel that cannot export does not skip them.
+    # BAR1 is the upper half of the 64-bit BAR0, so no memory buffer can be there either
+    for index, offset, nbytes in ((0, 0, 4096), (0, 0x1000, end), (1, 0x1000, 4096)):
+        err, _ = export(index, offset, nbytes)
+        assert err == 13, f"REGION_EXPORT({index}, {offset:#x}, {nbytes}): error({err})"
+
     err, fds = export(0, 0x1000, end - 0x1000)
     if err in (25, 95):  # ENOTTY, EOPNOTSUPP: the kernel or the attachment cannot export
         print(f"doorbells unsupported error({err})")
@@ -571,11 +577,6 @@ elif case == "doorbells":
     assert not err and len(fds) == 1, f"REGION_EXPORT of the doorbells: error({err})"
     link = os.readlink(f"/proc/self/fd/{fds[0]}")
     assert "dmabuf" in link, f"REGION_EXPORT gave {link!r}, not a dma-buf"
-
-    # BAR1 is the upper half of the 64-bit BAR0, so no memory buffer can be there either
-    for index, offset, nbytes in ((0, 0, 4096), (0, 0x1000, end), (1, 0x1000, 4096)):
-        err, _ = export(index, offset, nbytes)
-        assert err == 13, f"REGION_EXPORT({index}, {offset:#x}, {nbytes}): error({err})"
     print(f"doorbells exported {end - 0x1000}")
 
 elif case == "admin":
