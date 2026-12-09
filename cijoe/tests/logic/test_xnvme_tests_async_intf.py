@@ -5,7 +5,7 @@ from ..conftest import is_nvmet, xnvme_parametrize
 
 @xnvme_parametrize(["dev"], opts=["be", "admin", "async"])
 def test_init_term(cijoe, device, be_opts, cli_args):
-    if be_opts["be"] in ("upcie", "upcie-cuda", "upcie-hip"):
+    if be_opts["be"] == "upcie":
         pytest.skip(
             reason=f"[be={be_opts['be']}] This test requires memory beyond what is available"
         )
@@ -43,6 +43,18 @@ def test_init_io_term(cijoe, device, be_opts, cli_args):
     for qdepth in [8, 64]:
         err, _ = cijoe.run(
             f"xnvme test async-intf init_io_term {cli_args} "
+            f"--count 4 --qdepth {qdepth}"
+        )
+        assert not err
+
+
+@xnvme_parametrize(["dev"], opts=["be", "admin", "async"])
+def test_create_io_delete(cijoe, device, be_opts, cli_args):
+    """As test_init_io_term, with xnvme_queue_create() and xnvme_queue_delete()"""
+
+    for qdepth in [8, 64]:
+        err, _ = cijoe.run(
+            f"xnvme test async-intf create_io_delete {cli_args} "
             f"--count 4 --qdepth {qdepth}"
         )
         assert not err
@@ -120,20 +132,5 @@ def test_term_outstanding(cijoe, device, be_opts, cli_args):
     for qdepth in [8, 64]:
         err, _ = cijoe.run(
             f"xnvme test async-intf term_outstanding {cli_args} --qdepth {qdepth}"
-        )
-        assert not err
-
-
-@xnvme_parametrize(["dev"], opts=["be", "admin", "async"])
-def test_init_io_term_p2p_cq_mirror(cijoe, device, be_opts, cli_args):
-    """Queues that complete into GPU memory, mirrored by a GPU kernel"""
-
-    if be_opts["be"] not in ("upcie-cuda", "upcie-hip"):
-        pytest.skip(reason="Only the GPU backends complete into GPU memory")
-
-    for qdepth in [8, 64]:
-        err, _ = cijoe.run(
-            f"xnvme test async-intf init_io_term {cli_args} "
-            f"--count 4 --qdepth {qdepth} --p2p-cq-mirror"
         )
         assert not err

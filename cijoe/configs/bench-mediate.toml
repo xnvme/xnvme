@@ -1,0 +1,232 @@
+# xNVMe cijoe configuration for tasks/bench_mediate.yaml
+#
+# For a target with up to four NVMe controllers bound to vfio-pci in one
+# IOMMU group, with the IOMMU translating, and xNVMe installed. Root logs in
+# over SSH by key; XNVME_BENCH_HOST gives the address:
+#
+#   XNVME_BENCH_HOST=<address> cijoe tasks/bench_mediate.yaml \
+#     --config configs/bench-mediate.toml
+#
+# Set bdfs to the target's controllers. The CPUs are for an AMD EPYC 7532,
+# whose L3 caches are each shared by two cores: the server runs on CPU 4 and
+# the clients on CPUs that share no L3 cache with it or with each other,
+# except where an entry says otherwise.
+
+[cijoe]
+default_target = "bench"
+
+[cijoe.targets.bench.ssh]
+hostname = "{{ local.env.get('XNVME_BENCH_HOST', 'CHANGEME') }}"
+port = 22
+username = "root"
+
+[cijoe.task]
+fail_fast = false
+
+[xnvme.bench_mediate]
+bdfs = ["0000:01:00.0", "0000:02:00.0", "0000:03:00.0", "0000:04:00.0"]
+server_cpu = 4
+client_cpus = [2, 6, 8, 10, 12, 14, 16, 18]
+runtime = 3
+repeat = 3
+
+# 4 KiB reads, limited by the Gen4 x4 links
+[[xnvme.bench_mediate.runs]]
+name = "4k-1ctrl-direct"
+mode = "direct"
+nclients = 1
+qdepth = 256
+iosize = 4096
+nctrlrs = 1
+
+[[xnvme.bench_mediate.runs]]
+name = "4k-1ctrl-mediate"
+mode = "mediate"
+nclients = 1
+qdepth = 256
+iosize = 4096
+nctrlrs = 1
+
+[[xnvme.bench_mediate.runs]]
+name = "4k-4ctrl-direct"
+mode = "direct"
+nclients = 4
+qdepth = 256
+iosize = 4096
+nctrlrs = 4
+
+[[xnvme.bench_mediate.runs]]
+name = "4k-4ctrl-mediate"
+mode = "mediate"
+nclients = 4
+qdepth = 256
+iosize = 4096
+nctrlrs = 4
+
+# 512-byte reads, for the controllers' command rate
+[[xnvme.bench_mediate.runs]]
+name = "512-1ctrl-direct"
+mode = "direct"
+nclients = 1
+qdepth = 256
+iosize = 512
+nctrlrs = 1
+
+[[xnvme.bench_mediate.runs]]
+name = "512-1ctrl-mediate"
+mode = "mediate"
+nclients = 1
+qdepth = 256
+iosize = 512
+nctrlrs = 1
+
+[[xnvme.bench_mediate.runs]]
+name = "512-4ctrl-direct"
+mode = "direct"
+nclients = 4
+qdepth = 256
+iosize = 512
+nctrlrs = 4
+
+[[xnvme.bench_mediate.runs]]
+name = "512-4ctrl-mediate"
+mode = "mediate"
+nclients = 4
+qdepth = 256
+iosize = 512
+nctrlrs = 4
+
+[[xnvme.bench_mediate.runs]]
+name = "512-4ctrl-8x128-direct"
+mode = "direct"
+nclients = 8
+qdepth = 128
+iosize = 512
+nctrlrs = 4
+
+[[xnvme.bench_mediate.runs]]
+name = "512-4ctrl-8x128-mediate"
+mode = "mediate"
+nclients = 8
+qdepth = 128
+iosize = 512
+nctrlrs = 4
+
+[[xnvme.bench_mediate.runs]]
+name = "512-4ctrl-8x256-direct"
+mode = "direct"
+nclients = 8
+qdepth = 256
+iosize = 512
+nctrlrs = 4
+
+[[xnvme.bench_mediate.runs]]
+name = "512-4ctrl-8x256-mediate"
+mode = "mediate"
+nclients = 8
+qdepth = 256
+iosize = 512
+nctrlrs = 4
+
+# Direct clients that wait after each pass, so that completions batch
+[[xnvme.bench_mediate.runs]]
+name = "512-4ctrl-direct-pace1"
+mode = "direct"
+nclients = 4
+qdepth = 256
+iosize = 512
+nctrlrs = 4
+pace_ns = 1000
+
+[[xnvme.bench_mediate.runs]]
+name = "512-4ctrl-direct-pace2"
+mode = "direct"
+nclients = 4
+qdepth = 256
+iosize = 512
+nctrlrs = 4
+pace_ns = 2000
+
+[[xnvme.bench_mediate.runs]]
+name = "512-4ctrl-direct-pace5"
+mode = "direct"
+nclients = 4
+qdepth = 256
+iosize = 512
+nctrlrs = 4
+pace_ns = 5000
+
+[[xnvme.bench_mediate.runs]]
+name = "512-4ctrl-direct-pace10"
+mode = "direct"
+nclients = 4
+qdepth = 256
+iosize = 512
+nctrlrs = 4
+pace_ns = 10000
+
+[[xnvme.bench_mediate.runs]]
+name = "512-4ctrl-direct-pace20"
+mode = "direct"
+nclients = 4
+qdepth = 256
+iosize = 512
+nctrlrs = 4
+pace_ns = 20000
+
+# Equal batches on one controller, and a client on the server's L3 cache
+[[xnvme.bench_mediate.runs]]
+name = "4k-1ctrl-direct-pace10"
+mode = "direct"
+nclients = 1
+qdepth = 256
+iosize = 4096
+nctrlrs = 1
+pace_ns = 10000
+
+[[xnvme.bench_mediate.runs]]
+name = "4k-1ctrl-direct-pace30"
+mode = "direct"
+nclients = 1
+qdepth = 256
+iosize = 4096
+nctrlrs = 1
+pace_ns = 30000
+
+[[xnvme.bench_mediate.runs]]
+name = "4k-1ctrl-mediate-pace10"
+mode = "mediate"
+nclients = 1
+qdepth = 256
+iosize = 4096
+nctrlrs = 1
+pace_ns = 10000
+
+[[xnvme.bench_mediate.runs]]
+name = "4k-1ctrl-mediate-pace30"
+mode = "mediate"
+nclients = 1
+qdepth = 256
+iosize = 4096
+nctrlrs = 1
+pace_ns = 30000
+
+[[xnvme.bench_mediate.runs]]
+name = "4k-1ctrl-mediate-pace10-samel3"
+mode = "mediate"
+nclients = 1
+qdepth = 256
+iosize = 4096
+nctrlrs = 1
+pace_ns = 10000
+client_cpus = [5]
+
+[[xnvme.bench_mediate.runs]]
+name = "4k-1ctrl-mediate-pace30-samel3"
+mode = "mediate"
+nclients = 1
+qdepth = 256
+iosize = 4096
+nctrlrs = 1
+pace_ns = 30000
+client_cpus = [5]

@@ -117,8 +117,6 @@ def test_env_library_has_all_combos(cijoe):
         "libaio_bdev": "XNVME_BE_LIBAIO_ENABLED",
         "libaio_file": "XNVME_BE_LIBAIO_ENABLED",
         "upcie": "XNVME_BE_UPCIE_ENABLED",
-        "upcie-cuda": "XNVME_BE_UPCIE_CUDA_ENABLED",
-        "upcie-hip": "XNVME_BE_UPCIE_HIP_ENABLED",
         "io_uring_dmabuf": "XNVME_BE_LIBURING_DMABUF_ENABLED",
     }
 
@@ -157,7 +155,9 @@ def test_version_flag_matches_env_library(cijoe):
         "xnvme",
         "xnvme homi",
         "xnvme qublk",
-        "xnvme perf",
+        "xnvme perf-storage",
+        "xnvme perf-buf",
+        "xnvme perf-xfer",
     ]:
         # qublk is only built where the ublk UAPI header is available
         if (

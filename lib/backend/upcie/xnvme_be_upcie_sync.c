@@ -3,26 +3,36 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 #include <libxnvme.h>
+#include <xnvme_cmd.h>
 #include <xnvme_be.h>
 #include <xnvme_be_nosys.h>
 #ifdef XNVME_BE_UPCIE_ENABLED
 #include <xnvme_dev.h>
 #include <xnvme_be_upcie.h>
 #include <xnvme_be_upcie_cplane_client.h>
+#include <xnvme_be_upcie_ipc_client.h>
 #include <xnvme_be_state.h>
+#include <xnvme_lock.h>
 
 /**
- * Submits the command of req and waits for its completion, freeing req unless it timed out
- *
- * A command that timed out may still complete, so its request stays allocated, marked as timed
- * out, until a later reap of the queue takes its completion.
+ * Submit cmd with the request req and wait for its completion, then free req; after -EAGAIN req
+ * is marked as timed out instead, and the reap that takes its late completion frees it
  */
 static int
-_submit_sync(struct nvme_qpair *qp, struct nvme_request *req, struct nvme_command *cmd,
-	     uint32_t timeout_ms, struct nvme_completion *cpl)
+_submit_sync(const struct xnvme_be_upcie_ctrlr *ctrlr, struct nvme_qpair *qp,
+	     struct nvme_request *req, struct nvme_command *cmd, uint32_t timeout_ms,
+	     struct nvme_completion *cpl)
 {
 	int err;
 
+	/* The doorbells are of a controller that the server no longer holds, or of a queue pair
+	 * that a reset or a removal took from the controller */
+	if (__atomic_load_n(&g_upcie_rte.connection.gone, __ATOMIC_RELAXED) ||
+	    (ctrlr->sync_served &&
+	     (xnvme_be_upcie_ipc_client_lost((uint32_t)ctrlr->index) != ctrlr->sync_lost_seen))) {
+		nvme_request_free(qp->rpool, req->cid);
+		return -ENXIO;
+	}
 	err = nvme_qpair_enqueue(qp, cmd);
 	if (err) {
 		XNVME_DEBUG("FAILED: nvme_qpair_enqueue(); err(%d)", err);
@@ -31,20 +41,19 @@ _submit_sync(struct nvme_qpair *qp, struct nvme_request *req, struct nvme_comman
 	}
 	nvme_qpair_sqdb_update(qp);
 
-	err = nvme_qpair_reap_cid(qp, req->cid, timeout_ms, cpl);
+	err = nvme_qpair_reap_cid(qp, req->cid, (int)timeout_ms, cpl);
 	if (err) {
 		XNVME_DEBUG("FAILED: nvme_qpair_reap_cid(); err(%d)", err);
 		req->timedout = 1;
 		return err;
 	}
-
 	nvme_request_free(qp->rpool, req->cid);
+
 	return 0;
 }
 
 static int
-xnvme_be_upcie_sync_cmd_io(struct xnvme_cmd_ctx *ctx, void *dbuf, size_t dbuf_nbytes, void *mbuf,
-			   size_t XNVME_UNUSED(mbuf_nbytes))
+_cmd_io(struct xnvme_cmd_ctx *ctx, void *dbuf, size_t dbuf_nbytes, void *mbuf)
 {
 	struct xnvme_be_upcie_state *state = &xnvme_be_state(ctx->dev)->upcie_state;
 	struct nvme_controller *ctrl = state->ctrlr->ctrl;
@@ -59,15 +68,17 @@ xnvme_be_upcie_sync_cmd_io(struct xnvme_cmd_ctx *ctx, void *dbuf, size_t dbuf_nb
 		return -errno;
 	}
 
-	switch (ctx->cmd.common.opcode) {
+	switch (xnvme_cmd_sqe_get_opc(&ctx->cmd)) {
 	case XNVME_SPEC_FS_OPC_READ:
-		ctx->cmd.nvm.slba = ctx->cmd.nvm.slba >> ctx->dev->geo.ssw;
-		ctx->cmd.common.opcode = XNVME_SPEC_NVM_OPC_READ;
+		xnvme_cmd_sqe_set_cdw10_11(&ctx->cmd, xnvme_cmd_sqe_get_cdw10_11(&ctx->cmd) >>
+							      ctx->dev->geo.ssw);
+		xnvme_cmd_sqe_set_opc(&ctx->cmd, XNVME_SPEC_NVM_READ_OPCODE);
 		break;
 
 	case XNVME_SPEC_FS_OPC_WRITE:
-		ctx->cmd.nvm.slba = ctx->cmd.nvm.slba >> ctx->dev->geo.ssw;
-		ctx->cmd.common.opcode = XNVME_SPEC_NVM_OPC_WRITE;
+		xnvme_cmd_sqe_set_cdw10_11(&ctx->cmd, xnvme_cmd_sqe_get_cdw10_11(&ctx->cmd) >>
+							      ctx->dev->geo.ssw);
+		xnvme_cmd_sqe_set_opc(&ctx->cmd, XNVME_SPEC_NVM_WRITE_OPCODE);
 		break;
 	}
 
@@ -80,8 +91,8 @@ xnvme_be_upcie_sync_cmd_io(struct xnvme_cmd_ctx *ctx, void *dbuf, size_t dbuf_nb
 	cmd->cid = req->cid;
 
 	if (dbuf) {
-		err = nvme_request_prep_command_prps_contig_dmamem(req, state->dmem, dbuf,
-								   dbuf_nbytes, cmd);
+		err = nvme_request_prep_command_prps_contig(
+			req, xnvme_be_upcie_dmem_of(state->dmem, dbuf), dbuf, dbuf_nbytes, cmd);
 		if (err) {
 			XNVME_DEBUG("FAILED: prps_contig_dmamem(); err(%d)", err);
 			nvme_request_free(qp->rpool, req->cid);
@@ -89,20 +100,25 @@ xnvme_be_upcie_sync_cmd_io(struct xnvme_cmd_ctx *ctx, void *dbuf, size_t dbuf_nb
 		}
 	}
 	if (mbuf) {
-		cmd->mptr = dmamem_va_to_iova(state->dmem, mbuf);
-		if ((DMAMEM_XLATE_LUT == state->dmem->translator) && !cmd->mptr) {
+		struct dmamem *mdmem = xnvme_be_upcie_dmem_of(state->dmem, mbuf);
+
+		cmd->mptr = dmamem_va_to_iova(mdmem, mbuf);
+		if ((DMAMEM_XLATE_LUT == mdmem->translator) && !cmd->mptr) {
 			XNVME_DEBUG("FAILED: mbuf(%p) is not in a registered region", mbuf);
 			nvme_request_free(qp->rpool, req->cid);
 			return -EINVAL;
 		}
 	}
 
-	err = _submit_sync(qp, req, cmd, ctrl->base.timeout_ms, cpl);
+	err = _submit_sync(state->ctrlr, qp, req, cmd, ctrl->base.timeout_ms, cpl);
 
 	if (err || xnvme_cmd_ctx_cpl_status(ctx)) {
-		XNVME_DEBUG("FAILED: sync_cmd_io(); err(%d); sc(%d); sct(%d)", err,
-			    (int)xnvme_bits_get(ctx->cpl.status, XNVME_SPEC_CQE_STATUS_SC),
-			    (int)xnvme_bits_get(ctx->cpl.status, XNVME_SPEC_CQE_STATUS_SCT));
+		XNVME_DEBUG(
+			"FAILED: sync_cmd_io(); err(%d); sc(%d); sct(%d)", err,
+			(int)xnvme_bits_get(ctx->cpl.status,
+					    XNVME_SPEC_BASE_COMPLETION_QUEUE_ENTRY_STATUS_SC),
+			(int)xnvme_bits_get(ctx->cpl.status,
+					    XNVME_SPEC_BASE_COMPLETION_QUEUE_ENTRY_STATUS_SCT));
 		return err;
 	}
 
@@ -110,9 +126,7 @@ xnvme_be_upcie_sync_cmd_io(struct xnvme_cmd_ctx *ctx, void *dbuf, size_t dbuf_nb
 }
 
 static int
-xnvme_be_upcie_sync_cmd_iov(struct xnvme_cmd_ctx *ctx, struct iovec *dvec, size_t dvec_cnt,
-			    size_t XNVME_UNUSED(dvec_nbytes), void *mbuf,
-			    size_t XNVME_UNUSED(mbuf_nbytes))
+_cmd_iov(struct xnvme_cmd_ctx *ctx, struct iovec *dvec, size_t dvec_cnt, void *mbuf)
 {
 	struct xnvme_be_upcie_state *state = &xnvme_be_state(ctx->dev)->upcie_state;
 	struct nvme_controller *ctrl = state->ctrlr->ctrl;
@@ -127,15 +141,17 @@ xnvme_be_upcie_sync_cmd_iov(struct xnvme_cmd_ctx *ctx, struct iovec *dvec, size_
 		return -errno;
 	}
 
-	switch (ctx->cmd.common.opcode) {
+	switch (xnvme_cmd_sqe_get_opc(&ctx->cmd)) {
 	case XNVME_SPEC_FS_OPC_READ:
-		ctx->cmd.nvm.slba = ctx->cmd.nvm.slba >> ctx->dev->geo.ssw;
-		ctx->cmd.common.opcode = XNVME_SPEC_NVM_OPC_READ;
+		xnvme_cmd_sqe_set_cdw10_11(&ctx->cmd, xnvme_cmd_sqe_get_cdw10_11(&ctx->cmd) >>
+							      ctx->dev->geo.ssw);
+		xnvme_cmd_sqe_set_opc(&ctx->cmd, XNVME_SPEC_NVM_READ_OPCODE);
 		break;
 
 	case XNVME_SPEC_FS_OPC_WRITE:
-		ctx->cmd.nvm.slba = ctx->cmd.nvm.slba >> ctx->dev->geo.ssw;
-		ctx->cmd.common.opcode = XNVME_SPEC_NVM_OPC_WRITE;
+		xnvme_cmd_sqe_set_cdw10_11(&ctx->cmd, xnvme_cmd_sqe_get_cdw10_11(&ctx->cmd) >>
+							      ctx->dev->geo.ssw);
+		xnvme_cmd_sqe_set_opc(&ctx->cmd, XNVME_SPEC_NVM_WRITE_OPCODE);
 		break;
 	}
 
@@ -148,8 +164,14 @@ xnvme_be_upcie_sync_cmd_iov(struct xnvme_cmd_ctx *ctx, struct iovec *dvec, size_
 	cmd->cid = req->cid;
 
 	if (dvec) {
-		err = nvme_request_prep_command_prps_iov_dmamem(req, state->dmem, dvec, dvec_cnt,
-								cmd);
+		struct dmamem *ddmem = xnvme_be_upcie_dmem_of_iov(state->dmem, dvec, dvec_cnt);
+
+		if (!ddmem) {
+			XNVME_DEBUG("FAILED: dvec spans a registered dma-buf and other memory");
+			nvme_request_free(qp->rpool, req->cid);
+			return -EINVAL;
+		}
+		err = nvme_request_prep_command_prps_iov(req, ddmem, dvec, dvec_cnt, cmd);
 		if (err) {
 			XNVME_DEBUG("FAILED: prps_iov_dmamem(); err(%d)", err);
 			nvme_request_free(qp->rpool, req->cid);
@@ -157,26 +179,88 @@ xnvme_be_upcie_sync_cmd_iov(struct xnvme_cmd_ctx *ctx, struct iovec *dvec, size_
 		}
 	}
 	if (mbuf) {
-		cmd->mptr = dmamem_va_to_iova(state->dmem, mbuf);
-		if ((DMAMEM_XLATE_LUT == state->dmem->translator) && !cmd->mptr) {
+		struct dmamem *mdmem = xnvme_be_upcie_dmem_of(state->dmem, mbuf);
+
+		cmd->mptr = dmamem_va_to_iova(mdmem, mbuf);
+		if ((DMAMEM_XLATE_LUT == mdmem->translator) && !cmd->mptr) {
 			XNVME_DEBUG("FAILED: mbuf(%p) is not in a registered region", mbuf);
 			nvme_request_free(qp->rpool, req->cid);
 			return -EINVAL;
 		}
 	}
 
-	err = _submit_sync(qp, req, cmd, ctrl->base.timeout_ms, cpl);
+	err = _submit_sync(state->ctrlr, qp, req, cmd, ctrl->base.timeout_ms, cpl);
 
 	if (err || xnvme_cmd_ctx_cpl_status(ctx)) {
-		XNVME_DEBUG("FAILED: sync_cmd_iov(); err(%d); sc(%d); sct(%d)", err,
-			    (int)xnvme_bits_get(ctx->cpl.status, XNVME_SPEC_CQE_STATUS_SC),
-			    (int)xnvme_bits_get(ctx->cpl.status, XNVME_SPEC_CQE_STATUS_SCT));
+		XNVME_DEBUG(
+			"FAILED: sync_cmd_iov(); err(%d); sc(%d); sct(%d)", err,
+			(int)xnvme_bits_get(ctx->cpl.status,
+					    XNVME_SPEC_BASE_COMPLETION_QUEUE_ENTRY_STATUS_SC),
+			(int)xnvme_bits_get(ctx->cpl.status,
+					    XNVME_SPEC_BASE_COMPLETION_QUEUE_ENTRY_STATUS_SCT));
 		return err;
 	}
 
 	return 0;
 }
 
+/*
+ * The owner of a controller, the server, removes it and unmaps its BAR0 under xnvme_lock(), so
+ * the owner submits under it too; a client's queue pairs are on its own mapping
+ */
+static int
+_owner_removed(struct xnvme_cmd_ctx *ctx)
+{
+	if (g_upcie_rte.connection.alive) {
+		return 0;
+	}
+	xnvme_lock();
+	if (xnvme_be_state(ctx->dev)->upcie_state.ctrlr->ctrl->removed) {
+		xnvme_unlock();
+		return 1;
+	}
+
+	return 0;
+}
+
+static void
+_owner_done(void)
+{
+	if (!g_upcie_rte.connection.alive) {
+		xnvme_unlock();
+	}
+}
+
+static int
+xnvme_be_upcie_sync_cmd_io(struct xnvme_cmd_ctx *ctx, void *dbuf, size_t dbuf_nbytes, void *mbuf,
+			   size_t XNVME_UNUSED(mbuf_nbytes))
+{
+	int err;
+
+	if (_owner_removed(ctx)) {
+		return -ENODEV;
+	}
+	err = _cmd_io(ctx, dbuf, dbuf_nbytes, mbuf);
+	_owner_done();
+
+	return err;
+}
+
+static int
+xnvme_be_upcie_sync_cmd_iov(struct xnvme_cmd_ctx *ctx, struct iovec *dvec, size_t dvec_cnt,
+			    size_t XNVME_UNUSED(dvec_nbytes), void *mbuf,
+			    size_t XNVME_UNUSED(mbuf_nbytes))
+{
+	int err;
+
+	if (_owner_removed(ctx)) {
+		return -ENODEV;
+	}
+	err = _cmd_iov(ctx, dvec, dvec_cnt, mbuf);
+	_owner_done();
+
+	return err;
+}
 #endif
 
 struct xnvme_be_sync g_xnvme_be_upcie_sync = {

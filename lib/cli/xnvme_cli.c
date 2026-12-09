@@ -641,13 +641,7 @@ static struct xnvme_cli_opt_attr xnvme_cli_opts[] = {
 		.opt = XNVME_CLI_OPT_HOST_HEAP_SIZE,
 		.vtype = XNVME_CLI_OPT_VTYPE_NUM,
 		.name = "host-heap-size",
-		.descr = "For be={upcie,upcie-cuda,upcie-hip}, host DMA heap size in bytes",
-	},
-	{
-		.opt = XNVME_CLI_OPT_DEVICE_HEAP_SIZE,
-		.vtype = XNVME_CLI_OPT_VTYPE_NUM,
-		.name = "device-heap-size",
-		.descr = "For be={upcie-cuda,upcie-hip}, GPU device heap size in bytes",
+		.descr = "For be=upcie, host DMA heap size in bytes",
 	},
 	{
 		.opt = XNVME_CLI_OPT_MAIN_CORE,
@@ -668,10 +662,47 @@ static struct xnvme_cli_opt_attr xnvme_cli_opts[] = {
 		.descr = "For be=spdk, DPDK IOVA mode ('va' or 'pa')",
 	},
 	{
+		.opt = XNVME_CLI_OPT_DMABUF_MAP,
+		.vtype = XNVME_CLI_OPT_VTYPE_STR,
+		.name = "dmabuf-map",
+		.descr = "For be=upcie, how a client's dma-buf is mapped behind an iommufd: "
+			 "'auto', 'map_file' or 'map_pa'",
+	},
+	{
 		.opt = XNVME_CLI_OPT_GPU_ID,
 		.vtype = XNVME_CLI_OPT_VTYPE_NUM,
 		.name = "gpu-id",
-		.descr = "For be={upcie-cuda,upcie-hip}, GPU ordinal to use",
+		.descr = "GPU ordinal to use",
+	},
+	{
+		.opt = XNVME_CLI_OPT_DMABUF_FD,
+		.vtype = XNVME_CLI_OPT_VTYPE_NUM,
+		.name = "dmabuf-fd",
+		.descr = "A dma-buf the process inherited as this fd",
+	},
+	{
+		.opt = XNVME_CLI_OPT_DMABUF_KIND,
+		.vtype = XNVME_CLI_OPT_VTYPE_STR,
+		.name = "dmabuf-kind",
+		.descr = "What --dmabuf-fd holds: 'host' or 'device' memory",
+	},
+	{
+		.opt = XNVME_CLI_OPT_DMABUF_OWNER,
+		.vtype = XNVME_CLI_OPT_VTYPE_STR,
+		.name = "dmabuf-owner",
+		.descr = "PCI address of the device whose memory --dmabuf-fd holds",
+	},
+	{
+		.opt = XNVME_CLI_OPT_MIB,
+		.vtype = XNVME_CLI_OPT_VTYPE_STR,
+		.name = "mib",
+		.descr = "Sizes in MiB, separated by commas",
+	},
+	{
+		.opt = XNVME_CLI_OPT_HUGE,
+		.vtype = XNVME_CLI_OPT_VTYPE_STR,
+		.name = "huge",
+		.descr = "Back host memory with hugetlb pages of this size: 2M or 1G",
 	},
 	{
 		.opt = XNVME_CLI_OPT_USE_CMB_SQS,
@@ -915,6 +946,12 @@ static struct xnvme_cli_opt_attr xnvme_cli_opts[] = {
 		.descr = "Run for 'NUM' seconds",
 	},
 	{
+		.opt = XNVME_CLI_OPT_PACE_NS,
+		.vtype = XNVME_CLI_OPT_VTYPE_NUM,
+		.name = "pace-ns",
+		.descr = "Wait 'NUM' nanoseconds after each polling pass that did work",
+	},
+	{
 		.opt = XNVME_CLI_OPT_REPORT_FREQ,
 		.vtype = XNVME_CLI_OPT_VTYPE_FLOAT,
 		.name = "report-freq",
@@ -962,18 +999,6 @@ static struct xnvme_cli_opt_attr xnvme_cli_opts[] = {
 		.vtype = XNVME_CLI_OPT_VTYPE_URI,
 		.name = "alt-uri",
 		.descr = "URI of another device; a comma-separated list for several",
-	},
-	{
-		.opt = XNVME_CLI_OPT_P2P_CQ_MIRROR,
-		.vtype = XNVME_CLI_OPT_VTYPE_NUM,
-		.name = "p2p-cq-mirror",
-		.descr = "Complete into GPU memory, beside the data (XNVME_QUEUE_P2P_CQ_MIRROR)",
-	},
-	{
-		.opt = XNVME_CLI_OPT_SQ_HOSTMEM,
-		.vtype = XNVME_CLI_OPT_VTYPE_NUM,
-		.name = "sq-hostmem",
-		.descr = "Submit GPU-issued I/O from host memory (XNVME_QUEUE_SQ_HOSTMEM)",
 	},
 	{
 		.opt = XNVME_CLI_OPT_BUF_HOST_BOUNCE,
@@ -1068,8 +1093,7 @@ xnvme_cli_perr(const char *msg, int err)
 		fprintf(stderr, "# ERR: '%s': {error code: %d, msg: '%s'}\n", msg, err,
 			err_msg_buff);
 	} else {
-		fprintf(stderr, "# ERR: Format message failed:  {error code: %ld}\n",
-			GetLastError());
+		fprintf(stderr, "# ERR: '%s': {error code: %d}\n", msg, err);
 	}
 }
 #else
@@ -1672,12 +1696,6 @@ xnvme_cli_assign_arg(struct xnvme_cli *cli, struct xnvme_cli_opt_attr *opt_attr,
 	case XNVME_CLI_OPT_DIRECT:
 		args->direct = true;
 		break;
-	case XNVME_CLI_OPT_P2P_CQ_MIRROR:
-		args->p2p_cq_mirror = true;
-		break;
-	case XNVME_CLI_OPT_SQ_HOSTMEM:
-		args->sq_hostmem = true;
-		break;
 	case XNVME_CLI_OPT_BUF_HOST_BOUNCE:
 		args->buf_host_bounce = true;
 		break;
@@ -1753,9 +1771,6 @@ xnvme_cli_assign_arg(struct xnvme_cli *cli, struct xnvme_cli_opt_attr *opt_attr,
 	case XNVME_CLI_OPT_HOST_HEAP_SIZE:
 		args->host_heap_size = num;
 		break;
-	case XNVME_CLI_OPT_DEVICE_HEAP_SIZE:
-		args->device_heap_size = num;
-		break;
 	case XNVME_CLI_OPT_MAIN_CORE:
 		args->main_core = arg ? num : 0;
 		break;
@@ -1765,8 +1780,32 @@ xnvme_cli_assign_arg(struct xnvme_cli *cli, struct xnvme_cli_opt_attr *opt_attr,
 	case XNVME_CLI_OPT_IOVA_MODE:
 		args->iova_mode = arg ? arg : "INVALID_INPUT";
 		break;
+	case XNVME_CLI_OPT_DMABUF_MAP:
+		args->dmabuf_map = arg ? arg : "INVALID_INPUT";
+		break;
 	case XNVME_CLI_OPT_GPU_ID:
 		args->gpu_id = num;
+		break;
+	case XNVME_CLI_OPT_DMABUF_FD:
+		if (num > INT_MAX) {
+			errno = EINVAL;
+			xnvme_cli_perr("--dmabuf-fd is a file descriptor, at most INT_MAX",
+				       -EINVAL);
+			return -1;
+		}
+		args->dmabuf_fd = (int)num;
+		break;
+	case XNVME_CLI_OPT_DMABUF_KIND:
+		args->dmabuf_kind = arg;
+		break;
+	case XNVME_CLI_OPT_DMABUF_OWNER:
+		args->dmabuf_owner = arg;
+		break;
+	case XNVME_CLI_OPT_MIB:
+		args->mib = arg;
+		break;
+	case XNVME_CLI_OPT_HUGE:
+		args->huge = arg;
 		break;
 	case XNVME_CLI_OPT_USE_CMB_SQS:
 		args->use_cmb_sqs = arg ? num : 0;
@@ -1903,6 +1942,9 @@ xnvme_cli_assign_arg(struct xnvme_cli *cli, struct xnvme_cli_opt_attr *opt_attr,
 		break;
 	case XNVME_CLI_OPT_RUNTIME:
 		args->runtime = num;
+		break;
+	case XNVME_CLI_OPT_PACE_NS:
+		args->pace_ns = num;
 		break;
 	case XNVME_CLI_OPT_REPORT_FREQ:
 		args->report_freq = fnum;
@@ -2340,36 +2382,36 @@ xnvme_cli_uri_parse(const char *arg, char *uri, size_t uri_nbytes, uint32_t *nsi
 	return 1;
 }
 
-static struct xnvme_dev *
-_dev_open(const char *arg, const struct xnvme_opts *opts)
+static int
+_dev_open(const char *arg, const struct xnvme_opts *opts, struct xnvme_dev **dev)
 {
 	struct xnvme_opts dev_opts = *opts;
 	char uri[XNVME_IDENT_URI_LEN];
-	const struct xnvme_spec_idfy_ns *ns;
-	struct xnvme_dev *dev;
+	const struct xnvme_spec_nvm_identify_namespace *ns;
 	int named;
+	int err;
 
+	*dev = NULL;
 	named = xnvme_cli_uri_parse(arg, uri, sizeof(uri), &dev_opts.nsid);
 	if (named < 0) {
 		xnvme_cli_perr("expected <uri> or <uri>/?nsid=<nsid>", named);
-		errno = -named;
-		return NULL;
+		return named;
 	}
 
-	dev = xnvme_dev_open(uri, &dev_opts);
-	if (!dev || !named) {
-		return dev;
+	err = xnvme_dev_open_uri(uri, &dev_opts, dev);
+	if (err || !named) {
+		return err;
 	}
 
-	ns = xnvme_dev_get_ns(dev);
+	ns = xnvme_dev_get_ns(*dev);
 	if (!ns || !ns->nsze) {
 		xnvme_cli_pinf("namespace %u is not active on '%s'", dev_opts.nsid, uri);
-		xnvme_dev_close(dev);
-		errno = ENODEV;
-		return NULL;
+		xnvme_dev_close(*dev);
+		*dev = NULL;
+		return -ENODEV;
 	}
 
-	return dev;
+	return 0;
 }
 
 int
@@ -2460,10 +2502,9 @@ xnvme_cli_run(struct xnvme_cli *cli, int argc, char **argv, int opts)
 			return -1;
 		}
 
-		cli->args.dev = _dev_open(cli->args.uri, &opts);
-		if (!cli->args.dev) {
-			err = -errno;
-			xnvme_cli_perr("xnvme_dev_open()", err);
+		err = _dev_open(cli->args.uri, &opts, &cli->args.dev);
+		if (err) {
+			xnvme_cli_perr("xnvme_dev_open_uri()", err);
 			return -1;
 		}
 	}
@@ -2499,11 +2540,10 @@ xnvme_cli_dev_open_multi(const char **uris, int count, struct xnvme_opts *opts,
 	}
 
 	for (int i = 0; i < count; i++) {
-		opened[i] = _dev_open(uris[i], opts);
-		if (!opened[i]) {
-			err = errno ? -errno : -EIO;
-			XNVME_DEBUG("FAILED: xnvme_dev_open(%s)", uris[i]);
-			xnvme_cli_perr("xnvme_dev_open()", err);
+		err = _dev_open(uris[i], opts, &opened[i]);
+		if (err) {
+			XNVME_DEBUG("FAILED: xnvme_dev_open_uri(%s)", uris[i]);
+			xnvme_cli_perr("xnvme_dev_open_uri()", err);
 			xnvme_cli_dev_close_multi(opened, i);
 			return err;
 		}
@@ -2530,11 +2570,46 @@ xnvme_cli_dev_close_multi(struct xnvme_dev **devs, int count)
 int
 xnvme_cli_to_opts(const struct xnvme_cli *cli, struct xnvme_opts *opts)
 {
-	opts->be = cli->given[XNVME_CLI_OPT_BE] ? cli->args.be : opts->be;
-	opts->mem = cli->given[XNVME_CLI_OPT_MEM] ? cli->args.mem : opts->mem;
-	opts->sync = cli->given[XNVME_CLI_OPT_SYNC] ? cli->args.sync : opts->sync;
-	opts->async = cli->given[XNVME_CLI_OPT_ASYNC] ? cli->args.async : opts->async;
-	opts->admin = cli->given[XNVME_CLI_OPT_ADMIN] ? cli->args.admin : opts->admin;
+	const struct {
+		enum xnvme_cli_opt opt;
+		const char *name;
+		const char *src;
+		char *dst;
+		size_t nbytes;
+	} strs[] = {
+		{XNVME_CLI_OPT_BE, "be", cli->args.be, opts->be, sizeof(opts->be)},
+		{XNVME_CLI_OPT_MEM, "mem", cli->args.mem, opts->mem, sizeof(opts->mem)},
+		{XNVME_CLI_OPT_SYNC, "sync", cli->args.sync, opts->sync, sizeof(opts->sync)},
+		{XNVME_CLI_OPT_ASYNC, "async", cli->args.async, opts->async, sizeof(opts->async)},
+		{XNVME_CLI_OPT_ADMIN, "admin", cli->args.admin, opts->admin, sizeof(opts->admin)},
+		{XNVME_CLI_OPT_CORE_MASK, "core_mask", cli->args.core_mask, opts->core_mask,
+		 sizeof(opts->core_mask)},
+		{XNVME_CLI_OPT_IOVA_MODE, "iova_mode", cli->args.iova_mode, opts->iova_mode,
+		 sizeof(opts->iova_mode)},
+		{XNVME_CLI_OPT_DMABUF_MAP, "dmabuf_map", cli->args.dmabuf_map, opts->dmabuf_map,
+		 sizeof(opts->dmabuf_map)},
+		{XNVME_CLI_OPT_ADRFAM, "adrfam", cli->args.adrfam, opts->adrfam,
+		 sizeof(opts->adrfam)},
+		{XNVME_CLI_OPT_SUBNQN, "subnqn", cli->args.subnqn, opts->subnqn,
+		 sizeof(opts->subnqn)},
+		{XNVME_CLI_OPT_HOSTNQN, "hostnqn", cli->args.hostnqn, opts->hostnqn,
+		 sizeof(opts->hostnqn)},
+	};
+
+	for (size_t i = 0; i < sizeof(strs) / sizeof(*strs); ++i) {
+		int len;
+
+		if (!cli->given[strs[i].opt]) {
+			continue;
+		}
+		len = snprintf(strs[i].dst, strs[i].nbytes, "%s", strs[i].src);
+		if (len < 0 || (size_t)len >= strs[i].nbytes) {
+			fprintf(stderr, "# ERR: --%s is longer than its %zu bytes\n", strs[i].name,
+				strs[i].nbytes - 1);
+			errno = EINVAL;
+			return -EINVAL;
+		}
+	}
 
 	opts->nsid = cli->given[XNVME_CLI_OPT_DEV_NSID] ? cli->args.dev_nsid : opts->nsid;
 
@@ -2589,19 +2664,8 @@ xnvme_cli_to_opts(const struct xnvme_cli *cli, struct xnvme_opts *opts)
 	}
 	opts->host_heap_size = cli->given[XNVME_CLI_OPT_HOST_HEAP_SIZE] ? cli->args.host_heap_size
 									: opts->host_heap_size;
-	opts->device_heap_size = cli->given[XNVME_CLI_OPT_DEVICE_HEAP_SIZE]
-					 ? cli->args.device_heap_size
-					 : opts->device_heap_size;
 	opts->main_core =
 		cli->given[XNVME_CLI_OPT_MAIN_CORE] ? cli->args.main_core : opts->main_core;
-	opts->core_mask =
-		cli->given[XNVME_CLI_OPT_CORE_MASK] ? cli->args.core_mask : opts->core_mask;
-	opts->iova_mode =
-		cli->given[XNVME_CLI_OPT_IOVA_MODE] ? cli->args.iova_mode : opts->iova_mode;
-	opts->gpu_id = cli->given[XNVME_CLI_OPT_GPU_ID] ? cli->args.gpu_id : opts->gpu_id;
-	opts->adrfam = cli->given[XNVME_CLI_OPT_ADRFAM] ? cli->args.adrfam : opts->adrfam;
-	opts->subnqn = cli->given[XNVME_CLI_OPT_SUBNQN] ? cli->args.subnqn : opts->subnqn;
-	opts->hostnqn = cli->given[XNVME_CLI_OPT_HOSTNQN] ? cli->args.hostnqn : opts->hostnqn;
 
 	return 0;
 }

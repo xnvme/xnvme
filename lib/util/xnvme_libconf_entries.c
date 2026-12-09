@@ -60,12 +60,6 @@ static const char *g_libconf_strings[] = {
 #ifdef XNVME_BE_UPCIE_ENABLED
 	"conf: XNVME_BE_UPCIE_ENABLED",
 #endif
-#ifdef XNVME_BE_UPCIE_CUDA_ENABLED
-	"conf: XNVME_BE_UPCIE_CUDA_ENABLED",
-#endif
-#ifdef XNVME_BE_UPCIE_HIP_ENABLED
-	"conf: XNVME_BE_UPCIE_HIP_ENABLED",
-#endif
 #ifdef XNVME_BE_LIBURING_DMABUF_ENABLED
 	"conf: XNVME_BE_LIBURING_DMABUF_ENABLED",
 #endif

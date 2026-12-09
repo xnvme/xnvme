@@ -62,12 +62,11 @@ C: API
     output argument rather than returning one, as
     ``xnvme_opts_set_defaults(&opts)`` does: a structure by value is
     simple in C, but not over FFI
-  - A function replaced for any of these keeps working, as a ``static
-    inline`` in ``libxnvme_compat.h`` calling its replacement, and in a
-    debug build warning that it is deprecated, until a later release
-    removes it; a renamed type keeps its old name there as a ``#define``,
-    unless the rename turns a ``struct`` into a ``union``, which no alias
-    can bridge
+  - A function or type replaced for any of these is removed in the same
+    change. xNVMe keeps no compatibility layer: its one purpose would be to
+    spare projects such as fio's xNVMe engine and SPDK's ``bdev_xnvme`` from
+    changes, and a header cannot do that once the types they use change, so
+    those projects get a port instead
   - Who owns the memory decides the signature. Memory the caller owns is
     filled through an output argument, with 0 or negative ``errno``
     returned, as ``xnvme_dev_get_cmd_ctx(dev, &ctx)`` does. Memory the
@@ -81,13 +80,12 @@ C: API
   a call made while another thread uses the same device, queue or buffer for
   I/O is not covered
 
-  - ``xnvme_dev_open()``, ``xnvme_dev_close()``, ``xnvme_enumerate()``,
+  - ``xnvme_dev_open_uri()``, ``xnvme_dev_close()``, ``xnvme_enumerate()``,
     ``xnvme_queue_init()``, ``xnvme_queue_term()``, ``xnvme_buf_alloc()``,
     ``xnvme_buf_realloc()``, ``xnvme_buf_free()``, their ``xnvme_buf_phys_*()``
     variants, ``xnvme_buf_vtophys()``, ``xnvme_buf_register()``,
-    ``xnvme_buf_unregister()``, ``xnvme_cuda_queue_create()`` and
-    ``xnvme_cuda_queue_destroy()``; one process-wide lock serialises them
-    (``lib/util/xnvme_lock.c``)
+    ``xnvme_buf_register_dmabuf()`` and ``xnvme_buf_unregister()``; one
+    process-wide lock serialises them (``lib/util/xnvme_lock.c``)
   - A queue, and the command contexts drawn from it, belongs to one thread at a
     time, and so do a device's synchronous and admin command paths
   - The device getters that identify the device on first use, such as
@@ -116,28 +114,29 @@ C: API
 C: Fields of bits
 -----------------
 
-A field of bits in a structure of the specification, such as ``flbas`` of
-the Identify Namespace data, is an integer of the width the specification
-gives it, not a C bit-field, whose layout is the compiler's choice. The
-integer is named as the specification names the field, such as ``status``
-of the Completion Queue Entry, not by a placeholder such as ``val``.
+The definitions of the NVMe specifications are generated into
+``libxnvme_spec_<doc>.h``, see :ref:`sec-contributing-spec-headers`, and the
+generator names their fields and masks. What follows holds for the
+definitions written by hand, in ``libxnvme_spec.h`` and
+``libxnvme_spec_fs.h``.
 
-Where the specification names only the fields within an integer, each
-narrower than a byte and reached through a mask, the integer is named
-``bits``, such as ``bits`` of the Extended LBA Format. A structure holding
-more than one such integer names each after the fields it holds, such as
-``mxps_nops`` of the power state descriptor, and a byte with a name in common
-use keeps it, such as ``flags`` of a command, as the Linux NVMe driver names
-it. The integer is not wrapped in a structure of its own, unless it is the
-element of an array, which needs a type for its masks to belong to, as
-``struct xnvme_spec_elbaf`` is.
+A field of bits in a structure is an integer of the width the definition
+gives it, not a C bit-field, whose layout is the compiler's choice. The
+integer is named after the field, such as ``caps`` of the file-system
+Identify Controller data, not by a placeholder such as ``val``.
+
+Where only the fields within an integer have names, each narrower than a
+byte and reached through a mask, the integer is named ``bits``. A structure
+holding more than one such integer names each after the fields it holds. The
+integer is not wrapped in a structure of its own, unless it is the element
+of an array, which needs a type for its masks to belong to.
 
 * Each of its fields is named by a mask, a ``#define`` of the bits in their
   place, read and written with ``xnvme_bits_get()`` and ``xnvme_bits_set()``
 * The mask is named ``XNVME_SPEC_<STRUCT>_<FIELD>_<NAME>``: the structure
   without its ``xnvme_spec_`` prefix, the integer, and the name the
-  specification gives the bits, such as
-  ``XNVME_SPEC_IDFY_NS_FLBAS_FORMAT`` for bits 3:0 of ``flbas``
+  bits are given, such as ``XNVME_SPEC_FS_IDFY_CTRLR_CAPS_DIRECT`` for bit 0
+  of ``caps``
 * The masks follow the structure they belong to, in the order of its
   integers, and of the bits within each
 * Each mask has a doc comment saying what the bits are, then where they
@@ -165,7 +164,12 @@ Layout
   ``lib/<group>/xnvme_<topic>.c`` implements ``include/libxnvme_<topic>.h``,
   next to the private headers it shares, ``xnvme_<topic>.h``. The groups are
   the ones the API documentation uses, ``NAMESPACES`` in
-  ``docs/tooling/xnvme_docs/apigen.py``, so a new public header goes in both
+  ``docs/tooling/xnvme_docs/apigen.py``, so a new public header goes in both.
+  Doxygen reads only the headers that ``INPUT`` in ``docs/tooling/doxy.cfg``
+  lists, so a new public header goes there too. ``toolbox/xnvme_cmd_prep.py``
+  writes the preps of every command set into one source file, which goes to
+  ``lib/nvme/xnvme_cmd_prep.c`` and implements the headers
+  ``libxnvme_cmd_prep_<set>.h``
 
   - ``util``: utilities the other groups use: the lock, CRCs, LBA helpers,
     the version and the build configuration
@@ -244,8 +248,8 @@ include path.
 
   - Example: ``g_xnvme_be_liburing_async_ucmd``, in
     ``lib/backend/liburing/xnvme_be_liburing_async_ucmd.c``
-  - Example: ``g_xnvme_be_upcie_dev_cuda``, in
-    ``lib/backend/upcie/xnvme_be_upcie_dev_cuda.c``
+  - Example: ``g_xnvme_be_liburing_dev_dmabuf``, in
+    ``lib/backend/liburing/xnvme_be_liburing_dev_dmabuf.c``
 
 * ``xnvme_be_<dir>_<topic>.c`` holds, and defines no ``struct
   xnvme_be_<interface>``:
@@ -255,10 +259,10 @@ include path.
   - code a file outside the directory uses, so the headers it needs stay in
     the directory, such as ``xnvme_be_linux_uapi.c`` for ``xnvme_libconf.c``
   - a part of one implementation of a hundred lines or more, such as
-    ``xnvme_be_upcie_cplane_serve_conn.c`` and ``xnvme_be_upcie_cplane_share.c``
+    ``xnvme_be_upcie_cplane_serve_mem.c`` and ``xnvme_be_upcie_ipc_serve.c``
     of the cplane server
   - the functions of the public API a backend implements, such as
-    ``xnvme_cuda_queue_create()`` in ``xnvme_be_upcie_cuda_gpu.c``
+    ``xnvme_cplane_serve()`` in ``xnvme_be_upcie_cplane_serve.c``
 
   Code that only one file uses, and that is shorter than that, is ``static``
   in that file
@@ -279,11 +283,11 @@ include path.
 * A function is ``static`` unless another file needs it, and is then named
   ``xnvme_be_<dir>_<function>()`` and declared in ``xnvme_be_<dir>.h``, such
   as ``xnvme_be_posix_sync_cmd_io()``. The exception is a function of the
-  public API that a backend implements, such as ``xnvme_cuda_queue_create()``
+  public API that a backend implements, such as ``xnvme_cplane_serve()``
 * A config is named after the name ``--be`` selects it by, with ``-`` as
   ``_``. One whose parts all come from one directory lives in
   ``lib/backend/<dir>/xnvme_be_<dir>_configs.c`` as ``g_xnvme_be_<name>``,
-  such as ``g_xnvme_be_spdk`` and ``g_xnvme_be_upcie_cuda``. One that combines
+  such as ``g_xnvme_be_spdk`` and ``g_xnvme_be_upcie``. One that combines
   directories lives with the platform that offers it, in
   ``lib/platform/<os>/xnvme_platform_<os>_configs.c``, as
   ``g_xnvme_platform_<os>_<name>``, such as
@@ -339,7 +343,8 @@ Where new code goes
 
 1. Part of the public API: ``lib/<group>/xnvme_<topic>.c``, declared in
    ``include/libxnvme_<topic>.h``, with ``xnvme_<topic>`` added to the same
-   group in ``NAMESPACES``
+   group in ``NAMESPACES`` and the header to ``INPUT`` in
+   ``docs/tooling/doxy.cfg``
 2. A new library or mechanism: a new directory, ``lib/backend/<name>/``, with
    its header, its state header, one file per implementation, a
    ``meson.build`` adding its sources and include directory, its option
@@ -353,3 +358,27 @@ Where new code goes
    ``xnvme_platform_<os>_configs.c``, listed in ``.backends`` of the
    platform's ``struct xnvme_platform`` in ``xnvme_platform_<os>.c`` and
    declared in ``xnvme_be_registry.h``
+
+C: Unit tests
+-------------
+
+A unit test checks code that ``libxnvme`` does not export: a backend's
+implementation, the private headers of ``lib/``, or a driver a backend
+includes. It needs no device and runs in ``meson test``, in the suite
+``unit``, which the Linux builds of CI run.
+
+* A unit test is one file, ``tests/unit/<topic>.c``, named by what it
+  checks, and listed in ``unit_tests`` in ``tests/unit/meson.build``
+* It is linked against the static ``libxnvme``, not the shared one, whose
+  version script hides every symbol ``libxnvme.map`` does not list. It
+  includes the private headers by their basename, as ``lib/`` does
+* It checks with ``XNVME_UNIT_CHECK()`` of ``tests/unit/xnvme_unit.h`` and
+  returns ``xnvme_unit_result()`` from ``main()``, or ``XNVME_UNIT_SKIP``
+  when the host lacks what it needs
+* A test of a backend directory is listed under the condition that builds
+  the directory, ``XNVME_BE_<DIR>_ENABLED``, so a platform without it still
+  configures
+* A device is replaced by host memory: a BAR in an anonymous mapping, a
+  configuration space in a memfd, and, where a register must change while
+  the code under test waits on it, a thread that plays the device
+* What needs a device, an IOMMU or a kernel driver stays in the cijoe tests

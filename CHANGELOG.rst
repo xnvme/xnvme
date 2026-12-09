@@ -18,6 +18,147 @@ Known Issues
 
 See the file named ``ISSUES.rst`` in the root of the repository.
 
+Unreleased
+----------
+
+The ``upcie-cuda`` and ``upcie-hip`` backends are removed, together with the
+API, options and programs that only they used. CUDA and HIP memory stays
+usable through ``xnvme_buf_register_dmabuf()`` on ``upcie`` and through the
+``io_uring_dmabuf`` backend, and the buffer helpers still reach it through
+the CUDA or HIP runtime. GPU-initiated and GPU-assisted I/O move to
+``libxnvme-cuda``, a library of its own on top of the queues of libxnvme.
+``xnvme_aisio/xnvme_aisio.h`` drives an external queue from code on an
+accelerator; it compiles as C, C++, CUDA, HIP and OpenCL C, without the rest
+of libxnvme.
+
+* API changes
+
+  - ``xnvme_queue_create()`` and ``xnvme_queue_delete()`` are added. The
+    queue is described by ``struct xnvme_queue_opts``: its capacity, the
+    fields ``reap``, ``iopoll`` and ``sqpoll``, and on ``upcie`` the
+    submission queue, completion queue and a CPU-readable copy of the
+    completion queue in memory the caller registered.
+    ``xnvme_queue_init()`` and ``xnvme_queue_term()`` remain while callers
+    move to them
+  - ``struct xnvme_queue_opts`` has ``external`` for a queue pair another
+    device drives. ``xnvme_queue_get_info()`` describes a queue of any
+    backend in a ``struct xnvme_queue_info``: its interface, as an ``enum
+    xnvme_queue_iface``, its capacity and options, and, on upcie, the NVMe
+    queue pair laid out as uPCIe's ``struct nvme_qpair_info`` and the
+    controller's CAP, VS and CSTS as read at the call. For an
+    external queue it also describes the queue memory and the page of
+    doorbells in a ``struct xnvme_mem_info`` each, laid out as uPCIe's
+    ``struct upcie_mem_info``, with the dma-buf another device imports them
+    from. The three structs and their enums are in ``libxnvme_queue_info.h``,
+    which compiles on its own as C, C++, CUDA, HIP and OpenCL C
+  - ``xnvme_buf_register_dmabuf()`` takes the dma-buf as a ``struct
+    xnvme_mem_info``: its descriptor, address and size, whether it holds host
+    memory or the memory of a device, and the PCI address of that device,
+    which the description of a queue in the dma-buf gives
+  - ``enum xnvme_queue_opts`` is renamed ``enum xnvme_queue_flags``, since
+    the struct takes the name; the constants keep their names and values
+  - ``libxnvme_cuda.h`` is removed from libxnvme, with
+    ``xnvme_cuda_queue_create()`` and ``xnvme_cuda_queue_destroy()``.
+    ``libxnvme-cuda`` provides ``xnvme_cuda_queue_create()`` with another
+    signature, without the options, and ``xnvme_cuda_queue_delete()``
+  - ``XNVME_QUEUE_P2P_CQ_MIRROR`` and ``XNVME_QUEUE_SQ_HOSTMEM`` are removed;
+    ``XNVME_QUEUE_IOPOLL``, ``XNVME_QUEUE_SQPOLL`` and ``XNVME_QUEUE_REAP``
+    keep their values
+  - ``struct xnvme_opts`` no longer has the fields ``device_heap_size`` and
+    ``gpu_id``
+  - ``xnvme_dev_event_fd()`` and ``xnvme_dev_event_get()`` are added. They
+    give the events of the controller of a device as a ``struct
+    xnvme_dev_event``: an Asynchronous Event Request completion with the log
+    page it names, or the removal or failure of the controller. The descriptor is readable while an event waits.
+    On ``upcie`` a client of ``xnvme homi serve`` takes the events the
+    server sends; other backends return ``-ENOSYS``
+
+* Backends
+
+  - The ``upcie-cuda`` and ``upcie-hip`` backends are removed
+  - ``xnvme homi serve`` and its clients on ``upcie`` speak uPCIe's device
+    server protocol, ``upcie_ipc``, at ``/tmp/xnvme-homi-<id>-upcie.sock``.
+    The ``nvme_cplane`` protocol and its socket
+    ``/tmp/xnvme-homi-<id>.sock`` are removed, so a client and a server of
+    different xNVMe releases do not connect. ``xnvme_cplane_server_alive()``,
+    ``xnvme_cplane_get_info()`` and ``xnvme_cplane_get_ctrlr_info()`` keep
+    their signatures and ask the server's status over ``upcie_ipc``
+  - A value the caller leaves in ``opts.spdk_fabrics`` no longer caps the
+    MDTS of the device geometry at 16 KiB. The device's copy of the options
+    starts with the field at zero, and the ``spdk`` backend sets it at every
+    open, also of a controller it reuses
+  - ``struct xnvme_opts`` has ``dmabuf_map``, which sets how a process that
+    serves controllers behind an iommufd maps a client's dma-buf:
+    ``"auto"`` tries ``IOMMU_IOAS_MAP_FILE`` and then the ``dmabuf_import``
+    and ``iommu_map_pa`` modules, ``"map_file"`` and ``"map_pa"`` take one
+    of them only. Opening a controller that is not behind an iommufd with
+    ``"map_file"`` or ``"map_pa"`` returns ``-EINVAL``, and ``"map_pa"``
+    returns ``-ENOTSUP`` in a build without the modules' headers,
+    ``<linux/dmabuf_import.h>`` and ``<linux/iommu_map_pa.h>``
+  - ``xnvme homi serve`` exports the memory buffer of a controller with a
+    CMB to a client that asks for it with ``DEVICE_REGION_EXPORT``, as a
+    dma-buf, in addition to the doorbells
+  - ``xnvme homi serve`` keeps an Asynchronous Event Request in flight on
+    each controller, with the SMART / Health critical warnings and the
+    notices of OAES enabled, and sends each event, with the log page it
+    names, to the clients attached to the controller as the notice
+    ``NVME_IPC_OP_ASYNC_EVENT``
+  - ``xnvme homi serve`` closes a controller whose device is unbound from
+    vfio-pci, at the kernel's request, so the unbind no longer waits for the
+    server to end, and sends ``UPCIE_IPC_DEVICE_EVENT_REMOVED`` to its
+    clients. It marks a controller failed, and sends
+    ``UPCIE_IPC_DEVICE_EVENT_FAILED``, when CSTS reports Controller Fatal
+    Status, or when an admin command does not complete, which before marked
+    it failed without telling the clients
+  - On ``upcie``, a process that opens a controller with ``opts.homi_id``
+    0 serves the controller to itself and sends its commands as a client of
+    ``xnvme homi serve`` does. ``struct xnvme_opts`` has ``homi_owner``,
+    which ``xnvme homi serve`` sets to open its controllers directly; with
+    it set, ``xnvme_queue_init()``, ``xnvme_queue_create()``,
+    ``xnvme_buf_register()`` and ``xnvme_buf_register_dmabuf()`` return
+    ``-ENOTSUP``
+
+* Command line
+
+  - ``xnvme homi serve`` has ``--dmabuf-map auto|map_file|map_pa``, which
+    sets ``opts.dmabuf_map``, and prints the value as ``dmabuf_map`` once
+    it serves
+  - ``xnvme perf-mediate`` is added. ``direct`` and ``mediate`` measure NVMe
+    reads that client threads submit to queue pairs of their own against
+    reads that a server thread checks and submits for them, on controllers
+    on vfio-pci behind an iommufd; ``format`` erases namespace 1 of each
+    controller. It is built on x86_64 with the ``upcie`` backend.
+    ``cijoe/tasks/bench_mediate.yaml`` runs a matrix of measurements
+  - The option ``--pace-ns`` is added to the command-line library, as
+    ``XNVME_CLI_OPT_PACE_NS`` and ``xnvme_cli_args.pace_ns``
+
+  - The options ``--device-heap-size``, ``--p2p-cq-mirror`` and
+    ``--sq-hostmem`` are removed. ``--gpu-id`` is now an option of
+    ``xnvme perf-storage run`` and ``xnvme perf-xfer htod`` only, and no
+    longer sets a field of ``struct xnvme_opts``
+  - ``xnvme perf-storage`` no longer has the subcommands ``cuda-run`` and
+    ``cuda-verify``. ``xnvme perf-xfer``, ``--buf-host-bounce`` and the GPU
+    buffers of ``run`` on ``io_uring_dmabuf`` remain, and are built with
+    ``with-cuda`` or ``with-hip``
+  - The examples ``cuda``, ``cuda-mem-map`` and ``hip-mem-map`` are removed.
+    The examples ``cuda-initiated`` and ``cuda-assisted`` show the two modes
+    of ``libxnvme-cuda``
+
+* Library and build
+
+  - ``libxnvme-cuda`` and its header ``xnvme_cuda.h`` are added, built with
+    ``with-cuda`` where ``nvcc`` is found, with the pkg-config name
+    ``xnvme-cuda``. ``xnvme_cuda_queue_create()`` creates an external queue
+    in VRAM for a CUDA kernel to drive with the functions of
+    ``xnvme_aisio/xnvme_aisio.h``. ``xnvme_cuda_mirror_create()`` fills
+    ``cq`` and ``cq_mirror`` of ``struct xnvme_queue_opts`` for a queue whose
+    completions the controller writes to VRAM and a resident kernel copies to
+    host memory. Both run on ``upcie`` for a controller the process opened
+  - The ``hip_offload_arch`` build option is removed. ``with-cuda`` and
+    ``with-hip`` still enable the CUDA and HIP buffer helpers,
+    ``io_uring_dmabuf`` and the GPU modes of ``xnvme perf-storage`` and
+    ``xnvme perf-xfer``, which need the runtime and no device compiler
+
 v0.8.1
 ------
 

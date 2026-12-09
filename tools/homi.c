@@ -34,12 +34,6 @@
 // buffer the size of the pool even when a single device is held.
 #define HOMI_HEAP_SIZE_SELF_PER_DEV (16ULL * 1024 * 1024)
 
-// The GPU backends allocate a device heap for data buffers, which HOMI never allocates
-// from; only the control structures it does need live on the host heap. Claiming the
-// backend default would take a GiB of VRAM away from the clients. 2MiB is the dma-buf
-// granularity that AMD requires, so it is the smallest heap both GPU backends accept.
-#define HOMI_DEVICE_HEAP_SIZE (2ULL * 1024 * 1024)
-
 #ifndef XNVME_PLATFORM_WINDOWS_ENABLED
 
 static volatile sig_atomic_t stop = 0;
@@ -208,11 +202,15 @@ is_pci_bdf(const char *uri)
 }
 
 static void
-_announce_serving(void *XNVME_UNUSED(arg))
+_announce_serving(void *arg)
 {
+	const char *dmabuf_map = arg;
+
 	xnvme_cli_pinf("HOMI started successfully, use Ctrl+C to stop");
 	xnvme_ver_pr(XNVME_PR_DEF);
 	printf("\n");
+	printf("dmabuf_map: '%s'\n", dmabuf_map);
+	fflush(stdout);
 }
 
 static int
@@ -243,7 +241,21 @@ sub_serve(struct xnvme_cli *cli)
 	 * controllers as their owner and takes the identifier at serve time. */
 	opts.shm_id = (uint32_t)cli->args.homi_id;
 	opts.homi_id = 0;
-	opts.be = cli->args.be;
+	opts.homi_owner = 1;
+	if (cli->args.be) {
+		snprintf(opts.be, sizeof(opts.be), "%s", cli->args.be);
+	}
+	if (cli->args.dmabuf_map) {
+		const char *name = cli->args.dmabuf_map;
+
+		if (strcmp(name, "auto") && strcmp(name, "map_file") && strcmp(name, "map_pa")) {
+			err = -EINVAL;
+			xnvme_cli_perr("Error: --dmabuf-map takes 'auto', 'map_file' or 'map_pa'",
+				       err);
+			return err;
+		}
+		snprintf(opts.dmabuf_map, sizeof(opts.dmabuf_map), "%s", name);
+	}
 	// homi holds whole controllers, not namespaces: nsid=0 gives dtype
 	// XNVME_DEV_TYPE_NVME_CONTROLLER, which lib/cuse/xnvme_cuse.c relies on
 	opts.nsid = 0;
@@ -255,9 +267,6 @@ sub_serve(struct xnvme_cli *cli)
 		cli->args.host_heap_size
 			? cli->args.host_heap_size
 			: (HOMI_HEAP_SIZE_PER_DEV + HOMI_HEAP_SIZE_SELF_PER_DEV) * ndevs;
-	opts.device_heap_size =
-		cli->args.device_heap_size ? cli->args.device_heap_size : HOMI_DEVICE_HEAP_SIZE;
-	opts.gpu_id = cli->given[XNVME_CLI_OPT_GPU_ID] ? cli->args.gpu_id : 0;
 
 	node = bind_to_devices_node(dev_uris, ndevs);
 	if (node >= 0) {
@@ -270,6 +279,12 @@ sub_serve(struct xnvme_cli *cli)
 	err = xnvme_cli_dev_open_multi(dev_uris, ndevs, &opts, &devs);
 	if (err) {
 		xnvme_cli_perr("Failed opening all devices", err);
+		if ((err == -EINVAL) && cli->args.dmabuf_map &&
+		    strcmp(cli->args.dmabuf_map, "auto")) {
+			xnvme_cli_pinf("--dmabuf-map %s needs controllers on vfio-pci behind an "
+				       "iommufd",
+				       cli->args.dmabuf_map);
+		}
 		if (node >= 0) {
 			xnvme_cli_pinf("The heap is bound to NUMA node %d; check it has hugepages",
 				       node);
@@ -321,7 +336,8 @@ sub_serve(struct xnvme_cli *cli)
 	sigprocmask(SIG_SETMASK, &g_orig_sigmask, NULL);
 
 	err = xnvme_cplane_serve(devs, ndevs, (uint32_t)cli->args.homi_id, &stop,
-				 _announce_serving, NULL);
+				 _announce_serving,
+				 (void *)(opts.dmabuf_map[0] ? opts.dmabuf_map : "auto"));
 	if (err == -ENOSYS) {
 		/* A backend that shares its own way, so hold the
 		 * controllers and let it do the sharing. */
@@ -490,8 +506,7 @@ static struct xnvme_cli_sub g_subs[] = {
 			{XNVME_CLI_OPT_ORCH_TITLE, XNVME_CLI_SKIP},
 			{XNVME_CLI_OPT_BE, XNVME_CLI_LOPT},
 			{XNVME_CLI_OPT_HOST_HEAP_SIZE, XNVME_CLI_LOPT},
-			{XNVME_CLI_OPT_DEVICE_HEAP_SIZE, XNVME_CLI_LOPT},
-			{XNVME_CLI_OPT_GPU_ID, XNVME_CLI_LOPT},
+			{XNVME_CLI_OPT_DMABUF_MAP, XNVME_CLI_LOPT},
 			{XNVME_CLI_OPT_NO_CUSE, XNVME_CLI_LFLG},
 		},
 	},

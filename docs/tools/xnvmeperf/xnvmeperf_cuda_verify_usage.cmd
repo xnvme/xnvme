@@ -1,1 +1,0 @@
-xnvme perf cuda-verify --help

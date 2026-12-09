@@ -21,11 +21,12 @@ xnvme info 0000:03:00.0 --be upcie --homi-id 1
 ```
 
 The identifier is `--homi-id`: the number a server listens under and a client
-asks for. **homi** and **xnvmeperf** take that spelling and no other. Tools
-that are not about sharing still accept `--shm_id`, which named this before
-there was a control plane, and it goes on meaning a segment identifier for
-{ref}`sec-backends-spdk`, which hands the value to DPDK. Either spelling sets
-both, so a value given once reaches whichever backend reads it.
+asks for. **homi**, **xnvme perf-storage** and **xnvme perf-buf register**
+take that spelling and no other. Tools that are not about sharing still accept
+`--shm_id`, which named this before there was a control plane, and it goes on
+meaning a segment identifier for {ref}`sec-backends-spdk`, which hands the
+value to DPDK. Either spelling sets both, so a value given once reaches
+whichever backend reads it.
 
 (sec-backends-upcie-cplane-model)=
 ## Process model
@@ -33,7 +34,8 @@ both, so a value given once reaches whichever backend reads it.
 ### Rendezvous
 
 A server listens on a unix socket named for the identifier clients pass,
-`/tmp/xnvme-homi-<homi_id>.sock`. A client derives the same name from
+`/tmp/xnvme-homi-<homi_id>-upcie.sock`, and speaks uPCIe's device server
+protocol, `upcie_ipc`, on it. A client derives the same name from
 `--homi-id` and connects; finding nothing there means nobody is serving that
 identifier, and the open fails with `ENOENT` rather than falling back to a
 runtime of its own, so a process that asked to be served never silently runs
@@ -45,11 +47,14 @@ client process. Every request names the controller it is about, so a client
 using several needs no more than the one connection, and nothing about what a
 server holds has to be encoded in a file name.
 
-Every message carries the version its sender speaks, and a peer speaking
-another one is refused and then let go. Refusing is not enough on its own:
-versions differ because the message does, so a refused peer is waiting for a
-reply of a size the server does not send, and only the socket ending tells it
-so.
+The server answers version negotiation, attachment, region information, heap
+allocations, DMA mappings and status, and the commands of uPCIe's NVMe domain:
+the controller's base, admin commands and I/O queue pairs. A region export of
+BAR0 gives a dma-buf of the doorbells, from `SQ0TDBL` to the end of the page
+holding the last allocated queue's, for a program that drives its queues from
+a device other than the CPU. A connection starts with `UPCIE_IPC_OP_VERSION`,
+and a client refuses a server of another major version. Clients and servers of
+different xNVMe releases are not expected to work together.
 
 A socket rather than a shared segment because a segment cannot carry a file
 descriptor, and under `vfio-pci` a descriptor is the only thing that grants
@@ -57,7 +62,26 @@ access to a device. It is a filesystem path rather than an abstract name
 because an abstract address cannot be reached from another network namespace,
 which a containerised client would need.
 
-### What crosses when a connection is initialised
+### A process without a server
+
+A process that names no server opens each controller as its owner and serves
+it to itself: the same server **homi** runs, inside the process, without a
+socket and without threads of its own. The process then reaches the
+controller through the requests of a client, as a client of **homi** does, so
+the two paths are one. A request completes on the thread that makes it.
+
+An admin command holds every other request of the process until it
+completes, so a Format NVM holds up buffer allocation for as long as the
+format takes.
+
+**homi** opens its controllers with `xnvme_opts.homi_owner` set, which uses
+them directly, as the owner, without serving them to itself. The owner sends
+admin commands and commands on the sync queue pair, which the CUSE sessions of
+**homi** use. Creating a queue and registering memory return `-ENOTSUP` for
+the owner, since every other process reaches its controllers through a
+server.
+
+### What crosses when a client attaches a controller
 
 Descriptors, and offsets into what they describe:
 
@@ -83,14 +107,64 @@ Everything else is a request, because the resources belong to the server:
   the client asks and receives an identifier plus the offsets of its
   submission queue, completion queue and PRP scratch.
 - **Memory.** The heap's allocator is the server's and its free list has no
-  lock, so `xnvme_buf_alloc()` asks for an offset.
+  lock, so the client asks for chunks of the heap, of 2 MiB or of a larger
+  buffer's size, and `xnvme_buf_alloc()` suballocates buffers from them
+  without a request. The server counts a chunk, not a buffer, against its
+  limit of regions per client. A chunk goes back to the server when its last
+  buffer is freed, unless it is a chunk of 2 MiB and the client's only chunk.
 - **Admin commands.** There is one admin queue and it belongs to the server.
   The payload does not travel with the request: the command names an address
   the device can already reach, so an identify lands in the client's own
   buffer and only the command and its completion cross.
   A command the controller refuses has completed, and its status reaches
   the client as it would reach the owning process; only a command that
-  never completed is reported as an error.
+  never completed is reported as an error. The server returns `-EPERM` for
+  the commands that create or delete I/O queues, for Doorbell Buffer Config
+  and for Asynchronous Event Request. A command that does not complete
+  within `NVME_ADMIN_TIMEOUT_MS` marks the controller failed for every
+  client, since a late completion would answer the next command; see
+  **Removal and failure**.
+- **Asynchronous events.** The server enables the SMART / Health critical
+  warnings and the notices the controller reports in OAES, and keeps an
+  Asynchronous Event Request of its own in flight. When it completes, the
+  server reads the log page the event names, so the controller reports
+  that type of event again, submits the request again, and sends the event
+  with the log page to every client attached to the controller, as
+  `NVME_IPC_OP_ASYNC_EVENT`. It reads the log page for Error Information,
+  SMART / Health Information, Firmware Slot Information and the Changed
+  Namespace List; for any other page, the client reads the page itself
+  with an admin command. The notice carries only the bytes of the page
+  that the server read, and a client that agreed to messages shorter than
+  the notice gets the event without the page. A controller's thread takes
+  an event while it runs a client's command, and polls the admin queue
+  every 100 ms while it has none. A client of libxnvme takes the events with
+  `xnvme_dev_event_get()`, and waits for them on the descriptor of
+  `xnvme_dev_event_fd()`. Each controller queues 16 events in the client;
+  an asynchronous event arriving at a full queue is dropped, and a removal,
+  failure or reset is returned once the queue is empty.
+- **Removal and failure.** When the device is unbound from vfio-pci, the
+  kernel asks the server for it with the request interrupt, and the unbind
+  waits until the server closes it. The server shuts the controller down,
+  stops taking requests that name the controller, sends
+  `UPCIE_IPC_DEVICE_EVENT_REMOVED` to the clients attached to it, and closes
+  the device. It frees the queue pairs of clients that are gone, and those
+  of an attached client when the client detaches or disconnects, since the
+  client may write to them until it takes the event. The server marks
+  a controller failed, and sends `UPCIE_IPC_DEVICE_EVENT_FAILED`, when an
+  admin command does not complete, when vfio-pci reports an error, and when
+  CSTS reports Controller Fatal Status or reads as all ones while the
+  controller's thread polls. A client recovers a failed controller with
+  `UPCIE_IPC_OP_DEVICE_RESET`: the server resets the controller, sets it up
+  again, and sends each attached client `NVME_IPC_OP_CTRLR_RESET`; the
+  client's queue pairs are then gone from the controller, and
+  `NVME_IPC_OP_QPAIR_FREE` frees their memory without a delete command. A
+  client of libxnvme takes these events as `XNVME_DEV_EVENT_REMOVED`,
+  `XNVME_DEV_EVENT_FAILED` and `XNVME_DEV_EVENT_RESET`. On a removal or a
+  reset, libxnvme returns `-ENXIO` for a command on a queue the controller
+  no longer has, and completes the commands in flight on it with Command
+  Aborted due to SQ Deletion; on a removal, it also replaces its mapping of
+  BAR0, so the kernel's unbind does not wait for the client to close the
+  device.
 
 ### Threads
 
@@ -113,18 +187,19 @@ the head with no record of who submitted and a submission does not check that
 the answer it takes is its own. One thread draining a queue of pending work is
 what serialises it, so no lock is needed over it.
 
-Two locks are involved. The server's own lock guards the connection table and
-is never held across an admin command. The heap and the admin queues are
-guarded by the library lock, `xnvme_lock()`, as in any process using xNVMe,
-and an admin command holds it for as long as it runs. The reader takes the
-library lock to answer a buffer request, so while a Format runs, the first
-buffer request stops the reader and with it every client of the server, until
-the Format completes.
+Three locks are involved. The server's own lock guards the connection table
+and is never held across an admin command. The library lock, `xnvme_lock()`,
+serialises the admin queue, as in any process using xNVMe, and an admin command
+holds it for as long as it runs. The heap and the controllers' queue
+identifiers have a lock of their own, held only while memory or an identifier
+is taken or given back, so the reader answers a buffer request while a Format
+runs.
 
-Creating and deleting a queue holds both locks, because allocating the memory
-and telling the controller about it are made in one call and the allocation
-is the heap's. So the reader can also be held for a Create or a Delete round
-trip.
+Creating a queue takes the heap lock to allocate the queue's memory and
+identifier, and then the library lock to send the Create commands; deleting a
+queue sends the Delete commands first and frees afterwards. Both happen on the
+controller's thread. Registering client memory takes a lock of its own on the
+reader, so a registration does not wait for an admin command either.
 
 The number of connections a server will hold at once is bounded, and by a
 constant, since nothing about the hardware predicts it: a connection is a
@@ -140,11 +215,9 @@ controller's, so asking for a queue, asking for a buffer and submitting an
 admin command all meet on it, and a request and its reply are two calls that
 must not interleave. The client serialises those so a caller does not have to.
 
-A reply is never waited on. One thread answers every connection, so a client
-that stops reading its replies while carrying on sending requests would stall
-that thread and with it everybody else. The socket buffer holds thousands of
-replies, so nothing but a client that has stopped reading can fill it, and
-such a client is let go.
+A reply is never waited on. One thread answers every connection, so the server
+sends without blocking, and a reply the socket cannot take waits in the
+connection's outbox in upcie-ipc's `upcie_server.h` until the client reads.
 
 ### Liveness
 
@@ -173,7 +246,7 @@ and posting completions while payloads are written into the same 2 MiB page,
 and first-fit will put them there unless the two allocations are kept apart.
 
 A queue whose server has gone completes nothing, so a client watches its
-control socket and gives up on what is in flight once the socket closes and a
+connection and gives up on what is in flight once the socket closes and a
 command timeout has passed. Without that a client drains forever, holding the
 heap it maps and the hugepages behind it.
 
@@ -192,9 +265,9 @@ client maps the same registers a second time through the BAR's sysfs resource,
 which is the only mapping its kernels can be given.
 
 Admission to the socket is therefore the whole of the boundary, and it is a
-coarse one. The server creates the socket for its own user alone and refuses a
-peer whose credentials name another user; a client in turn refuses a server
-that runs as neither root nor the client's user, since the path lies in a
+coarse one. The server admits a peer of its own user as a client, root as an
+observer that may only ask for status, and refuses anybody else; a client in
+turn refuses a server that runs as neither root nor the client's user, since the path lies in a
 directory anyone can write and the client maps what the server hands over. It
 is not quite the whole of what a client needs, either: a GPU
 issuing its own I/O reaches the doorbells through the BAR's sysfs resource
@@ -208,10 +281,9 @@ owns the device.
 
 ### The message names the controller, so the socket does not have to
 
-Every request carries the index of the controller it is about, and a reply to
-a status request at index zero says how many there are, so a client walks the
-range to find the one it wants and matches on the identifier the server
-publishes.
+Every request carries the index of the device it is about, `dev_index`, and
+the reply to `UPCIE_IPC_OP_STATUS` lists every device by its identifier, so a
+client finds the index of the one it wants by matching on that identifier.
 
 The alternative is a socket per controller, and then the file name is the
 addressing. That costs more than it looks: a client has to know what a server
@@ -227,43 +299,40 @@ Under the arrangement this replaced, a server stuck in a poll loop blocked
 nobody, because those were reads of shared memory. That is the price of having
 one place where a policy could be applied and of a record that needs no lock.
 
-### GPU clients
+### Clients with device memory
 
-A GPU client registers its own device memory and the server describes it to
-the controller, so I/O a client submits from the host reaches VRAM under
-either attachment mode. Behind an IOMMU that description cannot come from
-mapping the dma-buf, since `IOMMU_IOAS_MAP_FILE` does not accept one exported
-by CUDA or HIP; it is installed from the physical addresses behind it instead,
-by the server here and by a process that opened the controller for itself.
-A region registered again, for another controller, is handed the description
-it already has, so the addresses a client resolves through do not change.
-The heap is registered this way when the client opens the controller, and a
-buffer the client allocated itself the same way when it hands it to
-`xnvme_buf_register()`: one registration per buffer and controller, given back
-on `xnvme_buf_unregister()` or with the connection. HIP exports nothing smaller
-than the buffer object a buffer lies in, so there it is one registration per
-object and controller, counted for the buffers in it.
+A client registers a dma-buf, for example of GPU memory, with
+`xnvme_buf_register_dmabuf()`, describing it in a `struct xnvme_mem_info`, and
+the server describes it to the controller, so I/O a client submits from the
+host reaches that memory under either attachment mode. Behind an IOMMU, a
+dma-buf that `IOMMU_IOAS_MAP_FILE` accepts, such as one a vfio-pci device
+exports, is mapped with it. One exported by a GPU runtime is not accepted, and
+its description is installed from the physical addresses behind it instead, by
+the server here and by a process that opened the controller for itself. Either
+way, a dma-buf registered again, for another controller, gets the description
+it already has, so the addresses a client resolves through do not change, and
+it stays mapped until its last registration is unregistered.
+`xnvme homi serve --dmabuf-map` sets which path is taken: `auto`, the default,
+tries `IOMMU_IOAS_MAP_FILE` and then the physical addresses, `map_file` and
+`map_pa` take one of the two only, and a dma-buf the one path does not accept
+fails to register. Without an IOMMU the dma-buf is described by its physical
+addresses, the only path, and the server does not start with `map_file` or
+`map_pa`. Another dma-buf
+of the same memory, exported again, is mapped with `IOMMU_IOAS_MAP_FILE` at
+addresses of its own, so its registration at the same address through another
+controller returns `-EBUSY`. There is one registration per dma-buf and
+controller, given back on `xnvme_buf_unregister()` or with the connection.
 
-A host-driven GPU client can also ask for a queue whose completion queue alone
-lies in a region it registered, which is what `XNVME_QUEUE_P2P_CQ_MIRROR` needs,
-and a GPU-issuing client asks the same way for `XNVME_QUEUE_SQ_HOSTMEM`: the
-submission queue and the PRP scratch stay in the server's heap and the
-controller completes beside the client's data. The server resolves the offset
-through the registration as it does for a queue the GPU issues on, and the
-allocation it returns names a completion queue in its heap that the controller
-never writes; the client mirrors into it. `upcie-cuda` names an offset into the heap it
-registered at open; `upcie-hip` keeps its completion queue in uncached memory
-of its own outside that heap, so it registers that region by itself, whole,
-and names offset zero in it.
+A client can also register the memory buffer of a controller the server holds.
+The server exports a range of the controller's doorbells, and of its CMB where
+CMBLOC and CMBSZ report one, as a dma-buf on `DEVICE_REGION_EXPORT`. Registered
+through another controller, the CMB is a target that controller transfers data
+to and from without host memory in between.
 
-I/O the GPU issues itself needs no server at all: a controller this process
-opened builds the same queue in the same device memory, and only the
-identifier and the admin queue come from somewhere else. It does ask one more
-thing of the platform. The controller's domain is not what decides: it
-translates either way, through the one `vfio-pci` installs for it. The GPU
-stays on its own driver and uses the default domain, and its doorbell writes
-are translated there; where that domain translates, the client installs the
-controller's BAR into it through the `iommu_map_pa` module, served or not,
-since the mapping concerns the GPU's domain and not the controller's owner.
-Without the module the queue is refused; see the GPU IOMMU domain section of
-the CUDA backend page.
+The server also takes a request for a queue whose submission or completion
+queue lies in a region a client registered. It resolves the queue's addresses
+through its own copy of the registration's description, not the one in the
+heap, and returns `-EBUSY` for unregistering memory a queue lies in until the
+queue is freed. The upcie client of xNVMe asks for such a queue when
+`xnvme_queue_create()` is given a placed or an external queue on a controller
+that another process serves.
