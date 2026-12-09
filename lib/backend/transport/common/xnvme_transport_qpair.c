@@ -170,11 +170,8 @@ xnvme_transport_qpair_destroy(struct xnvme_transport_qpair *qpair, struct xnvme_
 	xnvme_transport_req_pool_free(qpair->req_pool);
 	qpair->req_pool = NULL;
 
-	if (qpair->cpl_ring) {
-		// only async qpairs will have this allocated
-		xnvme_transport_cpl_ring_free(qpair->cpl_ring);
-		qpair->cpl_ring = NULL;
-	}
+	xnvme_transport_cpl_ring_free(qpair->cpl_ring);
+	qpair->cpl_ring = NULL;
 
 	// Return the qid to the namespace's qidmap
 	if (ns && qpair->attr.qid) {
