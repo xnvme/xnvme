@@ -836,8 +836,9 @@ _qpair_forget(struct ipc_ctrlr *c, uint32_t qid)
 /*
  * Delete queue pair `qid` of `conn` on the controller; callers run on the controller's thread
  *
- * @return 0, -ENOENT for a qid conn does not hold, -EIO for one whose delete failed before, or
- *         the delete's errno, after which the entry is stuck
+ * @return 0, -ENOENT for a qid conn does not hold, -EIO for one whose delete failed before,
+ *         -ETIMEDOUT for a delete that did not complete, or the delete's errno; after an error the
+ *         entry is stuck
  */
 static int
 _qpair_delete(struct ipc_ctrlr *c, struct upcie_server_conn *conn, uint32_t qid)
@@ -872,8 +873,8 @@ _qpair_delete(struct ipc_ctrlr *c, struct upcie_server_conn *conn, uint32_t qid)
 		return 0;
 	}
 
-	if (err) {
-		_timed_out(err, (uint32_t)(c - g_upcie_ipc_ctrlrs));
+	if (err && _timed_out(err, (uint32_t)(c - g_upcie_ipc_ctrlrs))) {
+		err = -ETIMEDOUT;
 	}
 
 	pthread_mutex_lock(&g_upcie_ipc_lock);
