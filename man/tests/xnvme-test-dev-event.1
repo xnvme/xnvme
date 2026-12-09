@@ -29,6 +29,10 @@ Wait on the descriptor of \fBxnvme_dev_event_fd\fP() for XNVME_DEV_EVENT_REMOVED
 .B
 \fBxnvme-test-dev-event-server-gone\fP(1)
 Register a buffer and create a queue as a client of a server, wait until \fBxnvme_dev_event_get\fP() returns \fB-ENOTCONN\fP, then expect \fB-ENXIO\fP for a read on the queue and on the sync path, and \fBxnvme_buf_unregister\fP() to succeed
+.TP
+.B
+\fBxnvme-test-dev-event-reconnect\fP(1)
+As a client of a server, wait until \fBxnvme_dev_event_get\fP() returns \fB-ENOTCONN\fP, close the device, open it again until a server serves it, then read on the sync path and on a queue
 .RE
 .PP
 
