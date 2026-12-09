@@ -50,7 +50,7 @@ if thread_dep.found()
       pie: get_option('hardening'),
       link_with: xnvmelib,
       install_rpath: xnvmelib_rpath,
-      dependencies: [thread_dep, upcie_dep],
+      dependencies: [thread_dep, upcie_ipc_dep],
       install: true,
       install_dir: xnvme_libexecdir,
     )

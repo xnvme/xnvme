@@ -573,8 +573,8 @@ jobs:
         VERSION: ${{ needs.gates.outputs.version }}
       run: |
         status=0
-        python3 toolbox/xnvme_release.py --archive src/xnvme-src.tar.gz --subprojects upcie,ufuse ${VERSION:+--release} || status=1
-        python3 toolbox/xnvme_release.py --archive fat/xnvme-src.tar.gz --subprojects upcie,ufuse,spdk ${VERSION:+--release} || status=1
+        python3 toolbox/xnvme_release.py --archive src/xnvme-src.tar.gz --subprojects upcie,upcie-ipc,ufuse ${VERSION:+--release} || status=1
+        python3 toolbox/xnvme_release.py --archive fat/xnvme-src.tar.gz --subprojects upcie,upcie-ipc,ufuse,spdk ${VERSION:+--release} || status=1
         exit $status
 
     - name: Check that CONTRIBUTORS.md names the authors since the previous release

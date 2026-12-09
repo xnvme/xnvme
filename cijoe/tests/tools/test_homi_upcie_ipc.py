@@ -2,8 +2,8 @@
 A homi server listens for clients of the uPCIe device server protocol at
 /tmp/xnvme-homi-<id>-upcie.sock, serving its controllers in the order given
 and from one heap. The client here is written from the message layouts in
-uPCIe's upcie_ipc_msg.h, so these cases also check the server against the
-protocol rather than against uPCIe's own client.
+upcie-ipc's upcie_ipc_msg.h, so these cases also check the server against the
+protocol rather than against upcie-ipc's own client.
 """
 
 import base64
