@@ -118,3 +118,53 @@ def test_dmabuf_udmabuf_untranslated(cijoe, device, be_opts, cli_args):
         f"xnvme test dmabuf-udmabuf untranslated {cli_args} --direct 1"
     )
     assert not err, state.output()
+
+
+def _bar_exporter(cijoe, be_opts):
+    """
+    The device labelled 'bar_exporter': its BAR is memory, which vfio-pci
+    exports as a dma-buf. It is not labelled 'pcie', so no HOMI server holds it.
+    """
+
+    if be_opts["be"] != "upcie":
+        pytest.skip(reason="Written for upcie, whose I/O goes through the dma-buf")
+
+    exporter = cijoe_config_get_device(["bar_exporter"])
+    if not exporter:
+        pytest.skip(reason="Configuration has no device labelled: ['bar_exporter']")
+
+    return exporter
+
+
+@xnvme_parametrize(labels=["pcie"], opts=["be"])
+def test_dmabuf_vfio_rw(cijoe, device, be_opts, cli_args):
+    """
+    Writes the namespace from and reads it into a dma-buf of the BAR of the
+    device labelled 'bar_exporter', which vfio-pci exports
+    """
+
+    exporter = _bar_exporter(cijoe, be_opts)
+
+    err, state = cijoe.run(
+        f"xnvme test dmabuf-vfio rw {cli_args} --alt-uri {exporter['uri']}"
+    )
+    assert not err, state.output()
+
+
+@xnvme_parametrize(labels=["pcie"], opts=["be"])
+def test_dmabuf_vfio_close(cijoe, device, be_opts, cli_args):
+    """
+    Reads into a dma-buf of the exporter's BAR after the second controller it
+    was registered through closes
+    """
+
+    exporter = _bar_exporter(cijoe, be_opts)
+    second = cijoe_config_get_device(be_opts["label"] + ["second_ctrlr"])
+    if not second:
+        pytest.skip(reason="Configuration has no device labelled: ['second_ctrlr']")
+
+    err, state = cijoe.run(
+        f"xnvme test dmabuf-vfio close {cli_args}"
+        f" --alt-uri {exporter['uri']},{second['uri']}"
+    )
+    assert not err, state.output()
