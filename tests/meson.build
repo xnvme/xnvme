@@ -42,6 +42,8 @@ tests = {
     ['alloc', ['buf_alloc_free', '1GB', '--count', '31']],
     ['virt_alloc', ['buf_virt_alloc_free', '1GB', '--count', '31']],
     ['alloc_threads', ['buf_alloc_free_threads', '1GB', '--count', '5000']],
+    ['props', ['buf_props', '1GB']],
+    ['helpers', ['buf_helpers', '1GB']],
   ],
   'cli.c': [
     ['optional', ['optional']],
@@ -152,6 +154,15 @@ if conf_data.get('XNVME_BE_LIBURING_ENABLED')
   tests += {'liburing.c': []}
 endif
 
+# Takes the exporting device by its vfio cdev, with uPCIe's vfio-cdev and iommufd helpers
+if is_linux and upcie_dep.found()
+  tests += {'dmabuf_vfio.c': []}
+endif
+
+if is_linux
+  tests += {'dmabuf_udmabuf.c': []}
+endif
+
 tests_exe = {}
 tests_bins = []
 foreach test_source, tests_args : tests
@@ -166,6 +177,7 @@ foreach test_source, tests_args : tests
       [thread_dep]
       + (test_source == 'liburing.c' ? [uring_dep] : [])
       + (test_source == 'map.c' and conf_data.get('XNVME_HIP_ENABLED') ? [hip_dep] : [])
+      + (test_source == 'dmabuf_vfio.c' ? [upcie_dep] : [])
     ),
     install_rpath: xnvmelib_rpath,
     install: true,
@@ -220,3 +232,6 @@ test(
   python3,
   args: [files('pp_header.py'), meson.project_source_root() / 'include'],
 )
+
+# Unit tests of internals, linked against the static libxnvme
+subdir('unit')
