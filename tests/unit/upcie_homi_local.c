@@ -32,12 +32,18 @@
  *   xnvme_be_upcie_ipc_client_event_fd() polls readable while it waits;
  * - DETACH returns -EBUSY while the client holds a queue pair on the controller;
  * - a CSTS with CFS set, or reading all ones, fails the controller;
- * - an admin command or a queue pair create that the controller does not complete within the
- *   admin timeout returns -ETIMEDOUT and fails the controller;
+ * - an admin command, a queue pair create or a queue pair delete that the controller does not
+ *   complete within the admin timeout returns -ETIMEDOUT and fails the controller;
  * - a QPAIR_ALLOC that finds the heap full returns -ENOMEM and keeps nothing;
- * - a client's connect to a socket whose listener never accepts returns EAGAIN;
  * - after a DEVICE_RESET, a client of libxnvme creates its queue pair for synchronous commands
  *   again, and its queues complete what is in flight as aborted;
+ * - DEVICE_RESET sets Bus Master Enable again and gives back the queue pairs of a client that
+ *   went while their delete did not complete;
+ * - the release of a client whose QPAIR_FREE timed out clears Bus Master Enable, also when the
+ *   client's other queue pairs are deleted, and DEVICE_RESET gives back the queue pair, also one
+ *   whose SQ is in a region the client reported; a client that stays frees it after the reset
+ *   without a delete command;
+ * - a client's connect to a socket whose listener never accepts returns EAGAIN;
  * - with the server of xnvme_cplane_serve(), in a child, a DEVICE_RESET is answered to the client
  *   that sent it, also when another client goes whose last command was a DEVICE_RESET;
  * - a controller the kernel asks back gives back the queue pairs its clients held once they
@@ -95,6 +101,8 @@ static struct fake {
 	int watch;      ///< Look at watch_sock at a shutdown, and end once disabled
 	int watch_sock; ///< A client's socket, which the notice of a removal reaches
 	volatile int notice_at_shutdown; ///< Whether watch_sock had a message at CC.SHN; -1 unseen
+	volatile int bme_watch;          ///< At the next disable, look at Bus Master Enable
+	volatile int bme_at_disable;     ///< Bus Master Enable was set when CC.EN cleared
 } g_fake, g_fake2;
 
 #define CFG_COMMAND 4       ///< The offset of the Command register in configuration space
@@ -169,6 +177,11 @@ fake_cc(struct fake *f)
 	uint32_t want = (csts & ~0xDU) | (cc & 0x1) | ((cc & (0x3 << 14)) ? (0x2 << 2) : 0);
 
 	if ((cc & 0x1) != (csts & 0x1)) {
+		/* The server waits for CSTS.RDY to follow, so it has not gone on meanwhile */
+		if (!(cc & 0x1) && f->bme_watch) {
+			f->bme_at_disable = (cfg_command(f) & CFG_COMMAND_BME) != 0;
+			f->bme_watch = 0;
+		}
 		f->head = 0;
 		f->cq_tail = 0;
 		f->phase = 1;
@@ -1035,6 +1048,66 @@ test_qpair_create_timeout(struct upcie_ipc_conn *conn)
 }
 
 /*
+ * In a child process, where no fake completes a command: a QPAIR_FREE whose delete does not
+ * complete returns -ETIMEDOUT, keeps the qid, since the controller may still use the queues, and
+ * fails the controller; a second QPAIR_FREE of it returns -EIO
+ */
+static int
+test_qpair_delete_timeout(struct upcie_ipc_conn *conn)
+{
+	uint32_t qid = 0;
+	int status = 0, err;
+	pid_t pid;
+
+	err = qpair_alloc(conn, &qid);
+	if (err) {
+		printf("FAILED: QPAIR_ALLOC before the delete that times out; err(%d)\n", err);
+		return 1;
+	}
+
+	pid = fork();
+	assert(pid >= 0);
+	if (!pid) {
+		uint64_t before[NVME_QID_BITMAP_WORDS];
+		int again, kept;
+
+		bar0_private();
+
+		int detach;
+
+		memcpy(before, g_fake.ctrl.qids, sizeof(before));
+		memset(&g_events, 0, sizeof(g_events));
+		err = qpair_free(conn, qid);
+		upcie_ipc_conn_alive(conn);
+		again = qpair_free(conn, qid);
+		kept = memcmp(before, g_fake.ctrl.qids, sizeof(before)) == 0;
+		detach = upcie_ipc_conn_detach(conn, 0);
+		if ((err != -ETIMEDOUT) || (again != -EIO) || !kept || (detach != -EBUSY)) {
+			printf("  err(%d) again(%d) qid kept(%d) detach(%d), expected -ETIMEDOUT, "
+			       "-EIO, kept and -EBUSY\n",
+			       err, again, kept, detach);
+		}
+		fflush(stdout);
+		_exit((err != -ETIMEDOUT) || (again != -EIO) || !kept || (detach != -EBUSY) ||
+		      !device_event_is(UPCIE_IPC_DEVICE_EVENT_FAILED));
+	}
+	assert(waitpid(pid, &status, 0) == pid);
+
+	err = qpair_free(conn, qid);
+	if (!WIFEXITED(status) || WEXITSTATUS(status) || err) {
+		printf("FAILED: a queue pair delete that does not complete keeps the qid and "
+		       "fails "
+		       "the controller; free in the parent err(%d)\n",
+		       err);
+		return 1;
+	}
+	printf("PASSED: a queue pair delete that does not complete keeps the qid and fails the "
+	       "controller\n");
+
+	return 0;
+}
+
+/*
  * DMA_MAP of a dma-buf at an IOVA the server chooses returns -EINVAL for an offset into the
  * dma-buf, and an error for a descriptor that is no dma-buf
  */
@@ -1328,6 +1401,170 @@ test_client_queue_after_reset(struct upcie_ipc_conn *conn)
 	return 0;
 }
 
+/*
+ * A client goes while its queue pair's delete does not complete: the release fails, so the base
+ * clears Bus Master Enable and the controller fails. DEVICE_RESET of another client sets Bus
+ * Master Enable again, resets the controller, and gives back the queue pair's qid and memory,
+ * which no client hands back.
+ */
+static int
+test_release_timeout_reset(struct upcie_ipc_conn *conn)
+{
+	uint64_t qids[NVME_QID_BITMAP_WORDS];
+	struct upcie_ipc_conn a = {0}, b = {0};
+	uint64_t used = heap_used();
+	uint32_t qid = 0, again = 0, lost;
+	struct xnvme_dev_event ev = {0};
+	int alloc, stopped, reset, realloc, freed, back, counted;
+
+	/* A client of libxnvme, which counts the reset that takes its queues */
+	g_upcie_rte.self_served = 1;
+	assert(!xnvme_be_upcie_ipc_client_init_connection(0, URI, NULL));
+	g_upcie_rte.self_served = 0;
+	lost = xnvme_be_upcie_ipc_client_lost(0);
+
+	memcpy(qids, g_fake.ctrl.qids, sizeof(qids));
+	connect_attach(&a);
+	alloc = qpair_alloc(&a, &qid);
+	g_fake.mute = 1;
+	xnvme_be_upcie_ipc_serve_disconnect_local(&a);
+	stopped = !(cfg_command(&g_fake) & CFG_COMMAND_BME);
+	g_fake.mute = 0;
+
+	assert(!xnvme_be_upcie_ipc_serve_connect_local(&b));
+	reset = upcie_ipc_conn_device_reset(&b, 0);
+	g_fake.ctrl.base.admin_timeout_ms = ADMIN_TIMEOUT_MS;
+	attach_to(&b, 0);
+	realloc = qpair_alloc(&b, &again);
+	freed = realloc ? realloc : qpair_free(&b, again);
+	xnvme_be_upcie_ipc_serve_disconnect_local(&b);
+	back = (heap_used() == used) && !memcmp(qids, g_fake.ctrl.qids, sizeof(qids));
+	upcie_ipc_conn_alive(conn); ///< Takes the notices of the failure and the reset
+	while (!xnvme_be_upcie_ipc_client_event_get(0, &ev)) {
+	}
+	counted = xnvme_be_upcie_ipc_client_lost(0) == lost + 1;
+	g_upcie_rte.self_served = 1;
+	xnvme_be_upcie_cplane_disconnect();
+	g_upcie_rte.self_served = 0;
+
+	if (alloc || !stopped || reset || realloc || freed || !back || !counted) {
+		printf("FAILED: a release whose delete times out, then DEVICE_RESET; alloc(%d) "
+		       "bus master cleared(%d) reset(%d) alloc after(%d) free(%d) heap used "
+		       "before(%" PRIu64 ") after(%" PRIu64 ") reset counted(%d)\n",
+		       alloc, stopped, reset, realloc, freed, used, heap_used(), counted);
+		cfg_command_set(&g_fake, 0x0006);
+		return 1;
+	}
+	printf("PASSED: DEVICE_RESET after a release whose delete timed out gives back the queue "
+	       "pair\n");
+
+	return 0;
+}
+
+/*
+ * A client goes after a QPAIR_FREE that timed out: the queue pair is stuck, so the controller may
+ * still reach the client's memory, and the release has the base clear Bus Master Enable before it
+ * frees the memory. DEVICE_RESET of another client then gives back the queue pair, and sets Bus
+ * Master Enable only once the controller is disabled, since the memory is freed already.
+ */
+static int
+test_release_after_stuck(struct upcie_ipc_conn *conn)
+{
+	struct upcie_ipc_conn a = {0}, b = {0};
+	uint64_t used = heap_used();
+	uint32_t qid = 0;
+	int alloc, freed, stopped, reset, disabled;
+
+	connect_attach(&a);
+	alloc = qpair_alloc(&a, &qid);
+	g_fake.mute = 1;
+	freed = qpair_free(&a, qid);
+	g_fake.mute = 0;
+	xnvme_be_upcie_ipc_serve_disconnect_local(&a);
+	stopped = !(cfg_command(&g_fake) & CFG_COMMAND_BME);
+
+	assert(!xnvme_be_upcie_ipc_serve_connect_local(&b));
+	g_fake.bme_at_disable = 0;
+	g_fake.bme_watch = 1;
+	reset = upcie_ipc_conn_device_reset(&b, 0);
+	disabled = !g_fake.bme_watch;
+	g_fake.bme_watch = 0;
+	g_fake.ctrl.base.admin_timeout_ms = ADMIN_TIMEOUT_MS;
+	xnvme_be_upcie_ipc_serve_disconnect_local(&b);
+	upcie_ipc_conn_alive(conn); ///< Takes the notices of the failure and the reset
+
+	if (alloc || (freed != -ETIMEDOUT) || !stopped || reset || (heap_used() != used) ||
+	    !disabled || g_fake.bme_at_disable) {
+		printf("FAILED: a release after a QPAIR_FREE that timed out; alloc(%d) free(%d) "
+		       "bus master cleared(%d) reset(%d) heap used before(%" PRIu64
+		       ") after(%" PRIu64 ") disabled(%d) bus master set at the disable(%d)\n",
+		       alloc, freed, stopped, reset, used, heap_used(), disabled,
+		       g_fake.bme_at_disable);
+		cfg_command_set(&g_fake, 0x0006);
+		return 1;
+	}
+	printf("PASSED: a release after a QPAIR_FREE that timed out clears Bus Master Enable\n");
+
+	return 0;
+}
+
+/*
+ * As test_release_after_stuck(), with the SQ of the stuck queue pair in a region the client
+ * reported: the region holds the client's slot after the release, and DEVICE_RESET still gives
+ * back the queue pair and so the region
+ */
+static int
+test_release_after_stuck_placed(struct upcie_ipc_conn *conn)
+{
+	struct upcie_ipc_conn a = {0}, b = {0};
+	struct {
+		struct upcie_ipc_map_report rep;
+		uint64_t page;
+	} r = {0};
+	struct nvme_ipc_qpair_alloc q = {0};
+	uint64_t used = heap_used();
+	int reported, alloc, freed, reset;
+
+	connect_attach(&a);
+	r.rep.hdr.dev_index = 0;
+	r.rep.nbytes = 4096;
+	r.rep.kind = UPCIE_IPC_MAP_KIND_HOST;
+	r.rep.npages = 1;
+	r.rep.page_nbytes = 4096;
+	r.page = 0x100000;
+	reported = upcie_ipc_conn_map_report(&a, &r.rep);
+	q.sq.region = r.rep.region;
+	q.depth = 8;
+	alloc = request_on(&a, 0, &q.hdr, NVME_IPC_OP_QPAIR_ALLOC, sizeof(q));
+	g_fake.mute = 1;
+	freed = qpair_free(&a, q.qpair.qid);
+	g_fake.mute = 0;
+	xnvme_be_upcie_ipc_serve_disconnect_local(&a);
+
+	assert(!xnvme_be_upcie_ipc_serve_connect_local(&b));
+	reset = upcie_ipc_conn_device_reset(&b, 0);
+	g_fake.ctrl.base.admin_timeout_ms = ADMIN_TIMEOUT_MS;
+	xnvme_be_upcie_ipc_serve_disconnect_local(&b);
+	upcie_ipc_conn_alive(conn); ///< Takes the notices of the failure and the reset
+
+	if (reported || alloc || (freed != -ETIMEDOUT) || reset || (heap_used() != used)) {
+		printf("FAILED: DEVICE_RESET after the release of a placed queue pair that timed "
+		       "out; "
+		       "report(%d) alloc(%d) free(%d) reset(%d) heap used before(%" PRIu64
+		       ") after(%" PRIu64 ")\n",
+		       reported, alloc, freed, reset, used, heap_used());
+		cfg_command_set(&g_fake, 0x0006);
+		return 1;
+	}
+	printf("PASSED: DEVICE_RESET gives back a placed queue pair of a client that went\n");
+
+	return 0;
+}
+
+/*
+ * An ADMIN_CMD without a completion returns -ETIMEDOUT and fails the controller. A client of
+ * libxnvme whose queue of events is full takes the failure after the queued events.
+ */
 static int
 test_admin_timeout(struct upcie_ipc_conn *conn)
 {
@@ -1374,6 +1611,101 @@ test_admin_timeout(struct upcie_ipc_conn *conn)
 	}
 	printf("PASSED: an ADMIN_CMD without a completion returns -ETIMEDOUT and fails the "
 	       "controller, and a client with a full queue of events takes the failure last\n");
+
+	return 0;
+}
+
+/*
+ * A client goes holding a queue pair on each controller, the one on controller 0 stuck after its
+ * delete timed out: the release fails, so the base clears Bus Master Enable, although the queue
+ * pair on controller 1 is deleted. DEVICE_RESET sets the controllers up again.
+ */
+static int
+test_release_stuck_and_held(struct upcie_ipc_conn *conn)
+{
+	struct upcie_ipc_conn a = {0}, b = {0};
+	uint64_t used = heap_used();
+	uint32_t qid0 = 0, qid1 = 0;
+	int alloc, freed, stopped, reset0, reset1 = 0;
+
+	connect_attach(&a);
+	attach_to(&a, 1);
+	alloc = qpair_alloc(&a, &qid0);
+	alloc = alloc ? alloc : qpair_alloc_on(&a, 1, &qid1);
+	g_fake.mute = 1;
+	freed = qpair_free(&a, qid0);
+	g_fake.mute = 0;
+	xnvme_be_upcie_ipc_serve_disconnect_local(&a);
+	stopped = !(cfg_command(&g_fake) & CFG_COMMAND_BME);
+
+	assert(!xnvme_be_upcie_ipc_serve_connect_local(&b));
+	reset0 = upcie_ipc_conn_device_reset(&b, 0);
+	g_fake.ctrl.base.admin_timeout_ms = ADMIN_TIMEOUT_MS;
+	if (!(cfg_command(&g_fake2) & CFG_COMMAND_BME)) {
+		reset1 = upcie_ipc_conn_device_reset(&b, 1);
+		g_fake2.ctrl.base.admin_timeout_ms = ADMIN_TIMEOUT_MS;
+	}
+	xnvme_be_upcie_ipc_serve_disconnect_local(&b);
+	upcie_ipc_conn_alive(conn); ///< Takes the notices of the failure and the resets
+
+	if (alloc || (freed != -ETIMEDOUT) || !stopped || reset0 || reset1 ||
+	    (heap_used() != used)) {
+		printf("FAILED: a release with a stuck queue pair and a held one; alloc(%d) "
+		       "free(%d) "
+		       "bus master cleared(%d) reset(%d, %d) heap used before(%" PRIu64
+		       ") after(%" PRIu64 ")\n",
+		       alloc, freed, stopped, reset0, reset1, used, heap_used());
+		cfg_command_set(&g_fake, 0x0006);
+		cfg_command_set(&g_fake2, 0x0006);
+		return 1;
+	}
+	printf("PASSED: a release with a stuck queue pair fails also when another one is "
+	       "deleted\n");
+
+	return 0;
+}
+
+/*
+ * A client's QPAIR_FREE times out and the client stays: another client's DEVICE_RESET loses the
+ * queue pair, and the client's QPAIR_FREE then frees it without a delete command
+ */
+static int
+test_reset_stuck_attached(struct upcie_ipc_conn *conn)
+{
+	struct upcie_ipc_conn a = {0}, b = {0};
+	uint64_t used = heap_used();
+	uint32_t qid = 0, before;
+	int alloc, timed_out, reset, freed, deleted = 0;
+
+	connect_attach(&a);
+	alloc = qpair_alloc(&a, &qid);
+	g_fake.mute = 1;
+	timed_out = qpair_free(&a, qid) == -ETIMEDOUT;
+	g_fake.mute = 0;
+
+	assert(!xnvme_be_upcie_ipc_serve_connect_local(&b));
+	reset = upcie_ipc_conn_device_reset(&b, 0);
+	g_fake.ctrl.base.admin_timeout_ms = ADMIN_TIMEOUT_MS;
+	xnvme_be_upcie_ipc_serve_disconnect_local(&b);
+	upcie_ipc_conn_alive(&a);
+
+	before = __atomic_load_n(&g_fake.nopcs, __ATOMIC_ACQUIRE);
+	freed = qpair_free(&a, qid);
+	for (uint32_t i = before; i < __atomic_load_n(&g_fake.nopcs, __ATOMIC_ACQUIRE); ++i) {
+		deleted += (g_fake.opcs[i] == 0x00) || (g_fake.opcs[i] == 0x04);
+	}
+	xnvme_be_upcie_ipc_serve_disconnect_local(&a);
+	upcie_ipc_conn_alive(conn);
+
+	if (alloc || !timed_out || reset || freed || deleted || (heap_used() != used)) {
+		printf("FAILED: QPAIR_FREE of a stuck queue pair a reset lost; alloc(%d) timed "
+		       "out(%d) reset(%d) free(%d) deletes(%d) heap used before(%" PRIu64
+		       ") after(%" PRIu64 ")\n",
+		       alloc, timed_out, reset, freed, deleted, used, heap_used());
+		return 1;
+	}
+	printf("PASSED: QPAIR_FREE of a stuck queue pair that a reset lost frees it without a "
+	       "delete\n");
 
 	return 0;
 }
@@ -1877,9 +2209,15 @@ main(void)
 	failed += test_client_attach_undone();
 	failed += test_csts_fatal(&conn);
 	failed += test_qpair_create_timeout(&conn);
+	failed += test_qpair_delete_timeout(&conn);
 	failed += test_reset(&conn);
 	failed += test_client_sync_after_reset(&conn);
 	failed += test_client_queue_after_reset(&conn);
+	failed += test_release_timeout_reset(&conn);
+	failed += test_release_after_stuck(&conn);
+	failed += test_release_after_stuck_placed(&conn);
+	failed += test_release_stuck_and_held(&conn);
+	failed += test_reset_stuck_attached(&conn);
 	// The controller is failed after it, for every client
 	failed += test_admin_timeout(&conn);
 	// Last: they stop the fakes and remove the controllers
