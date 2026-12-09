@@ -4,7 +4,7 @@
 
 [wrap-git]
 url = https://github.com/safl/upcie.git
-revision = v0.13.1
+revision = d98f2054eb55e79e94849cf780075e9f0c5af409
 depth = 1
 
 [provide]
