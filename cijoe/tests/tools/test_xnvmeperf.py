@@ -190,6 +190,24 @@ def test_verify_gpu_metadata(cijoe, device, be_opts, cli_args):
 
 
 @xnvme_parametrize(labels=["pcie", "nvm"], opts=["be"])
+def test_cuda_verify(cijoe, device, be_opts, cli_args):
+    """A CUDA kernel writes an LBA-stamped pattern and reads back the same data"""
+
+    if be_opts["be"] != "upcie-cuda":
+        pytest.skip(reason="cuda-verify drives GPU-resident queues of upcie-cuda")
+
+    homi_id = get_homi_id()
+    homi_arg = f"--homi-id {homi_id}" if homi_id else ""
+
+    err, state = cijoe.run(
+        f"xnvme perf cuda-verify --iosize 4096 --qdepth 32 --nqueues 2"
+        f" {homi_arg} {device['uri']}"
+    )
+    assert not err, state.output()
+    assert " 0 mismatches" in state.output(), state.output()
+
+
+@xnvme_parametrize(labels=["pcie", "nvm"], opts=["be"])
 def test_run_qdepth_past_the_pool_is_refused(cijoe, device, be_opts, cli_args):
     """A queue deeper than the 1024 commands uPCIe tracks per queue is refused"""
 
