@@ -223,6 +223,47 @@ xnvme_hip_reap_cid(struct xnvme_hip_queue *qp, int timeout_ms, struct xnvme_spec
 }
 
 /**
+ * Reap the completion queue entry 'offset' entries from the head, once it is posted
+ *
+ * Unlike xnvme_hip_reap_cid(), this takes the entry by its position, whichever command it
+ * completes, which suits a caller that counts completions rather than matching them. It does
+ * **not** increment the head-pointer or write the head to the cq-doorbell.
+ *
+ * @param qp Pointer to the NVMe queue pair to reap completion from
+ * @param timeout_ms Timeout in milliseconds; none on a GPU that reports no wall clock rate
+ * @param cpl The completion, on success
+ * @param offset Which entry to reap, counted from the head
+ *
+ * @return 0 on success, -EAGAIN on timeout
+ */
+static inline __device__ int
+xnvme_hip_reap_at_i(struct xnvme_hip_queue *qp, int timeout_ms, struct xnvme_spec_cqe *cpl,
+		    uint16_t offset)
+{
+	volatile struct xnvme_spec_cqe *cq = (volatile struct xnvme_spec_cqe *)qp->cq;
+	uint32_t index                     = (uint32_t)qp->head + offset;
+	// An entry past the wrap is posted with the phase tag of the next pass
+	uint8_t phase     = (index >= qp->depth) ? (qp->phase ^ 1) : qp->phase;
+	uint64_t deadline = wall_clock64() + (uint64_t)timeout_ms * qp->ticks_per_ms;
+	volatile struct xnvme_spec_cqe *cqe = &cq[index % qp->depth];
+
+	while (xnvme_hip_bits_get(cqe->status, XNVME_SPEC_CQE_STATUS_P) != phase) {
+		if (qp->ticks_per_ms && (wall_clock64() > deadline)) {
+			return -EAGAIN;
+		}
+	}
+	{
+		const volatile uint64_t *src = (const volatile uint64_t *)cqe;
+		uint64_t *dst                = (uint64_t *)cpl;
+
+		dst[0] = src[0];
+		dst[1] = src[1];
+	}
+
+	return 0;
+}
+
+/**
  * Update the completion queue head and head doorbell
  *
  * This function updates the head and writes it to the MMIO doorbell register for the given

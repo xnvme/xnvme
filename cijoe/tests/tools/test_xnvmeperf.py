@@ -262,3 +262,54 @@ def test_run_polled_stop_continue(cijoe, device, be_opts, cli_args, completion):
     total = [line.split() for line in state.output().splitlines() if "Total:" in line]
     if total and float(total[-1][1]) == 0:
         pytest.skip(reason="No polled I/O completed; the device has no poll queues")
+
+
+def _hip_perf(cijoe, be_opts, sub, args):
+    """Runs 'xnvme perf <sub>' on upcie-hip, as a homi client when the run gives one"""
+
+    if be_opts["be"] != "upcie-hip":
+        pytest.skip(reason=f"{sub} drives GPU-resident queues of upcie-hip")
+
+    homi_id = get_homi_id()
+    homi_arg = f"--homi-id {homi_id}" if homi_id else ""
+
+    return cijoe.run(f"xnvme perf {sub} {args} {homi_arg}")
+
+
+def _total_iops_failed(output):
+    total = [line.split() for line in output.splitlines() if "Total:" in line]
+    assert total, output
+
+    return float(total[-1][1]), int(total[-1][3])
+
+
+@xnvme_parametrize(labels=["pcie"], opts=["be"])
+@pytest.mark.parametrize("sq_hostmem", [False, True])
+def test_hip_run_randread(cijoe, device, be_opts, cli_args, sq_hostmem):
+    """A HIP kernel keeps reads in flight on GPU-resident queues, and none fails"""
+
+    err, state = _hip_perf(
+        cijoe,
+        be_opts,
+        "hip-run",
+        f"--iopattern randread --qdepth 32 --iosize 4096 --runtime 3"
+        f"{' --sq-hostmem' if sq_hostmem else ''} {device['uri']}",
+    )
+    assert not err, state.output()
+
+    iops, failed = _total_iops_failed(state.output())
+    assert iops > 0 and failed == 0, state.output()
+
+
+@xnvme_parametrize(labels=["pcie", "nvm"], opts=["be"])
+def test_hip_verify(cijoe, device, be_opts, cli_args):
+    """A HIP kernel writes an LBA-stamped pattern and reads back the same data"""
+
+    err, state = _hip_perf(
+        cijoe,
+        be_opts,
+        "hip-verify",
+        f"--iosize 4096 --qdepth 32 --nqueues 2 {device['uri']}",
+    )
+    assert not err, state.output()
+    assert " 0 mismatches" in state.output(), state.output()

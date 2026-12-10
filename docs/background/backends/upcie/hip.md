@@ -51,7 +51,8 @@ when no other controller reaches the object.
 **upcie-cuda**: `xnvme_hip_queue_create()` gives a queue pair in device memory
 whose pointer a HIP kernel takes as an argument, and `xnvme_hip_cmd_io()`
 submits a command per thread of a block and reaps it. The example
-`xnvme example hip` shows both.
+`xnvme example hip` shows both, and `xnvme perf hip-run` and `hip-verify`
+measure and verify I/O on such queues.
 
 The queues are not carved from the heap, since the GPU caches the heap and the
 controller reads and writes the queues behind those caches. A queue pair takes
