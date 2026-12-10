@@ -85,8 +85,9 @@ C: API
     ``xnvme_queue_init()``, ``xnvme_queue_term()``, ``xnvme_buf_alloc()``,
     ``xnvme_buf_realloc()``, ``xnvme_buf_free()``, their ``xnvme_buf_phys_*()``
     variants, ``xnvme_buf_vtophys()``, ``xnvme_buf_register()``,
-    ``xnvme_buf_unregister()``, ``xnvme_cuda_queue_create()`` and
-    ``xnvme_cuda_queue_destroy()``; one process-wide lock serialises them
+    ``xnvme_buf_unregister()``, ``xnvme_cuda_queue_create()``,
+    ``xnvme_cuda_queue_destroy()``, ``xnvme_hip_queue_create()`` and
+    ``xnvme_hip_queue_destroy()``; one process-wide lock serialises them
     (``lib/util/xnvme_lock.c``)
   - A queue, and the command contexts drawn from it, belongs to one thread at a
     time, and so do a device's synchronous and admin command paths
@@ -94,7 +95,9 @@ C: API
     ``xnvme_dev_get_geo()`` and ``xnvme_dev_get_ident()``, must not make that
     first call from several threads at once
   - Backend code that reaches the same process-wide state from threads of its
-    own takes the same lock, ``xnvme_lock()``
+    own takes the same lock, ``xnvme_lock()``. A thread that a holder of the
+    lock stops and joins, such as the doorbell relay of ``upcie-hip``, cannot
+    take it; it reads only what the holder publishes through atomics
 
 * Be minimal with definitions in the public API
 

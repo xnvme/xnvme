@@ -65,6 +65,23 @@ xnvme_be_upcie_hip_cqmirror_detach(int slot);
 /** Every queue must have been detached */
 void
 xnvme_be_upcie_hip_cqmirror_term(void);
+
+/**
+ * The address the GPU reaches 'host' at, which lies in [host_base, host_base + host_nbytes)
+ *
+ * The range is registered with HIP on first use and stays so until
+ * xnvme_be_upcie_hip_cqmirror_term(), so its registration is shared with the mirror's.
+ *
+ * @return 0 on success, -ENOSPC when no more ranges fit, -EINVAL when 'host' lies outside
+ *	   the range, -EIO when HIP fails
+ */
+int
+xnvme_be_upcie_hip_cqmirror_host_devptr(void *host_base, size_t host_nbytes, void *host,
+					void **devptr);
+
+/** The number of CQs mirrored; while it is above 0, the mirror's kernel runs */
+int
+xnvme_be_upcie_hip_cqmirror_nactive(void);
 #endif /* __HIPCC__ */
 
 #endif /* __INTERNAL_XNVME_BE_UPCIE_HIP_CQMIRROR_H */

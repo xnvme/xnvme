@@ -1541,9 +1541,42 @@ next_dev:
 	return first_err ? first_err : (unverified ? -EIO : 0);
 }
 
+/* The functions of one GPU runtime that its GPU-issued modes, <name>-run and <name>-verify, use */
+struct xnvmeperf_gpu_ops {
+	const char *name; ///< Prefix of the subcommands: "cuda" or "hip"
+	const char *be;   ///< The backend the subcommands open the devices with
+	int (*ctx_create)(uint32_t gpu_id, void **ctx);
+	int (*ctx_check)(void *ctx);
+	void (*ctx_destroy)(void *ctx);
+	int (*run_io)(struct xnvme_dev **devs, const struct xnvmeperf_args *args,
+		      uint64_t *completed_per_dev, uint64_t *failed_per_dev, float *elapsed_ms);
+	int (*verify_io)(struct xnvme_dev **devs, const struct xnvmeperf_args *args);
+};
+
+static const struct xnvmeperf_gpu_ops g_cuda_ops = {
+	.name = "cuda",
+	.be = "upcie-cuda",
+	.ctx_create = xnvmeperf_cuda_ctx_create,
+	.ctx_check = xnvmeperf_cuda_ctx_check,
+	.ctx_destroy = xnvmeperf_cuda_ctx_destroy,
+	.run_io = xnvmeperf_cuda_run_io,
+	.verify_io = xnvmeperf_cuda_verify_io,
+};
+
+static const struct xnvmeperf_gpu_ops g_hip_ops = {
+	.name = "hip",
+	.be = "upcie-hip",
+	.ctx_create = xnvmeperf_hip_ctx_create,
+	.ctx_check = xnvmeperf_hip_ctx_check,
+	.ctx_destroy = xnvmeperf_hip_ctx_destroy,
+	.run_io = xnvmeperf_hip_run_io,
+	.verify_io = xnvmeperf_hip_verify_io,
+};
+
 static int
-xnvmeperf_cuda_run(struct xnvmeperf_args *args)
+xnvmeperf_gpu_run(struct xnvmeperf_args *args, const struct xnvmeperf_gpu_ops *ops)
 {
+	char title[32];
 	struct xnvme_dev **devs;
 	uint64_t *completed_per_dev, *failed_per_dev;
 	double elapsed_s;
@@ -1551,7 +1584,7 @@ xnvmeperf_cuda_run(struct xnvmeperf_args *args)
 	void *ctx;
 	int err;
 
-	err = xnvmeperf_cuda_ctx_create(args->opts.gpu_id, &ctx);
+	err = ops->ctx_create(args->opts.gpu_id, &ctx);
 	if (err) {
 		return err;
 	}
@@ -1561,9 +1594,9 @@ xnvmeperf_cuda_run(struct xnvmeperf_args *args)
 		goto destroy_ctx;
 	}
 
-	err = xnvmeperf_cuda_ctx_check(ctx);
+	err = ops->ctx_check(ctx);
 	if (err) {
-		xnvme_cli_perr("Failed: the open replaced the CUDA context", err);
+		xnvme_cli_perr("Failed: the open changed the GPU context", err);
 		goto close_devs;
 	}
 
@@ -1578,9 +1611,18 @@ xnvmeperf_cuda_run(struct xnvmeperf_args *args)
 		goto close_devs;
 	}
 
-	err = xnvmeperf_cuda_run_io(devs, args, completed_per_dev, failed_per_dev, &elapsed_ms);
+	err = ops->run_io(devs, args, completed_per_dev, failed_per_dev, &elapsed_ms);
 	if (err) {
-		xnvme_cli_perr("Failed: xnvmeperf_cuda_run_io()", err);
+		xnvme_cli_perr("Failed: running the GPU-issued I/O", err);
+		free(completed_per_dev);
+		free(failed_per_dev);
+		goto close_devs;
+	}
+
+	if (!(elapsed_ms > 0)) {
+		err = -EIO;
+		xnvme_cli_perr("Failed: the GPU runtime reported a run time that is not positive",
+			       err);
 		free(completed_per_dev);
 		free(failed_per_dev);
 		goto close_devs;
@@ -1595,8 +1637,9 @@ xnvmeperf_cuda_run(struct xnvmeperf_args *args)
 			iops[i] = total_ios / elapsed_s;
 			mibps[i] = (total_ios * args->iosize) / (elapsed_s * 1024.0 * 1024.0);
 		}
-		print_perf_results("xnvme perf cuda-run", elapsed_s, args->dev_uris, args->ndevs,
-				   iops, mibps, failed_per_dev, NULL);
+		snprintf(title, sizeof(title), "xnvme perf %s-run", ops->name);
+		print_perf_results(title, elapsed_s, args->dev_uris, args->ndevs, iops, mibps,
+				   failed_per_dev, NULL);
 	}
 
 	free(completed_per_dev);
@@ -1605,24 +1648,24 @@ xnvmeperf_cuda_run(struct xnvmeperf_args *args)
 close_devs:
 	xnvme_cli_dev_close_multi(devs, args->ndevs);
 	if (!err) {
-		err = xnvmeperf_cuda_ctx_check(ctx);
+		err = ops->ctx_check(ctx);
 		if (err) {
-			xnvme_cli_perr("Failed: the close replaced the CUDA context", err);
+			xnvme_cli_perr("Failed: the close changed the GPU context", err);
 		}
 	}
 destroy_ctx:
-	xnvmeperf_cuda_ctx_destroy(ctx);
+	ops->ctx_destroy(ctx);
 	return err;
 }
 
 static int
-xnvmeperf_cuda_verify(struct xnvmeperf_args *args)
+xnvmeperf_gpu_verify(struct xnvmeperf_args *args, const struct xnvmeperf_gpu_ops *ops)
 {
 	struct xnvme_dev **devs;
 	void *ctx;
 	int err;
 
-	err = xnvmeperf_cuda_ctx_create(args->opts.gpu_id, &ctx);
+	err = ops->ctx_create(args->opts.gpu_id, &ctx);
 	if (err) {
 		return err;
 	}
@@ -1632,19 +1675,19 @@ xnvmeperf_cuda_verify(struct xnvmeperf_args *args)
 		goto destroy_ctx;
 	}
 
-	err = xnvmeperf_cuda_ctx_check(ctx);
+	err = ops->ctx_check(ctx);
 	if (err) {
-		xnvme_cli_perr("Failed: the open replaced the CUDA context", err);
+		xnvme_cli_perr("Failed: the open changed the GPU context", err);
 		goto close_devs;
 	}
 
-	printf("\nxnvme perf cuda-verify: iosize: %u, qdepth: %u, nqueues: %u\n", args->iosize,
-	       args->qdepth, args->nqueues);
+	printf("\nxnvme perf %s-verify: iosize: %u, qdepth: %u, nqueues: %u\n", ops->name,
+	       args->iosize, args->qdepth, args->nqueues);
 	printf("====================================================================\n");
 
-	err = xnvmeperf_cuda_verify_io(devs, args);
+	err = ops->verify_io(devs, args);
 	if (err) {
-		xnvme_cli_perr("Failed: xnvmeperf_cuda_verify_io()", err);
+		xnvme_cli_perr("Failed: verifying the GPU-issued I/O", err);
 	}
 
 	printf("====================================================================\n");
@@ -1652,13 +1695,13 @@ xnvmeperf_cuda_verify(struct xnvmeperf_args *args)
 close_devs:
 	xnvme_cli_dev_close_multi(devs, args->ndevs);
 	if (!err) {
-		err = xnvmeperf_cuda_ctx_check(ctx);
+		err = ops->ctx_check(ctx);
 		if (err) {
-			xnvme_cli_perr("Failed: the close replaced the CUDA context", err);
+			xnvme_cli_perr("Failed: the close changed the GPU context", err);
 		}
 	}
 destroy_ctx:
-	xnvmeperf_cuda_ctx_destroy(ctx);
+	ops->ctx_destroy(ctx);
 	return err;
 }
 
@@ -1896,7 +1939,7 @@ sub_verify(struct xnvme_cli *cli)
 }
 
 static int
-sub_cuda_run(struct xnvme_cli *cli)
+sub_gpu_run(struct xnvme_cli *cli, const struct xnvmeperf_gpu_ops *ops)
 {
 	struct xnvmeperf_args args = {0};
 	int err;
@@ -1907,22 +1950,34 @@ sub_cuda_run(struct xnvme_cli *cli)
 	}
 
 	if (!args.opts.be) {
-		args.opts.be = "upcie-cuda";
-	} else if (strcmp(args.opts.be, "upcie-cuda") != 0) {
+		args.opts.be = ops->be;
+	} else if (strcmp(args.opts.be, ops->be) != 0) {
 		err = -EINVAL;
-		fprintf(stderr, "Error: cuda-run requires --be upcie-cuda, got '%s': err(%d)\n",
-			args.opts.be, err);
+		fprintf(stderr, "Error: %s-run requires --be %s, got '%s': err(%d)\n", ops->name,
+			ops->be, args.opts.be, err);
 		return err;
 	}
 
 	print_run_args(&args, cli->args.iopattern);
 	derive_heap_sizes(&args);
 
-	return xnvmeperf_cuda_run(&args);
+	return xnvmeperf_gpu_run(&args, ops);
 }
 
 static int
-sub_cuda_verify(struct xnvme_cli *cli)
+sub_cuda_run(struct xnvme_cli *cli)
+{
+	return sub_gpu_run(cli, &g_cuda_ops);
+}
+
+static int
+sub_hip_run(struct xnvme_cli *cli)
+{
+	return sub_gpu_run(cli, &g_hip_ops);
+}
+
+static int
+sub_gpu_verify(struct xnvme_cli *cli, const struct xnvmeperf_gpu_ops *ops)
 {
 	struct xnvmeperf_args args = {0};
 	int err;
@@ -1933,11 +1988,11 @@ sub_cuda_verify(struct xnvme_cli *cli)
 	}
 
 	if (!args.opts.be) {
-		args.opts.be = "upcie-cuda";
-	} else if (strcmp(args.opts.be, "upcie-cuda") != 0) {
+		args.opts.be = ops->be;
+	} else if (strcmp(args.opts.be, ops->be) != 0) {
 		err = -EINVAL;
-		fprintf(stderr, "Error: cuda-verify requires --be upcie-cuda, got '%s': err(%d)\n",
-			args.opts.be, err);
+		fprintf(stderr, "Error: %s-verify requires --be %s, got '%s': err(%d)\n",
+			ops->name, ops->be, args.opts.be, err);
 		return err;
 	}
 
@@ -1952,7 +2007,19 @@ sub_cuda_verify(struct xnvme_cli *cli)
 
 	derive_heap_sizes(&args);
 
-	return xnvmeperf_cuda_verify(&args);
+	return xnvmeperf_gpu_verify(&args, ops);
+}
+
+static int
+sub_cuda_verify(struct xnvme_cli *cli)
+{
+	return sub_gpu_verify(cli, &g_cuda_ops);
+}
+
+static int
+sub_hip_verify(struct xnvme_cli *cli)
+{
+	return sub_gpu_verify(cli, &g_hip_ops);
 }
 
 static int
@@ -2077,6 +2144,51 @@ static struct xnvme_cli_sub g_subs[] = {
 		"it back, verifying that the data matches. Uses the same queue topology\n"
 		"as cuda-run so results are directly comparable.",
 		sub_cuda_verify,
+		{
+			{XNVME_CLI_OPT_POSA_TITLE, XNVME_CLI_SKIP},
+			{XNVME_CLI_OPT_URI, XNVME_CLI_POSN},
+			{XNVME_CLI_OPT_NON_POSA_TITLE, XNVME_CLI_SKIP},
+			{XNVME_CLI_OPT_IOSIZE, XNVME_CLI_LREQ},
+			{XNVME_CLI_OPT_NQUEUES, XNVME_CLI_LOPT},
+			{XNVME_CLI_OPT_QDEPTH, XNVME_CLI_LREQ},
+			{XNVME_CLI_OPT_ORCH_TITLE, XNVME_CLI_SKIP},
+			{XNVME_CLI_OPT_BE, XNVME_CLI_LOPT},
+			{XNVME_CLI_OPT_GPU_ID, XNVME_CLI_LOPT},
+			{XNVME_CLI_OPT_HOMI_ID, XNVME_CLI_LOPT},
+			{XNVME_CLI_OPT_SQ_HOSTMEM, XNVME_CLI_LFLG},
+		},
+	},
+	{
+		"hip-run",
+		"Run a GPU benchmark against the given devices (requires upcie-hip backend)",
+		"Run a time-bounded GPU NVMe I/O benchmark against one or more devices.\n"
+		"All devices run in parallel: one HIP block per queue, all queues launched\n"
+		"in a single kernel. All devices must use the same LBA size.",
+		sub_hip_run,
+		{
+			{XNVME_CLI_OPT_POSA_TITLE, XNVME_CLI_SKIP},
+			{XNVME_CLI_OPT_URI, XNVME_CLI_POSN},
+			{XNVME_CLI_OPT_NON_POSA_TITLE, XNVME_CLI_SKIP},
+			{XNVME_CLI_OPT_IOPATTERN, XNVME_CLI_LREQ},
+			{XNVME_CLI_OPT_NQUEUES, XNVME_CLI_LOPT},
+			{XNVME_CLI_OPT_QDEPTH, XNVME_CLI_LREQ},
+			{XNVME_CLI_OPT_IOSIZE, XNVME_CLI_LREQ},
+			{XNVME_CLI_OPT_RUNTIME, XNVME_CLI_LREQ},
+			{XNVME_CLI_OPT_ORCH_TITLE, XNVME_CLI_SKIP},
+			{XNVME_CLI_OPT_BE, XNVME_CLI_LOPT},
+			{XNVME_CLI_OPT_GPU_ID, XNVME_CLI_LOPT},
+			{XNVME_CLI_OPT_HOMI_ID, XNVME_CLI_LOPT},
+			{XNVME_CLI_OPT_REPORT_FREQ, XNVME_CLI_LOPT},
+			{XNVME_CLI_OPT_SQ_HOSTMEM, XNVME_CLI_LFLG},
+		},
+	},
+	{
+		"hip-verify",
+		"Verify GPU NVMe I/O data integrity (requires upcie-hip backend)",
+		"Write an LBA-stamped pattern to each device through GPU queues and read\n"
+		"it back, verifying that the data matches. Uses the same queue topology\n"
+		"as hip-run so results are directly comparable.",
+		sub_hip_verify,
 		{
 			{XNVME_CLI_OPT_POSA_TITLE, XNVME_CLI_SKIP},
 			{XNVME_CLI_OPT_URI, XNVME_CLI_POSN},

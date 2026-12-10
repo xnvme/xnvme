@@ -12,7 +12,7 @@
 #include <hip/hip_runtime_api.h>
 #include <xnvme_be_upcie_hip_cqmirror.h>
 
-#define CQMIRROR_NREGIONS 4
+#define CQMIRROR_NREGIONS 5
 #define CQMIRROR_CQ_NBYTES XNVME_BE_UPCIE_HIP_CQMIRROR_CQ_NBYTES
 
 struct cqmirror_region {
@@ -361,6 +361,35 @@ xnvme_be_upcie_hip_cqmirror_detach(int slot_idx)
 	pthread_mutex_unlock(&g_cqmirror.lock);
 }
 
+int
+xnvme_be_upcie_hip_cqmirror_host_devptr(void *host_base, size_t host_nbytes, void *host,
+					void **devptr)
+{
+	int prev, err;
+
+	pthread_mutex_lock(&g_cqmirror.lock);
+	err = _device_enter(&prev);
+	if (!err) {
+		err = _region_devptr(host_base, host_nbytes, host, devptr);
+		_device_leave(prev);
+	}
+	pthread_mutex_unlock(&g_cqmirror.lock);
+
+	return err;
+}
+
+int
+xnvme_be_upcie_hip_cqmirror_nactive(void)
+{
+	int nactive;
+
+	pthread_mutex_lock(&g_cqmirror.lock);
+	nactive = g_cqmirror.nactive;
+	pthread_mutex_unlock(&g_cqmirror.lock);
+
+	return nactive;
+}
+
 void
 xnvme_be_upcie_hip_cqmirror_term(void)
 {
@@ -383,6 +412,7 @@ xnvme_be_upcie_hip_cqmirror_term(void)
 			hipFree(g_cqmirror.cqs[i].mem);
 			g_cqmirror.cqs[i].mem = NULL;
 		}
+		g_cqmirror.cqs[i].in_use = 0;
 	}
 	if (g_cqmirror.table) {
 		hipStreamDestroy(g_cqmirror.stream);

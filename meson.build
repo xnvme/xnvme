@@ -167,7 +167,8 @@ rdmacm_dep = cc.find_library(
 conf_data.set('XNVME_BE_RDMA_ENABLED', is_linux and ibverbs_dep.found() and rdmacm_dep.found())
 
 # uPCIe HIP/ROCm backend, linked against libamdhip64; hipcc builds only the
-# CQ mirror kernel's object (lib/backend/upcie). Mirrors the CUDA backend above.
+# CQ mirror kernel's object (lib/backend/upcie) and the HIP example. Mirrors
+# the CUDA backend above.
 hip_dep = cc.find_library(
   'amdhip64',
   has_headers: ['hip/hip_runtime.h'],
