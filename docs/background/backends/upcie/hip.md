@@ -51,7 +51,8 @@ when no other controller reaches the object.
 **upcie-cuda**: `xnvme_hip_queue_create()` gives a queue pair in device memory
 whose pointer a HIP kernel takes as an argument, and `xnvme_hip_cmd_io()`
 submits a command per thread of a block and reaps it. The example
-`xnvme example hip` shows both.
+`xnvme example hip` shows both, and `xnvme perf hip-run` and `hip-verify`
+measure and verify I/O on such queues.
 
 The queues are not carved from the heap, since the GPU caches the heap and the
 controller reads and writes the queues behind those caches. A queue pair takes
@@ -86,7 +87,8 @@ the GPU and the controller. The option selects the relay also where HIP
 registers the BAR, since a registered BAR does not mean that the GPU's stores
 reach the controller: an emulated GPU can drop them. The example tries the
 GPU's own doorbells first unless given `--relay`, and prints which of the two
-it used, from whether a thread named `xnvme-hip-relay` runs.
+it used, from whether a thread named `xnvme-hip-relay` runs. `xnvme perf
+hip-run` and `hip-verify` take `--doorbell-relay`.
 
 `xnvme_hip_cmd_io()` waits for a completion for the controller's timeout, which
 it measures with `wall_clock64()`. A GPU that reports no wall clock rate, as an

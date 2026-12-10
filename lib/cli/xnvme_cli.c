@@ -976,6 +976,13 @@ static struct xnvme_cli_opt_attr xnvme_cli_opts[] = {
 		.descr = "Submit GPU-issued I/O from host memory (XNVME_QUEUE_SQ_HOSTMEM)",
 	},
 	{
+		.opt = XNVME_CLI_OPT_DOORBELL_RELAY,
+		.vtype = XNVME_CLI_OPT_VTYPE_NUM,
+		.name = "doorbell-relay",
+		.descr = "A host thread writes the doorbells of GPU-issued I/O "
+			 "(XNVME_QUEUE_DOORBELL_RELAY)",
+	},
+	{
 		.opt = XNVME_CLI_OPT_BUF_HOST_BOUNCE,
 		.vtype = XNVME_CLI_OPT_VTYPE_NUM,
 		.name = "buf-host-bounce",
@@ -1683,6 +1690,9 @@ xnvme_cli_assign_arg(struct xnvme_cli *cli, struct xnvme_cli_opt_attr *opt_attr,
 		break;
 	case XNVME_CLI_OPT_SQ_HOSTMEM:
 		args->sq_hostmem = true;
+		break;
+	case XNVME_CLI_OPT_DOORBELL_RELAY:
+		args->doorbell_relay = true;
 		break;
 	case XNVME_CLI_OPT_BUF_HOST_BOUNCE:
 		args->buf_host_bounce = true;

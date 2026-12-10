@@ -103,4 +103,52 @@ xnvmeperf_cuda_ctx_destroy(void *XNVME_UNUSED(ctx))
 }
 #endif
 
+/* Built by hipcc when upcie-hip is enabled; see meson.build */
+#ifdef XNVMEPERF_HIP_RUN
+int
+xnvmeperf_hip_run_io(struct xnvme_dev **devs, const struct xnvmeperf_args *args,
+		     uint64_t *completed_per_dev, uint64_t *failed_per_dev, float *elapsed_ms);
+int
+xnvmeperf_hip_verify_io(struct xnvme_dev **devs, const struct xnvmeperf_args *args);
+int
+xnvmeperf_hip_ctx_create(uint32_t gpu_id, void **ctx);
+int
+xnvmeperf_hip_ctx_check(void *ctx);
+void
+xnvmeperf_hip_ctx_destroy(void *ctx);
+#else
+static inline int
+xnvmeperf_hip_run_io(struct xnvme_dev **XNVME_UNUSED(devs),
+		     const struct xnvmeperf_args *XNVME_UNUSED(args),
+		     uint64_t *XNVME_UNUSED(completed_per_dev),
+		     uint64_t *XNVME_UNUSED(failed_per_dev), float *XNVME_UNUSED(elapsed_ms))
+{
+	return -ENOSYS;
+}
+
+static inline int
+xnvmeperf_hip_verify_io(struct xnvme_dev **XNVME_UNUSED(devs),
+			const struct xnvmeperf_args *XNVME_UNUSED(args))
+{
+	return -ENOSYS;
+}
+
+static inline int
+xnvmeperf_hip_ctx_create(uint32_t XNVME_UNUSED(gpu_id), void **XNVME_UNUSED(ctx))
+{
+	return -ENOSYS;
+}
+
+static inline int
+xnvmeperf_hip_ctx_check(void *XNVME_UNUSED(ctx))
+{
+	return -ENOSYS;
+}
+
+static inline void
+xnvmeperf_hip_ctx_destroy(void *XNVME_UNUSED(ctx))
+{
+}
+#endif
+
 #endif /* __XNVMEPERF_H */
