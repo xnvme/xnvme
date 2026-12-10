@@ -283,6 +283,10 @@
 		xnvme_cuda_queue_create;
 		xnvme_cuda_queue_destroy;
 
+		# libxnvme_hip.h
+		xnvme_hip_queue_create;
+		xnvme_hip_queue_destroy;
+
 		# libxnvme_scan.h
 		xnvme_scan_cb;
 		xnvme_scan;

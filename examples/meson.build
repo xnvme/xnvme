@@ -42,6 +42,31 @@ if conf_data.get('XNVME_BE_UPCIE_HIP_ENABLED')
     install: true,
     install_dir: xnvme_libexecdir,
   )
+
+  # meson has no HIP language, so hipcc builds the example's object, kernel and host code
+  hipcc = find_program('hipcc', dirs: ['/opt/rocm/bin'])
+  executable(
+    'xnvme-example-hip',
+    custom_target(
+      'xnvme_hip.o',
+      input: 'xnvme_hip.hip',
+      output: 'xnvme_hip.o',
+      depfile: 'xnvme_hip.o.d',
+      command: [
+        hipcc, '-c', '-fPIC', '--offload-arch=' + get_option('hip_offload_arch'), '-O2',
+        '-I', meson.project_source_root() / 'include',
+        '-MD', '-MF', '@DEPFILE@',
+        '@INPUT@', '-o', '@OUTPUT@',
+      ],
+    ),
+    link_with: xnvmelib,
+    dependencies: [hip_dep],
+    link_args: link_args_hardening,
+    pie: get_option('hardening'),
+    install_rpath: xnvmelib_rpath,
+    install: true,
+    install_dir: xnvme_libexecdir,
+  )
 endif
 
 if conf_data.get('XNVME_BE_UPCIE_CUDA_ENABLED')
