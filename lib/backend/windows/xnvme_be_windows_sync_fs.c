@@ -120,7 +120,9 @@ struct xnvme_be_sync g_xnvme_be_windows_sync_fs = {
 	.id = "file",
 #ifdef XNVME_PLATFORM_WINDOWS_ENABLED
 	.cmd_io = xnvme_be_windows_sync_fs_cmd_io,
+	.cmd_iov = xnvme_be_nosys_sync_cmd_iov,
 #else
 	.cmd_io = xnvme_be_nosys_sync_cmd_io,
+	.cmd_iov = xnvme_be_nosys_sync_cmd_iov,
 #endif
 };
