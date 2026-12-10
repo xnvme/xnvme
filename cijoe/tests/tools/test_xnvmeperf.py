@@ -262,3 +262,21 @@ def test_run_polled_stop_continue(cijoe, device, be_opts, cli_args, completion):
     total = [line.split() for line in state.output().splitlines() if "Total:" in line]
     if total and float(total[-1][1]) == 0:
         pytest.skip(reason="No polled I/O completed; the device has no poll queues")
+
+
+@xnvme_parametrize(labels=["pcie", "nvm"], opts=["be"])
+def test_cuda_verify(cijoe, device, be_opts, cli_args):
+    """A CUDA kernel writes an LBA-stamped pattern and reads back the same data"""
+
+    if be_opts["be"] != "upcie-cuda":
+        pytest.skip(reason="cuda-verify drives GPU-resident queues of upcie-cuda")
+
+    homi_id = get_homi_id()
+    homi_arg = f"--homi-id {homi_id}" if homi_id else ""
+
+    err, state = cijoe.run(
+        f"xnvme perf cuda-verify --iosize 4096 --qdepth 32 --nqueues 2"
+        f" {homi_arg} {device['uri']}"
+    )
+    assert not err, state.output()
+    assert " 0 mismatches" in state.output(), state.output()
