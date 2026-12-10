@@ -3,7 +3,10 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 #include <errno.h>
+#include <limits.h>
+#include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <libxnvme.h>
 
@@ -11,22 +14,67 @@
  * GPU-resident NVMe IO example
  *
  * Demonstrates how to use the libxnvme_cuda API to submit NVMe read commands
- * from a CUDA kernel using a GPU-resident queue pair.
+ * from a CUDA kernel using a GPU-resident queue pair. With --fail-at <k>, the
+ * read of thread k lies past the end of the namespace, and the example checks
+ * that thread k, and no other, gets the error.
  *
- * Usage: xnvme_gpu <pci-id>
- *   e.g: xnvme_gpu 0000:01:00.0
+ * With --rounds <n>, the kernel submits the batch n times on the same queue, so the queue wraps.
+ *
+ * Usage: xnvme-example-cuda <pci-id> [homi-id] [--sq-hostmem] [--fail-at <k>] [--rounds <n>]
+ *   e.g: xnvme-example-cuda 0000:01:00.0
  */
 
 // [kernel]
 __global__ static void
 xnvme_cuda_io_kernel(struct xnvme_cuda_queue *qp, union xnvme_spec_sqe *cmds, size_t batch_size,
-		     int *errors)
+		     unsigned rounds, int *errors)
 {
 	size_t tid = threadIdx.x;
+	int first = 0;
+
+	for (unsigned round = 0; round < rounds; ++round) {
+		int err = xnvme_cuda_cmd_io(qp, &cmds[tid], tid, batch_size);
+
+		if (!round) {
+			first = err;
+		} else if (err != first) {
+			/* A command must complete the same way in every round */
+			first = -EIO;
+		}
+	}
 	/* kernels cannot return values to the host directly, populate err array */
-	errors[tid] = xnvme_cuda_cmd_io(qp, &cmds[tid], tid, batch_size);
+	errors[tid] = first;
 }
 // [kernel]
+
+static void
+usage(const char *prog)
+{
+	printf("Usage: %s <pci-id> [<homi-id>] [--sq-hostmem] [--fail-at <k>] [--rounds <n>]\n\n"
+	       "Read with commands a CUDA kernel submits on a GPU-resident queue, as a client of "
+	       "the homi server <homi-id> when given, with the submission queue in host memory "
+	       "with --sq-hostmem, with the read of thread <k> past the end of the namespace with "
+	       "--fail-at, and submitting the batch <n> times with --rounds\n",
+	       prog);
+}
+
+/* Parse a decimal or 0x-prefixed value in [0, max]; returns -EINVAL otherwise */
+static int
+parse_ulong(const char *str, unsigned long max, unsigned long *val)
+{
+	char *end = NULL;
+
+	if (!*str || (*str == '-')) {
+		return -EINVAL;
+	}
+	errno = 0;
+	*val = strtoul(str, &end, (str[0] == '0' && (str[1] == 'x' || str[1] == 'X')) ? 16 : 10);
+	if (errno || *end || (*val > max)) {
+		return -EINVAL;
+	}
+
+	return 0;
+}
 
 // [host]
 int
@@ -42,19 +90,62 @@ main(int argc, char **argv)
 	char *buf = NULL;
 	int *h_errors = NULL, *d_errors = NULL;
 	cudaError_t cerr;
+	const char *args[2] = {NULL, NULL};
+	int nargs = 0, qopts = 0;
+	long fail_at = -1;
+	unsigned rounds = 1;
 	int err = 0;
 
 	xnvme_opts_set_defaults(&opts);
 
-	if (argc < 2 || !strcmp(argv[1], "--help")) {
-		printf("Usage: %s <pci-id>\n\nRead with commands a CUDA kernel submits on a "
-		       "GPU-resident queue\n",
-		       argv[0]);
-		return argc < 2;
+	qdepth = 64;
+
+	for (int i = 1; i < argc; ++i) {
+		if (!strcmp(argv[i], "--help")) {
+			usage(argv[0]);
+			return 0;
+		} else if (!strcmp(argv[i], "--sq-hostmem")) {
+			qopts |= XNVME_QUEUE_SQ_HOSTMEM;
+		} else if (!strcmp(argv[i], "--fail-at") || !strcmp(argv[i], "--rounds")) {
+			int is_fail_at = !strcmp(argv[i], "--fail-at");
+			unsigned long max = is_fail_at ? qdepth - 1 : UINT_MAX;
+			unsigned long val;
+
+			if ((i + 1 == argc) || parse_ulong(argv[i + 1], max, &val)) {
+				fprintf(stderr, "Invalid or missing value for %s\n", argv[i]);
+				usage(argv[0]);
+				return 1;
+			}
+			if (is_fail_at) {
+				fail_at = (long)val;
+			} else {
+				rounds = (unsigned)val;
+			}
+			++i;
+		} else if (!strncmp(argv[i], "--", 2) || nargs == 2) {
+			fprintf(stderr, "Unexpected argument: %s\n", argv[i]);
+			usage(argv[0]);
+			return 1;
+		} else {
+			args[nargs++] = argv[i];
+		}
+	}
+	if (!nargs || !rounds) {
+		usage(argv[0]);
+		return 1;
 	}
 
 	opts.be = "upcie-cuda";
-	dev = xnvme_dev_open(argv[1], &opts);
+	if (nargs > 1) {
+		unsigned long homi_id;
+
+		if (parse_ulong(args[1], UINT32_MAX, &homi_id)) {
+			fprintf(stderr, "Invalid homi-id: %s\n", args[1]);
+			return 1;
+		}
+		opts.homi_id = (uint32_t)homi_id;
+	}
+	dev = xnvme_dev_open(args[0], &opts);
 	if (!dev) {
 		err = -errno;
 		xnvme_cli_perr("xnvme_dev_open()", err);
@@ -62,13 +153,13 @@ main(int argc, char **argv)
 	}
 
 	/*
-	 * qdepth is both the CUDA block dimension and the NVMe queue depth.
+	 * qdepth, set before the arguments are parsed, is both the CUDA block
+	 * dimension and the NVMe queue depth.
 	 * Pass it as batch_size to the kernel to make all threads active.
 	 * To submit a partial batch, pass a smaller value as batch_size;
 	 * threads with tid >= batch_size participate in barriers but do not
 	 * submit or reap a command.
 	 */
-	qdepth = 64;
 	lba_nbytes = xnvme_dev_get_geo(dev)->lba_nbytes;
 	nsid = xnvme_dev_get_nsid(dev);
 
@@ -91,7 +182,8 @@ main(int argc, char **argv)
 		xnvme_buf_vtophys(dev, buf + i * lba_nbytes, &phys);
 
 		h_cmds[i].common.opcode = XNVME_SPEC_NVM_OPC_READ;
-		h_cmds[i].nvm.slba = i;
+		/* An LBA past the end of the namespace, which the controller fails */
+		h_cmds[i].nvm.slba = ((long)i == fail_at) ? xnvme_dev_get_ns(dev)->nsze : i;
 		h_cmds[i].common.nsid = nsid;
 		h_cmds[i].common.dptr.prp.prp1 = phys;
 		h_cmds[i].nvm.nlb = 0; /* nlb is zero-based; 0 means 1 LBA */
@@ -115,13 +207,13 @@ main(int argc, char **argv)
 	}
 	cudaMemset(d_errors, 0, qdepth * sizeof(int));
 
-	err = xnvme_cuda_queue_create(dev, qdepth, 0, &gpu_queue);
+	err = xnvme_cuda_queue_create(dev, qdepth, qopts, &gpu_queue);
 	if (err) {
 		xnvme_cli_perr("xnvme_cuda_queue_create()", err);
 		goto exit;
 	}
 
-	xnvme_cuda_io_kernel<<<1, qdepth>>>(gpu_queue, d_cmds, qdepth, d_errors);
+	xnvme_cuda_io_kernel<<<1, qdepth>>>(gpu_queue, d_cmds, qdepth, rounds, d_errors);
 	cerr = cudaGetLastError();
 	if (cerr != cudaSuccess) {
 		fprintf(stderr, "kernel launch failed: %s\n", cudaGetErrorString(cerr));
@@ -144,13 +236,17 @@ main(int argc, char **argv)
 	cudaMemcpy(h_errors, d_errors, qdepth * sizeof(int), cudaMemcpyDeviceToHost);
 
 	for (size_t i = 0; i < qdepth; i++) {
-		if (h_errors[i]) {
-			fprintf(stderr, "thread %zu failed: %d\n", i, h_errors[i]);
-			err = h_errors[i];
+		int expected = ((long)i == fail_at) ? XNVME_STATUS_CODE_LBA_RANGE : 0;
+
+		if (h_errors[i] != expected) {
+			fprintf(stderr, "thread %zu: status %d, expected %d\n", i, h_errors[i],
+				expected);
+			err = -EIO;
 		}
 	}
 	if (!err) {
-		printf("OK: %zu GPU-submitted NVMe reads completed successfully\n", qdepth);
+		printf("OK: %u round(s) of %zu GPU-submitted NVMe reads completed%s\n", rounds,
+		       qdepth, (fail_at >= 0) ? ", and only the read past the end failed" : "");
 	}
 
 exit:
