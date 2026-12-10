@@ -229,20 +229,30 @@ one place where a policy could be applied and of a record that needs no lock.
 
 ### GPU clients
 
-A GPU client registers its own device memory and the server describes it to
-the controller, so I/O a client submits from the host reaches VRAM under
-either attachment mode. Behind an IOMMU that description cannot come from
-mapping the dma-buf, since `IOMMU_IOAS_MAP_FILE` does not accept one exported
-by CUDA or HIP; it is installed from the physical addresses behind it instead,
-by the server here and by a process that opened the controller for itself.
-A region registered again, for another controller, is handed the description
-it already has, so the addresses a client resolves through do not change.
-The heap is registered this way when the client opens the controller, and a
-buffer the client allocated itself the same way when it hands it to
+A GPU client registers its own device memory and the server describes it to the
+controller, so I/O a client submits from the host reaches the client's buffer
+under either attachment mode. On `uio_pci_generic` the server imports the
+dma-buf on behalf of the controller, so that the exporter keeps the memory in
+the GPU where the controller can reach the GPU over PCI. `amdgpu` does that
+from Linux 6.15, and moves every pinned buffer before it. The controller needs
+a DMA mask above 32 bits for this, and `uio_pci_generic` sets none: The mask is
+wide once the `nvme` driver has bound the controller since boot. With vfio,
+with a mask of 32 bits, and where the kernel refuses the controller, the server
+imports on behalf of uPCIe's misc device, and `amdgpu` then moves the buffer to
+system memory. Behind an IOMMU that description cannot come from mapping the
+dma-buf, since `IOMMU_IOAS_MAP_FILE` does not accept one exported by CUDA or
+HIP; it is installed from the physical addresses behind it instead, by the
+server here and by a process that opened the controller for itself. A region
+registered again, for another controller, is handed the description it already
+has, so the addresses a client resolves through do not change. The heap is
+registered this way when the client opens the controller, and a buffer the
+client allocated itself the same way when it hands it to
 `xnvme_buf_register()`: one registration per buffer and controller, given back
-on `xnvme_buf_unregister()` or with the connection. HIP exports nothing smaller
-than the buffer object a buffer lies in, so there it is one registration per
-object and controller, counted for the buffers in it.
+on `xnvme_buf_unregister()` or with the connection. The heap of a HIP client
+moves to system memory all the same, since the client imports it on behalf of
+the misc device before the server does. HIP exports nothing smaller than the
+buffer object a buffer lies in, so there it is one registration per object and
+controller, counted for the buffers in it.
 
 A host-driven GPU client can also ask for a queue whose completion queue alone
 lies in a region it registered, which is what `XNVME_QUEUE_P2P_CQ_MIRROR` needs,
