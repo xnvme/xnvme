@@ -32,6 +32,9 @@ enum xnvme_queue_flags {
 	XNVME_QUEUE_SQ_HOSTMEM = 0x1 << 3,
 	/// XNVME_QUEUE_REAP: completions are reaped with xnvme_queue_reap(), no callback is called
 	XNVME_QUEUE_REAP = 0x1 << 4,
+	/// XNVME_QUEUE_DOORBELL_RELAY: a host thread writes the doorbells of a GPU-issued queue,
+	/// also where the GPU could write them itself
+	XNVME_QUEUE_DOORBELL_RELAY = 0x1 << 5,
 };
 
 /**

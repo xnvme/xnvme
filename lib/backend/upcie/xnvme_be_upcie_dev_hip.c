@@ -17,6 +17,28 @@
 
 static _Atomic int g_hip_ctrlr_count;
 
+int
+xnvme_be_upcie_hip_device_enter(int *prev)
+{
+	if (hipGetDevice(prev) != hipSuccess) {
+		return -EIO;
+	}
+	if ((*prev != g_upcie_hip_rte.hip_device) &&
+	    (hipSetDevice(g_upcie_hip_rte.hip_device) != hipSuccess)) {
+		return -EIO;
+	}
+
+	return 0;
+}
+
+void
+xnvme_be_upcie_hip_device_leave(int prev)
+{
+	if (prev != g_upcie_hip_rte.hip_device) {
+		hipSetDevice(prev);
+	}
+}
+
 static void
 _hip_ctrlr_term(struct xnvme_be_upcie_hip_ctrlr *slot)
 {
@@ -41,6 +63,7 @@ _hip_rte_term(void)
 	}
 
 	xnvme_be_upcie_hip_cqmirror_term();
+	xnvme_be_upcie_hip_gpu_term();
 	xnvme_be_upcie_served_mem_unmap_all(&g_upcie_hip_rte.dmem, NULL);
 	while ((reg = xnvme_buf_reg_any(&g_upcie_hip_rte.dmem))) {
 		xnvme_buf_reg_remove(reg);
@@ -130,6 +153,7 @@ _hip_rte_init(size_t heap_size, uint32_t gpu_id, struct xnvme_be_upcie_ctrlr *ct
 		XNVME_DEBUG("FAILED: hipSetDevice(); err(%d)", err);
 		return -ENODEV;
 	}
+	g_upcie_hip_rte.hip_device = (int)gpu_id;
 
 	err = hipmem_config_init(&g_upcie_hip_rte.hip_config, gpu_id);
 	if (err) {
@@ -318,6 +342,9 @@ xnvme_be_upcie_hip_dev_open(struct xnvme_dev *dev)
 static int
 xnvme_be_upcie_hip_ctrlr_term(void *handle)
 {
+	int err;
+
+	xnvme_be_upcie_hip_gpu_ctrlr_term(handle);
 	xnvme_be_upcie_served_mem_unmap_all(&g_upcie_hip_rte.dmem, handle);
 	for (int i = 0; i < XNVME_BE_CREF_MAX_ENTRIES; ++i) {
 		if (g_upcie_hip_rte.ctrlrs[i].ctrlr == handle) {
@@ -325,7 +352,10 @@ xnvme_be_upcie_hip_ctrlr_term(void *handle)
 		}
 	}
 
-	return xnvme_be_upcie_ctrlr_term(handle);
+	err = xnvme_be_upcie_ctrlr_term(handle);
+	xnvme_be_upcie_hip_gpu_ctrlr_unmapped();
+
+	return err;
 }
 
 static void
