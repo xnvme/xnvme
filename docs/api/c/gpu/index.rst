@@ -59,7 +59,9 @@ Device-Side Dispatch
 
 Inside a CUDA kernel, use ``xnvme_cuda_cmd_io()`` to submit one NVMe command
 per active thread. The commands are fully prepared on the host, so the kernel
-only needs to index into the command array and call the helper.
+only needs to index into the command array and call the helper. The example
+kernel submits the batch ``rounds`` times, and a thread reports ``-EIO`` when
+its command completes differently in one round than in the first.
 
 .. literalinclude:: ../../../../examples/xnvme_cuda.cu
    :language: cuda
