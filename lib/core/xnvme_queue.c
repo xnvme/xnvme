@@ -4,6 +4,7 @@
 
 #include <stdio.h>
 #include <errno.h>
+#include <string.h>
 #include <libxnvme.h>
 #include <xnvme_be.h>
 #include <xnvme_cmd.h>
@@ -85,6 +86,10 @@ xnvme_queue_init(struct xnvme_dev *dev, uint16_t capacity, int opts, struct xnvm
 {
 	int err;
 
+	if (opts & XNVME_QUEUE_EXTERNAL) {
+		XNVME_DEBUG("FAILED: opts(0x%x) holds a flag of xNVMe's own", opts);
+		return -EINVAL;
+	}
 	err = xnvme_queue_alloc(dev, capacity, opts, queue);
 	if (err) {
 		return err;
@@ -127,6 +132,11 @@ xnvme_queue_create(struct xnvme_dev *dev, const struct xnvme_queue_opts *opts,
 		XNVME_DEBUG("FAILED: cq_mirror without cq");
 		return -EINVAL;
 	}
+	if (opts->external && (!opts->sq || !opts->cq || opts->cq_mirror)) {
+		XNVME_DEBUG("FAILED: external without sq and cq, or with cq_mirror");
+		return -EINVAL;
+	}
+	flags |= opts->external ? XNVME_QUEUE_EXTERNAL : 0;
 	if (!dev->be.async.init_placed) {
 		XNVME_DEBUG("FAILED: be(%s) cannot place a queue", dev->be.attr.name);
 		return -ENOTSUP;
@@ -155,6 +165,59 @@ xnvme_queue_delete(struct xnvme_queue *queue)
 	return xnvme_queue_term(queue);
 }
 
+static const struct {
+	const char *id;
+	enum xnvme_queue_iface iface;
+} g_ifaces[] = {
+	{"upcie", XNVME_QUEUE_IFACE_NVME_PCIE},
+	{"emu", XNVME_QUEUE_IFACE_EMU},
+	{"thrpool", XNVME_QUEUE_IFACE_THRPOOL},
+	{"posix", XNVME_QUEUE_IFACE_POSIX},
+	{"libaio", XNVME_QUEUE_IFACE_LIBAIO},
+	{"io_uring", XNVME_QUEUE_IFACE_IO_URING},
+	{"io_uring_cmd", XNVME_QUEUE_IFACE_IO_URING_CMD},
+	{"io_uring_dmabuf", XNVME_QUEUE_IFACE_IO_URING_DMABUF},
+	{"spdk", XNVME_QUEUE_IFACE_SPDK},
+	{"libvfn", XNVME_QUEUE_IFACE_LIBVFN},
+	{"rdma", XNVME_QUEUE_IFACE_RDMA},
+	{"iocp", XNVME_QUEUE_IFACE_IOCP},
+	{"iocp_th", XNVME_QUEUE_IFACE_IOCP_TH},
+	{"io_ring", XNVME_QUEUE_IFACE_IO_RING},
+	{"kqueue", XNVME_QUEUE_IFACE_KQUEUE},
+	{"nil", XNVME_QUEUE_IFACE_NIL},
+};
+
+int
+xnvme_queue_get_info(struct xnvme_queue *queue, struct xnvme_queue_info *info)
+{
+	int opts;
+
+	if (!queue || !info) {
+		return -EINVAL;
+	}
+	opts = queue->base.opts;
+
+	memset(info, 0, sizeof(*info));
+	info->iface = XNVME_QUEUE_IFACE_OTHER;
+	for (size_t i = 0; i < sizeof(g_ifaces) / sizeof(*g_ifaces); ++i) {
+		if (!strcmp(queue->base.dev->be.async.id, g_ifaces[i].id)) {
+			info->iface = g_ifaces[i].iface;
+			break;
+		}
+	}
+	info->capacity = queue->base.capacity;
+	info->reap = !!(opts & XNVME_QUEUE_REAP);
+	info->iopoll = !!(opts & XNVME_QUEUE_IOPOLL);
+	info->sqpoll = !!(opts & XNVME_QUEUE_SQPOLL);
+	info->external = !!(opts & XNVME_QUEUE_EXTERNAL);
+	info->sq.dmabuf_fd = -1;
+	info->cq.dmabuf_fd = -1;
+	info->doorbells.dmabuf_fd = -1;
+
+	return queue->base.dev->be.async.get_info ? queue->base.dev->be.async.get_info(queue, info)
+						  : 0;
+}
+
 int
 xnvme_queue_set_cb(struct xnvme_queue *queue, xnvme_queue_cb cb, void *cb_arg)
 {
@@ -172,6 +235,9 @@ xnvme_queue_set_cb(struct xnvme_queue *queue, xnvme_queue_cb cb, void *cb_arg)
 int
 xnvme_queue_poke(struct xnvme_queue *queue, uint32_t max)
 {
+	if (queue->base.opts & XNVME_QUEUE_EXTERNAL) {
+		return -EPERM;
+	}
 	if (queue->base.opts & XNVME_QUEUE_REAP) {
 		return -EINVAL;
 	}
@@ -187,6 +253,9 @@ xnvme_queue_drain(struct xnvme_queue *queue)
 {
 	int acc = 0;
 
+	if (queue->base.opts & XNVME_QUEUE_EXTERNAL) {
+		return -EPERM;
+	}
 	if (queue->base.opts & XNVME_QUEUE_REAP) {
 		return -EINVAL;
 	}
@@ -211,6 +280,9 @@ xnvme_queue_reap(struct xnvme_queue *queue, struct xnvme_cmd_ctx **completions, 
 {
 	*ncompleted = 0;
 
+	if (queue->base.opts & XNVME_QUEUE_EXTERNAL) {
+		return -EPERM;
+	}
 	if (!(queue->base.opts & XNVME_QUEUE_REAP)) {
 		return -EINVAL;
 	}
@@ -241,6 +313,10 @@ xnvme_queue_get_cmd_ctx(struct xnvme_queue *queue)
 {
 	struct xnvme_cmd_ctx *ctx = (struct xnvme_cmd_ctx *)SLIST_FIRST(&queue->base.pool);
 
+	if (queue->base.opts & XNVME_QUEUE_EXTERNAL) {
+		errno = EPERM;
+		return NULL;
+	}
 	if (!ctx) {
 		errno = ENOMEM;
 		return ctx;

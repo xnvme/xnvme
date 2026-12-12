@@ -65,6 +65,7 @@ struct xnvme_buf_reg {
 	size_t nbytes;
 	uint64_t priv; ///< For the backend, such as a handle to unregister by
 	uint32_t refs;
+	uint32_t kind; ///< For the backend, the ::xnvme_mem_kind of the range; 0 when not known
 	struct xnvme_buf_reg *next;
 };
 

@@ -12,7 +12,7 @@
 
 #define XNVME_BE_QUEUE_STATE_NBYTES 256
 
-#define XNVME_BE_ASYNC_NBYTES 80
+#define XNVME_BE_ASYNC_NBYTES 88
 #define XNVME_BE_SYNC_NBYTES  24
 #define XNVME_BE_ADMIN_NBYTES 24
 #define XNVME_BE_DEV_NBYTES   40
@@ -67,6 +67,10 @@ struct xnvme_be_async {
 
 	// Provide the completion event FD for the queue
 	int (*get_completion_fd)(struct xnvme_queue *);
+
+	// Add the backend's part to a description that xnvme_queue_get_info() has filled with what
+	// every backend gives; NULL where the backend adds nothing
+	int (*get_info)(struct xnvme_queue *, struct xnvme_queue_info *);
 
 	// Check if the backend is supported in the current environment
 	const char *id;

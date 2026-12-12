@@ -61,6 +61,14 @@ def test_create_io_delete(cijoe, device, be_opts, cli_args):
 
 
 @xnvme_parametrize(["dev"], opts=["be", "admin", "async"])
+def test_info(cijoe, device, be_opts, cli_args):
+    """A queue of every backend describes its interface, capacity and options"""
+
+    err, _ = cijoe.run(f"xnvme test async-intf info {cli_args}")
+    assert not err
+
+
+@xnvme_parametrize(["dev"], opts=["be", "admin", "async"])
 def test_create_placed_enotsup(cijoe, device, be_opts, cli_args):
     """A backend other than upcie returns -ENOTSUP for a placed queue"""
 
