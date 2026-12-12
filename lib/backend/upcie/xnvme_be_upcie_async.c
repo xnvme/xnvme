@@ -49,6 +49,9 @@ xnvme_be_upcie_queue_term(struct xnvme_queue *queue)
 	struct xnvme_queue_upcie *upcie_queue = (void *)queue;
 	struct xnvme_be_upcie_state *state = &xnvme_be_state(queue->base.dev)->upcie_state;
 
+	if (queue->base.opts & XNVME_QUEUE_EXTERNAL) {
+		return xnvme_be_upcie_queue_term_external(queue);
+	}
 	if (g_upcie_rte.connection.alive) {
 		xnvme_be_upcie_cplane_free_qpair(state->ctrlr, &upcie_queue->qpair);
 	} else {
@@ -340,6 +343,7 @@ struct xnvme_be_async g_xnvme_be_upcie_async = {
 	.wait = xnvme_be_nosys_queue_wait,
 	.init = xnvme_be_upcie_queue_init,
 	.init_placed = xnvme_be_upcie_queue_init_placed,
+	.get_info = xnvme_be_upcie_queue_get_info,
 	.term = xnvme_be_upcie_queue_term,
 	.get_completion_fd = xnvme_be_nosys_queue_get_completion_fd,
 #else

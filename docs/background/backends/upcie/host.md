@@ -73,6 +73,20 @@ server places a completion queue in a dma-buf that the client registered with
 queue in its heap. A placed submission queue, and a completion queue in the
 heap or in registered host memory, return `ENOTSUP`.
 
+With `external`, xNVMe creates the queue pair at `sq` and `cq` and submits and
+reaps nothing on it; another device, such as a GPU, drives it with what
+`xnvme_queue_get_info()` describes: the queue identifier, depth and doorbell
+offsets, the controller's CAP, VS and CSTS, and the memory of the two queues
+and of the page of doorbells. The page of doorbells is given as this process's
+mapping of BAR0, and, where vfio-pci exports it (Linux 6.19 and later), as a
+dma-buf in `doorbells.dmabuf_fd`, otherwise -1. Queue memory in a registered
+dma-buf is described by its offset in the dma-buf and, from the name of the
+exporter, as host memory for `udmabuf` and device memory otherwise;
+`dmabuf_fd` is -1, as xNVMe keeps no descriptor of a registered dma-buf. A
+client of a server has the server create an external pair, with both queues in
+one dma-buf registered through that server; the doorbells are then given as
+the client's mapping of BAR0 alone.
+
 (sec-backends-upcie-host-limitations)=
 
 ## Limitations
