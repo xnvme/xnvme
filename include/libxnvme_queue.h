@@ -7,10 +7,10 @@
  */
 
 /**
- * Opaque Command Queue Handle to be initialized by xnvme_queue_init()
+ * Opaque Command Queue Handle created by xnvme_queue_create() or xnvme_queue_init()
  *
- * @see xnvme_queue_init
- * @see xnvme_queue_term
+ * @see xnvme_queue_create
+ * @see xnvme_queue_delete
  *
  * @struct xnvme_queue
  */
@@ -19,11 +19,11 @@ struct xnvme_queue;
 struct xnvme_cmd_ctx;
 
 /**
- * Command Queue initialization options
+ * Command Queue initialization flags, for xnvme_queue_init()
  *
- * @enum xnvme_queue_opts
+ * @enum xnvme_queue_flags
  */
-enum xnvme_queue_opts {
+enum xnvme_queue_flags {
 	XNVME_QUEUE_IOPOLL = 0x1,      ///< XNVME_QUEUE_IOPOLL: queue. is polled for completions
 	XNVME_QUEUE_SQPOLL = 0x1 << 1, ///< XNVME_QUEUE_SQPOLL: queue. is polled for submissions
 	/// XNVME_QUEUE_P2P_CQ_MIRROR: completions land in GPU memory, mirrored to the host
@@ -35,7 +35,92 @@ enum xnvme_queue_opts {
 };
 
 /**
+ * Options of a Command Queue, for xnvme_queue_create()
+ *
+ * Zero-initialize the struct and set what differs from the defaults, for example
+ * `{.capacity = 64, .reap = true}`. A queue the caller places, at 'sq' or 'cq', lies in memory
+ * registered with xnvme_buf_register() or xnvme_buf_register_dmabuf() with the device, starts on
+ * a 4096-byte boundary and occupies contiguous device addresses, which a dma-buf registration and
+ * memory from xnvme_buf_alloc() do. Placing a queue is supported on the upcie backend.
+ *
+ * @struct xnvme_queue_opts
+ */
+struct xnvme_queue_opts {
+	uint32_t capacity; ///< Commands outstanding at most, a power of 2 within [1,2048]
+	bool reap;   ///< Completions are taken with xnvme_queue_reap(), no callback is called
+	bool iopoll; ///< The backend polls for completions
+	bool sqpoll; ///< The backend polls for submissions
+
+	/**
+	 * Where the submission queue lies, capacity + 1 entries of 64 bytes the CPU writes; NULL
+	 * for xNVMe to allocate it
+	 */
+	void *sq;
+
+	/**
+	 * Where the controller writes completions, capacity + 1 entries of 16 bytes, zeroed; NULL
+	 * for xNVMe to allocate it. Without 'cq_mirror' the CPU reads completions here.
+	 */
+	void *cq;
+
+	/**
+	 * Where the CPU reads completions when it cannot read 'cq', for example in GPU memory;
+	 * NULL to read them at 'cq'. The caller keeps 'cq_mirror' a copy of 'cq', for example
+	 * with a kernel on the GPU: it copies each entry in order once its phase tag in 'cq' says
+	 * it is posted, and writes the entry's last 4 bytes, which hold the phase tag, after its
+	 * first 12. Holds capacity + 1 entries of 16 bytes, starts on a 4096-byte boundary and is
+	 * zeroed. Requires 'cq'.
+	 */
+	void *cq_mirror;
+};
+
+/**
+ * Create a Command Queue for asynchronous command submission and completion
+ *
+ * How the queue delivers completions is fixed here. With 'reap' in 'opts', completed commands
+ * are retrieved with xnvme_queue_reap(). Without it, xnvme_queue_poke() calls the callback
+ * assigned with xnvme_queue_set_cb() for each of them. The CPU submits, rings the doorbells and
+ * reaps also on a queue whose memory the caller placed.
+ *
+ * Delete the queue with xnvme_queue_delete(), and before unregistering or freeing the memory of
+ * a placed queue.
+ *
+ * @note Control plane: serialised with the other control-plane calls, not with I/O on the
+ * same device, queue or buffer; see Thread Safety in the API documentation
+ *
+ * @param dev Device handle (::xnvme_dev) obtained with xnvme_dev_open()
+ * @param opts The queue's options, see ::xnvme_queue_opts
+ * @param[out] queue Pointer-pointer to the ::xnvme_queue to create
+ *
+ * @return On success, 0 is returned. On error, negative `errno` is returned; `-EINVAL` for a
+ * capacity out of range, 'cq_mirror' without 'cq', or a placed queue that is not registered, not
+ * aligned or not contiguous; `-ENOTSUP` for a placed queue on a backend other than upcie, or a
+ * placement that a server of the controller cannot make.
+ */
+int
+xnvme_queue_create(struct xnvme_dev *dev, const struct xnvme_queue_opts *opts,
+		   struct xnvme_queue **queue);
+
+/**
+ * Delete a Command Queue created with xnvme_queue_create()
+ *
+ * @note Control plane: serialised with the other control-plane calls, not with I/O on the
+ * same device, queue or buffer; see Thread Safety in the API documentation
+ *
+ * @param queue The queue to delete
+ *
+ * @return On success, 0 is returned. On error, negative `errno` is returned.
+ *
+ * @destroys queue
+ */
+int
+xnvme_queue_delete(struct xnvme_queue *queue);
+
+/**
  * Allocate a Command Queue for asynchronous command submission and completion
+ *
+ * The same as xnvme_queue_create() with 'opts' setting 'capacity' and the flags, and no placed
+ * queue.
  *
  * How the queue delivers completions is fixed here. With ::XNVME_QUEUE_REAP in 'opts', completed
  * commands are retrieved with xnvme_queue_reap(). Without it, xnvme_queue_poke() calls the
@@ -47,7 +132,7 @@ enum xnvme_queue_opts {
  * @param dev Device handle (::xnvme_dev) obtained with xnvme_dev_open()
  * @param capacity Maximum number of outstanding commands on the initialized queue, note that it
  * must be a power of 2 within the range [1,2048]
- * @param opts Queue options, see ::xnvme_queue_opts
+ * @param opts Queue flags, see ::xnvme_queue_flags
  * @param[out] queue Pointer-pointer to the ::xnvme_queue to initialize
  *
  * @return On success, 0 is returned. On error, negative `errno` is returned.
@@ -79,6 +164,8 @@ xnvme_queue_get_outstanding(struct xnvme_queue *queue);
 
 /**
  * Tear down the given ::xnvme_queue
+ *
+ * The same as xnvme_queue_delete().
  *
  * @note Control plane: serialised with the other control-plane calls, not with I/O on the
  * same device, queue or buffer; see Thread Safety in the API documentation

@@ -40,10 +40,9 @@ callback_noop(struct xnvme_cmd_ctx *XNVME_UNUSED(ctx), void *XNVME_UNUSED(cb_arg
 }
 
 int
-xnvme_queue_init(struct xnvme_dev *dev, uint16_t capacity, int opts, struct xnvme_queue **queue)
+xnvme_queue_alloc(struct xnvme_dev *dev, uint16_t capacity, int opts, struct xnvme_queue **queue)
 {
 	size_t queue_nbytes;
-	int err;
 
 	if (!dev) {
 		XNVME_DEBUG("FAILED: !dev");
@@ -78,6 +77,19 @@ xnvme_queue_init(struct xnvme_dev *dev, uint16_t capacity, int opts, struct xnvm
 		SLIST_INSERT_HEAD(&(*queue)->base.pool, &((*queue)->pool_storage[i]), link);
 	}
 
+	return 0;
+}
+
+int
+xnvme_queue_init(struct xnvme_dev *dev, uint16_t capacity, int opts, struct xnvme_queue **queue)
+{
+	int err;
+
+	err = xnvme_queue_alloc(dev, capacity, opts, queue);
+	if (err) {
+		return err;
+	}
+
 	xnvme_lock();
 	err = dev->be.async.init(*queue, opts);
 	xnvme_unlock();
@@ -89,6 +101,58 @@ xnvme_queue_init(struct xnvme_dev *dev, uint16_t capacity, int opts, struct xnvm
 	}
 
 	return 0;
+}
+
+int
+xnvme_queue_create(struct xnvme_dev *dev, const struct xnvme_queue_opts *opts,
+		   struct xnvme_queue **queue)
+{
+	int flags, err;
+
+	if (!dev || !opts || !queue) {
+		XNVME_DEBUG("FAILED: !dev || !opts || !queue");
+		return -EINVAL;
+	}
+	if (opts->capacity > UINT16_MAX) {
+		XNVME_DEBUG("FAILED: capacity(%u)", opts->capacity);
+		return -EINVAL;
+	}
+	flags = (opts->reap ? XNVME_QUEUE_REAP : 0) | (opts->iopoll ? XNVME_QUEUE_IOPOLL : 0) |
+		(opts->sqpoll ? XNVME_QUEUE_SQPOLL : 0);
+
+	if (!opts->sq && !opts->cq && !opts->cq_mirror) {
+		return xnvme_queue_init(dev, (uint16_t)opts->capacity, flags, queue);
+	}
+	if (opts->cq_mirror && !opts->cq) {
+		XNVME_DEBUG("FAILED: cq_mirror without cq");
+		return -EINVAL;
+	}
+	if (!dev->be.async.init_placed) {
+		XNVME_DEBUG("FAILED: be(%s) cannot place a queue", dev->be.attr.name);
+		return -ENOTSUP;
+	}
+
+	err = xnvme_queue_alloc(dev, (uint16_t)opts->capacity, flags, queue);
+	if (err) {
+		return err;
+	}
+
+	xnvme_lock();
+	err = dev->be.async.init_placed(*queue, opts);
+	xnvme_unlock();
+	if (err) {
+		XNVME_DEBUG("FAILED: placing the queue; err(%d)", err);
+		free(*queue);
+		*queue = NULL;
+	}
+
+	return err;
+}
+
+int
+xnvme_queue_delete(struct xnvme_queue *queue)
+{
+	return xnvme_queue_term(queue);
 }
 
 int

@@ -77,7 +77,7 @@ extern "C" {
  *
  * @param dev   An xnvme_dev opened on an ``upcie-cuda`` device
  * @param depth Number of IO slots in the queue
- * @param opts  Queue options, see ::xnvme_queue_opts; 0 for the defaults
+ * @param opts  Queue flags, see ::xnvme_queue_flags; 0 for the defaults
  * @param queue On success, set to a device pointer to the GPU queue
  *
  * @return 0 on success, -ENOTCONN when no ``upcie-cuda`` device is open, another
