@@ -49,6 +49,30 @@ reserved regions.
 
 `uio_pci_generic` is unaffected, as its DMA addresses are physical.
 
+(sec-backends-upcie-host-placed)=
+
+## Queues in memory the caller provides
+
+`xnvme_queue_create()` creates an I/O queue pair whose submission queue, at
+`sq`, or completion queue, at `cq`, lies in memory of the caller's: the heap,
+from `xnvme_buf_alloc()`, memory registered with `xnvme_buf_register()`, or a
+dma-buf registered with `xnvme_buf_register_dmabuf()`. Each queue starts on a
+4096-byte boundary and occupies contiguous device addresses; anything else
+returns `EINVAL`. The controller is given the device address of each placed
+queue, and xNVMe submits and reaps through it as through a queue of its own.
+The heap still holds a submission and a completion queue for the pair, which
+xNVMe does not use.
+
+With `cq_mirror`, the controller writes completions to `cq` and the CPU reads
+them at `cq_mirror`. The caller keeps `cq_mirror` a copy of `cq`, as a kernel
+on a GPU does for a completion queue in GPU memory.
+
+A client of a server (`--homi-id`) has the server create the queue pair. The
+server places a completion queue in a dma-buf that the client registered with
+`xnvme_buf_register_dmabuf()` on that controller, and keeps the submission
+queue in its heap. A placed submission queue, and a completion queue in the
+heap or in registered host memory, return `ENOTSUP`.
+
 (sec-backends-upcie-host-limitations)=
 
 ## Limitations

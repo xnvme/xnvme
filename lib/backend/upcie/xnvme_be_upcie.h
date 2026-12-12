@@ -293,6 +293,22 @@ struct xnvme_buf_reg;
 struct dmamem *
 xnvme_be_upcie_dmem_of(struct dmamem *dmem, void *buf);
 
+/**
+ * The device address of [vaddr, vaddr + nbytes), which must lie in the heap or in one
+ * registration and occupy contiguous device addresses; -EINVAL where it does not
+ */
+int
+xnvme_be_upcie_mem_iova_contiguous(void *vaddr, size_t nbytes, uint64_t *iova);
+
+/**
+ * Where [vaddr, vaddr + nbytes) lies in what the server of `ctrlr` holds: the offset of its
+ * dma-buf registration with the server, and its offset in that; -ENOTSUP where it lies in no
+ * dma-buf registration made with that server
+ */
+int
+xnvme_be_upcie_served_mem_locate(struct xnvme_be_upcie_ctrlr *ctrlr, void *vaddr, size_t nbytes,
+				 uint64_t *desc_offset, uint64_t *offset);
+
 /** The dmamem every payload of `dvec` translates through, as xnvme_be_upcie_dmem_of() gives it;
  * NULL when they translate through different ones */
 struct dmamem *
@@ -382,6 +398,12 @@ xnvme_be_upcie_mptr(struct dmamem *dmem, void *mbuf, size_t mbuf_nbytes, uint64_
 
 int
 xnvme_be_upcie_queue_init(struct xnvme_queue *queue, int opts);
+/**
+ * Create the queue pair of a queue whose submission or completion queue the caller placed, see
+ * struct xnvme_queue_opts
+ */
+int
+xnvme_be_upcie_queue_init_placed(struct xnvme_queue *queue, const struct xnvme_queue_opts *opts);
 int
 xnvme_be_upcie_queue_term(struct xnvme_queue *queue);
 int

@@ -843,6 +843,66 @@ xnvme_be_upcie_dmem_of_iov(struct dmamem *dmem, struct iovec *dvec, size_t dvec_
 	return first;
 }
 
+int
+xnvme_be_upcie_mem_iova_contiguous(void *vaddr, size_t nbytes, uint64_t *iova)
+{
+	struct dmamem *host = &g_upcie_rte.mem.dmem;
+	struct dmamem *dmem = host;
+	struct xnvme_buf_reg *reg;
+
+	if (!vaddr || !nbytes || !iova) {
+		return -EINVAL;
+	}
+	if (g_dmabuf_dmem_alive && !xnvme_buf_reg_find(&g_dmabuf_dmem, vaddr, nbytes, &reg)) {
+		dmem = &g_dmabuf_dmem;
+	} else if (xnvme_buf_reg_find(host, vaddr, nbytes, &reg) &&
+		   !_in_heap((uint64_t)(uintptr_t)host->base_va, host->size, vaddr, nbytes)) {
+		XNVME_DEBUG("FAILED: vaddr(%p) nbytes(%zu) is neither registered nor in the heap",
+			    vaddr, nbytes);
+		return -EINVAL;
+	}
+
+	*iova = dmamem_va_to_iova(dmem, vaddr);
+	if (!*iova) {
+		return -EINVAL;
+	}
+	for (size_t off = 4096; off < nbytes; off += 4096) {
+		if (dmamem_va_to_iova(dmem, (char *)vaddr + off) != *iova + off) {
+			XNVME_DEBUG(
+				"FAILED: vaddr(%p) nbytes(%zu) is not contiguous at offset(%zu)",
+				vaddr, nbytes, off);
+			return -EINVAL;
+		}
+	}
+
+	return 0;
+}
+
+int
+xnvme_be_upcie_served_mem_locate(struct xnvme_be_upcie_ctrlr *ctrlr, void *vaddr, size_t nbytes,
+				 uint64_t *desc_offset, uint64_t *offset)
+{
+	struct xnvme_buf_reg *reg;
+	int at;
+
+	if (!g_dmabuf_dmem_alive || xnvme_buf_reg_find(&g_dmabuf_dmem, vaddr, nbytes, &reg)) {
+		XNVME_DEBUG("FAILED: vaddr(%p) nbytes(%zu) is in no dma-buf registration", vaddr,
+			    nbytes);
+		return -ENOTSUP;
+	}
+	at = _served_regs_find(reg->vaddr, ctrlr);
+	if (at < 0) {
+		XNVME_DEBUG(
+			"FAILED: vaddr(%p) is not registered with the server of this controller",
+			vaddr);
+		return -ENOTSUP;
+	}
+	*desc_offset = g_served_regs.entries[at].offset;
+	*offset = (uint64_t)((char *)vaddr - (char *)reg->vaddr);
+
+	return 0;
+}
+
 static int
 _dmabuf_dmem_init(void)
 {

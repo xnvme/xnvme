@@ -266,7 +266,10 @@
 
 		# libxnvme_queue.h
 		xnvme_queue;
+		xnvme_queue_flags;
 		xnvme_queue_opts;
+		xnvme_queue_create;
+		xnvme_queue_delete;
 		xnvme_queue_init;
 		xnvme_queue_get_capacity;
 		xnvme_queue_get_outstanding;
