@@ -159,6 +159,7 @@ endif
 
 if is_linux
   tests += {'dmabuf_udmabuf.c': []}
+  tests += {'queue_info.c': []}
 endif
 
 tests_exe = {}
