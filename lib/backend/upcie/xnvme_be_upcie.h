@@ -42,7 +42,8 @@ struct xnvme_queue_upcie {
 	uint32_t pokes_idle;     ///< Pokes since the last completion
 	int cqmirror_slot;
 	uint64_t cq_reg_offset; ///< 0 when cq_gpu is not registered with the server
-	uint8_t _rvds[120];
+	int doorbells_fd;       ///< External: the doorbell page as a dma-buf, or -1
+	uint8_t _rvds[116];
 };
 XNVME_STATIC_ASSERT(sizeof(struct xnvme_queue_upcie) == XNVME_BE_QUEUE_STATE_NBYTES,
 		    "Incorrect size")
@@ -295,6 +296,13 @@ struct dmamem *
 xnvme_be_upcie_dmem_of(struct dmamem *dmem, void *buf);
 
 /**
+ * Describe [vaddr, vaddr + nbytes) of the heap or of a registration: host memory, or for a
+ * dma-buf registration, the kind its exporter gives and the offset in the dma-buf
+ */
+void
+xnvme_be_upcie_mem_describe(void *vaddr, size_t nbytes, struct xnvme_mem_info *mem);
+
+/**
  * The device address of [vaddr, vaddr + nbytes), which must lie in the heap or in one
  * registration and occupy contiguous device addresses; -EINVAL where it does not
  */
@@ -356,6 +364,13 @@ xnvme_be_upcie_queue_init(struct xnvme_queue *queue, int opts);
  * Create the queue pair of a queue whose submission or completion queue the caller placed, see
  * struct xnvme_queue_opts
  */
+int
+xnvme_be_upcie_queue_get_info(struct xnvme_queue *queue, struct xnvme_queue_info *info);
+
+/** Delete a queue created with 'external', whose memory is the caller's */
+int
+xnvme_be_upcie_queue_term_external(struct xnvme_queue *queue);
+
 int
 xnvme_be_upcie_queue_init_placed(struct xnvme_queue *queue, const struct xnvme_queue_opts *opts);
 int

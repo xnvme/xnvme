@@ -15,6 +15,14 @@ Test queue pairs created in memory the caller provides
 .SH COMMANDS
 .TP
 .B
+\fBxnvme-test-queue-info-create\fP(1)
+Create and delete external queues in memory from \fBxnvme_buf_alloc\fP(), in memory registered with \fBxnvme_buf_register\fP() and in a registered udmabuf, check their description from \fBxnvme_queue_get_info\fP(), read a block through their doorbells, and check the errors for options that do not fit
+.TP
+.B
+\fBxnvme-test-queue-info-doorbells\fP(1)
+Create an external queue, in a registered udmabuf when served, describe it with \fBxnvme_queue_get_info\fP() and register its page of doorbells as I/O memory with \fBcuMemHostRegister\fP() and \fBhipHostRegister\fP(), as a program that drives the queue from a GPU does; skipped for a runtime without a device, and where the runtime takes no BAR of another device
+.TP
+.B
 \fBxnvme-test-queue-info-mirror\fP(1)
 Read through a queue from \fBxnvme_queue_create\fP() with 'cq_mirror', a thread of the test copying each completion from where the controller writes it, and compare with sync reads; the completion queue lies in memory from \fBxnvme_buf_alloc\fP() and in a registered udmabuf
 .TP

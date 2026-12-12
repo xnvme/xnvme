@@ -7,6 +7,7 @@
 #include <xnvme_be_nosys.h>
 #ifdef XNVME_BE_UPCIE_ENABLED
 #include <errno.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -816,6 +817,47 @@ xnvme_be_upcie_dmem_of_iov(struct dmamem *dmem, struct iovec *dvec, size_t dvec_
 	return first;
 }
 
+/* What memory a dma-buf exports, by the name of its exporter; 0 when it cannot be read */
+static uint32_t
+_dmabuf_kind(int fd)
+{
+	char path[64], line[128];
+	uint32_t kind = XNVME_MEM_KIND_NONE;
+	FILE *stream;
+
+	snprintf(path, sizeof(path), "/proc/self/fdinfo/%d", fd);
+	stream = fopen(path, "r");
+	if (!stream) {
+		return kind;
+	}
+	while (fgets(line, sizeof(line), stream)) {
+		if (strncmp(line, "exp_name:", 9)) {
+			continue;
+		}
+		/* udmabuf exports host memory, the other exporters the memory of a device */
+		kind = strstr(line + 9, "udmabuf") ? XNVME_MEM_KIND_HOST : XNVME_MEM_KIND_DEVICE;
+		break;
+	}
+	fclose(stream);
+
+	return kind;
+}
+
+void
+xnvme_be_upcie_mem_describe(void *vaddr, size_t nbytes, struct xnvme_mem_info *mem)
+{
+	struct xnvme_buf_reg *reg;
+
+	mem->kind = XNVME_MEM_KIND_HOST;
+	mem->va = (uint64_t)(uintptr_t)vaddr;
+	mem->nbytes = nbytes;
+	mem->dmabuf_fd = -1;
+	if (g_dmabuf_dmem_alive && !xnvme_buf_reg_find(&g_dmabuf_dmem, vaddr, nbytes, &reg)) {
+		mem->kind = reg->kind;
+		mem->dmabuf_offset = (uint64_t)((char *)vaddr - (char *)reg->vaddr);
+	}
+}
+
 int
 xnvme_be_upcie_mem_iova_contiguous(void *vaddr, size_t nbytes, uint64_t *iova)
 {
@@ -1108,9 +1150,13 @@ xnvme_be_upcie_buf_register_dmabuf(const struct xnvme_dev *dev, int fd, void *va
 	err = xnvme_buf_reg_add(&g_dmabuf_dmem, vaddr, nbytes, 0);
 	if (err) {
 		_dmabuf_unmap(vaddr);
+		return err;
+	}
+	if (!xnvme_buf_reg_find(&g_dmabuf_dmem, vaddr, nbytes, &reg)) {
+		reg->kind = _dmabuf_kind(fd);
 	}
 
-	return err;
+	return 0;
 }
 
 static int

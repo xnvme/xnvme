@@ -35,6 +35,7 @@ extern "C" {
 #include "libxnvme_opts.h"
 #include "libxnvme_dev.h"
 #include "libxnvme_be.h"
+#include "libxnvme_queue_info.h"
 #include "libxnvme_buf.h"
 #include "libxnvme_geo.h"
 #include "libxnvme_ident.h"

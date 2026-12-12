@@ -175,7 +175,8 @@ foreach test_source, tests_args : tests
     dependencies: (
       [thread_dep]
       + (test_source == 'liburing.c' ? [uring_dep] : [])
-      + (test_source == 'map.c' and conf_data.get('XNVME_HIP_ENABLED') ? [hip_dep] : [])
+      + (test_source in ['map.c', 'queue_info.c'] and conf_data.get('XNVME_HIP_ENABLED') ? [hip_dep] : [])
+      + (test_source == 'queue_info.c' and conf_data.get('XNVME_BE_UPCIE_CUDA_ENABLED') ? [cuda_dep] : [])
       + (test_source == 'dmabuf_vfio.c' ? [upcie_dep] : [])
     ),
     install_rpath: xnvmelib_rpath,
@@ -225,6 +226,24 @@ test(
   python3,
   args: [files('sub_headers.py'), meson.project_source_root() / 'include'],
 )
+
+# OpenCL C only on Linux, where clang ships the OpenCL headers in every
+# distribution CI builds on
+if cc.get_argument_syntax() == 'gcc'
+  cxx = find_program('c++', 'g++', 'clang++', required: false)
+  clang = find_program('clang', required: false)
+  test(
+    'tests - the standalone headers compile on their own',
+    python3,
+    args: [
+      files('standalone_headers.py'),
+      cc.cmd_array()[-1],
+      cxx.found() ? cxx.full_path() : '-',
+      (is_linux and clang.found()) ? clang.full_path() : '-',
+      meson.project_source_root() / 'include',
+    ],
+  )
+endif
 
 test(
   'tests - printers are declared in libxnvme_pp.h only',

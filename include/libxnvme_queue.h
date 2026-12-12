@@ -52,6 +52,13 @@ struct xnvme_queue_opts {
 	bool sqpoll; ///< The backend polls for submissions
 
 	/**
+	 * Another device drives the queue pair, for example a kernel on a GPU, with what
+	 * xnvme_queue_get_info() gives. xNVMe creates and deletes the pair and submits and reaps
+	 * nothing on it. Requires 'sq' and 'cq', and no 'cq_mirror'.
+	 */
+	bool external;
+
+	/**
 	 * Where the submission queue lies, capacity + 1 entries of 64 bytes the CPU writes; NULL
 	 * for xNVMe to allocate it
 	 */
@@ -93,9 +100,11 @@ struct xnvme_queue_opts {
  * @param[out] queue Pointer-pointer to the ::xnvme_queue to create
  *
  * @return On success, 0 is returned. On error, negative `errno` is returned; `-EINVAL` for a
- * capacity out of range, 'cq_mirror' without 'cq', or a placed queue that is not registered, not
- * aligned or not contiguous; `-ENOTSUP` for a placed queue on a backend other than upcie, or a
- * placement that a server of the controller cannot make.
+ * capacity out of range, 'cq_mirror' without 'cq', 'external' without both 'sq' and 'cq' or with
+ * 'cq_mirror', or a placed queue that is not registered, not aligned or not contiguous;
+ * `-ENOTSUP` for a placed queue on a backend other than upcie, or a placement that a server of
+ * the controller cannot make; `-ERANGE` for an external queue deeper than the controller allows;
+ * `-EPROTO` for an external queue whose doorbells lie outside the first page from SQ0TDBL.
  */
 int
 xnvme_queue_create(struct xnvme_dev *dev, const struct xnvme_queue_opts *opts,
@@ -184,7 +193,7 @@ xnvme_queue_term(struct xnvme_queue *queue);
  *
  * Calls the callback of each completed command, see xnvme_queue_set_cb(). Set 'max' to limit
  * number of completions, 0 means no max. On a queue initialized with ::XNVME_QUEUE_REAP it
- * returns -EINVAL.
+ * returns -EINVAL, and on a queue created with 'external' in its ::xnvme_queue_opts, -EPERM.
  *
  * @param queue Pointer to the ::xnvme_queue to poke for completions
  * @param max The max number of completions to complete
@@ -199,7 +208,8 @@ xnvme_queue_poke(struct xnvme_queue *queue, uint32_t max);
  * Process outstanding commands on the given ::xnvme_queue until it is empty
  *
  * Calls xnvme_queue_poke() until no command is outstanding. On a queue initialized with
- * ::XNVME_QUEUE_REAP it returns -EINVAL, as xnvme_queue_poke() does.
+ * ::XNVME_QUEUE_REAP it returns -EINVAL, and on an external queue -EPERM, as xnvme_queue_poke()
+ * does.
  *
  * @param queue Pointer to the ::xnvme_queue to wait/process commands on
  *
@@ -234,7 +244,7 @@ xnvme_queue_drain(struct xnvme_queue *queue);
  *
  * Only a queue initialized with ::XNVME_QUEUE_REAP delivers completions this way, and no
  * callback is called on such a queue. For any other queue, and for a 'max' of 0,
- * xnvme_queue_reap() returns -EINVAL with 'ncompleted' 0.
+ * xnvme_queue_reap() returns -EINVAL with 'ncompleted' 0, and for an external queue, -EPERM.
  *
  * @param queue Pointer to the ::xnvme_queue to retrieve completed commands of
  * @param[out] completions Array of at least 'max' pointers, receiving the command-contexts
@@ -244,7 +254,8 @@ xnvme_queue_drain(struct xnvme_queue *queue);
  *
  * @return On success, 0 is returned. On error, negative `errno` is returned: -EINTR, -EAGAIN
  * or -EBUSY when the queue is intact and the call is to be repeated, -EINVAL for a queue
- * without ::XNVME_QUEUE_REAP or a 'max' of 0, and any other when the queue failed.
+ * without ::XNVME_QUEUE_REAP or a 'max' of 0, -EPERM for an external queue, and any other when
+ * the queue failed.
  *
  * @len completions max
  * @len completions ncompleted
@@ -265,7 +276,7 @@ xnvme_queue_reap(struct xnvme_queue *queue, struct xnvme_cmd_ctx **completions, 
  * @param queue Pointer to the ::xnvme_queue to retrieve a command-context for
  *
  * @return On success, a command-context is returned. On error, NULL is returned and `errno` is set
- * to indicate the error.
+ * to indicate the error; `EPERM` for an external queue.
  */
 struct xnvme_cmd_ctx *
 xnvme_queue_get_cmd_ctx(struct xnvme_queue *queue);
@@ -317,3 +328,19 @@ xnvme_queue_set_cb(struct xnvme_queue *queue, xnvme_queue_cb cb, void *cb_arg);
  */
 int
 xnvme_queue_get_completion_fd(struct xnvme_queue *queue);
+
+/**
+ * Describe the given queue
+ *
+ * Works on a queue of any backend. For an external queue, the description is everything the
+ * program that drives it needs, see ::xnvme_queue_info; delete the queue with
+ * xnvme_queue_delete() once that program has stopped, and before unregistering the memory of its
+ * queues, since the controller aborts the commands it has submitted and not reaped.
+ *
+ * @param queue The queue to describe
+ * @param[out] info The queue's description
+ *
+ * @return On success, 0 is returned. On error, negative `errno` is returned.
+ */
+int
+xnvme_queue_get_info(struct xnvme_queue *queue, struct xnvme_queue_info *info);

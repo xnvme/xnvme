@@ -27,8 +27,12 @@ Create a queue, read 'qdepth' LBAs through it and tear it down, 'count' times
 As init_io_term, with the queues from \fBxnvme_queue_create\fP() and deleted with \fBxnvme_queue_delete\fP()
 .TP
 .B
+\fBxnvme-test-async-intf-info\fP(1)
+Describe a queue with \fBxnvme_queue_get_info\fP(), with and without 'reap', and check the interface, the capacity and the options
+.TP
+.B
 \fBxnvme-test-async-intf-create_placed_enotsup\fP(1)
-Check that \fBxnvme_queue_create\fP() returns \fB-ENOTSUP\fP for a placed 'sq', a placed 'cq' and a placed 'cq' with 'cq_mirror', on a backend that places no queue
+Check that \fBxnvme_queue_create\fP() returns \fB-ENOTSUP\fP for a placed 'sq', a placed 'cq', a placed 'cq' with 'cq_mirror' and an external queue, on a backend that places no queue
 .TP
 .B
 \fBxnvme-test-async-intf-init_exhaust\fP(1)
