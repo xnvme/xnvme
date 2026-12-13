@@ -57,6 +57,15 @@ changes. A source archive made with ``meson dist``, such as the
 A copy of the sources with neither git metadata nor that stamp shows
 ``unknown`` in its place.
 
+After the results, a ``NUMA locality`` table gives one row per job: the CPU
+the job's thread runs on and that CPU's NUMA node, the device and the NUMA
+node of its PCIe function, and the NUMA node and smallest page size of the
+job's payload, as ``xnvme_buf_get_props()`` reports them. A node or page size
+that is not known prints as ``-``, for example for a payload in GPU memory or
+in a dma-buf, or for a device that is not a PCIe function of this host. A job whose CPU or payload lies on another
+node than its device is counted in a warning below the table, since its I/O
+crosses the interconnect between the nodes.
+
 Example — sequential read on a single device::
 
    xnvme perf-storage run --iopattern read --qdepth 32 --iosize 4096 \

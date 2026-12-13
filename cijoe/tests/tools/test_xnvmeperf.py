@@ -61,6 +61,31 @@ def test_run_randwrite(cijoe, device, be_opts, cli_args):
 
 
 @xnvme_parametrize(labels=["nvm"], opts=["be"])
+def test_run_reports_numa_locality(cijoe, device, be_opts, cli_args):
+    """A run prints, per job, the NUMA nodes of its CPU, its device and its payload"""
+
+    homi_id = get_homi_id()
+    homi_arg = f"--homi-id {homi_id}" if homi_id else ""
+
+    err, state = cijoe.run(
+        f"xnvme perf-storage run --iopattern randread --qdepth 8 --iosize 4096 --runtime 1"
+        f" --cpumask 0x1 --be {be_opts['be']} {homi_arg} {device['uri']}"
+    )
+    assert not err
+
+    lines = state.output().splitlines()
+    heads = [i for i, line in enumerate(lines) if line.strip() == "NUMA locality"]
+    assert heads, state.output()
+
+    # The header, then one row per job: CPU, CPU node, device, device node, payload node, pages
+    row = lines[heads[-1] + 2].split()
+    assert row[0] == "0", state.output()
+    assert row[2] == device["uri"], state.output()
+    if get_osname() == "linux":
+        assert row[1].isdigit(), state.output()
+
+
+@xnvme_parametrize(labels=["nvm"], opts=["be"])
 def test_run_randread_reap(cijoe, device, be_opts, cli_args):
     """Completions retrieved with xnvme_queue_reap() instead of called back"""
 
@@ -518,6 +543,15 @@ def _run_dmabuf_fd(cijoe, device, be_opts, iopattern, iosize):
     assert total, state.output()
     assert float(total[-1][1]) > 0, "completed no I/O"
     assert int(total[-1][3]) == 0, "I/O failed"
+
+    # The CPU cannot access the payloads, so their node and page size are not known
+    lines = state.output().splitlines()
+    heads = [i for i, line in enumerate(lines) if line.strip() == "NUMA locality"]
+    assert heads, state.output()
+    rows = [line.split() for line in lines[heads[-1] + 2 : heads[-1] + 6]]
+    assert len(rows) == 4, state.output()
+    for row in rows:
+        assert row[-2:] == ["-", "-"], state.output()
 
 
 @pytest.mark.parametrize("iopattern", ["randread", "randwrite"])
