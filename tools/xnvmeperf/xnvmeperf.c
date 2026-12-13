@@ -12,6 +12,9 @@
 #include <unistd.h>
 #ifdef __linux__
 #include <sys/mman.h>
+#ifdef __linux__
+#include <sys/syscall.h>
+#endif
 #endif
 
 #include <libxnvme.h>
@@ -53,6 +56,9 @@ struct xnvmeperf_job {
 	uint8_t *bslot_inuse;
 	struct xnvmeperf_bref *brefs;
 	uint32_t nslots;
+	int cpu_node;              ///< NUMA node of the CPU the job's thread runs on; -1 when not known
+	int buf_node;              ///< NUMA node of the payload, see xnvme_buf_get_props(); -1 likewise
+	uint64_t buf_page_nbytes;  ///< Smallest page size mapping the payload; 0 when not known
 };
 
 struct xnvmeperf_thread {
@@ -666,6 +672,90 @@ job_bounce_init(struct xnvmeperf_job *job, struct xnvmeperf_args *args)
 	return 0;
 }
 
+/**
+ * The NUMA node of the CPU the calling thread runs on
+ *
+ * @return The node, or -1 where the platform does not say
+ */
+static int
+cpu_numa_node(void)
+{
+#if defined(__linux__) && defined(SYS_getcpu)
+	unsigned int cpu = 0, node = 0;
+
+	if (!syscall(SYS_getcpu, &cpu, &node, NULL)) {
+		return (int)node;
+	}
+#endif
+	return -1;
+}
+
+/**
+ * The NUMA node of the PCIe function behind a device URI, as sysfs gives it
+ *
+ * Takes a PCI address, such as 0000:01:00.0, or a block or generic device node of the
+ * kernel's NVMe driver, such as /dev/nvme0n1 or /dev/ng0n1.
+ *
+ * @return The node, or -1 when the URI names no such device or the kernel does not know
+ */
+static int
+dev_numa_node(const char *uri)
+{
+#ifdef __linux__
+	const char *name = strrchr(uri, '/');
+	char path[256];
+	FILE *fp = NULL;
+	int node = -1;
+
+	if (!strncmp(uri, "/dev/", 5) && name) {
+		snprintf(path, sizeof(path), "/sys/class/block/%s/device/device/numa_node", name + 1);
+		fp = fopen(path, "r");
+		if (!fp) {
+			snprintf(path, sizeof(path),
+				 "/sys/class/nvme-generic/%s/device/device/numa_node", name + 1);
+			fp = fopen(path, "r");
+		}
+	} else if (!strchr(uri, '/')) {
+		snprintf(path, sizeof(path), "/sys/bus/pci/devices/%s/numa_node", uri);
+		fp = fopen(path, "r");
+	}
+	if (fp) {
+		if (fscanf(fp, "%d", &node) != 1) {
+			node = -1;
+		}
+		fclose(fp);
+	}
+
+	return node;
+#else
+	(void)uri;
+	return -1;
+#endif
+}
+
+/**
+ * Record the NUMA node of the job's CPU and payload, once the thread runs where it will
+ *
+ * The payload is read where the CPU has written it, so that the kernel has placed its pages.
+ */
+static void
+job_locality(struct xnvmeperf_job *job, struct xnvmeperf_args *args)
+{
+	void *payload = job->buf ? job->buf : (job->bbufs ? job->bbufs[0] : NULL);
+	struct xnvme_buf_props props = {0};
+
+	job->cpu_node = cpu_numa_node();
+	job->buf_node = -1;
+	job->buf_page_nbytes = 0;
+	if (payload && !xnvme_buf_get_props(payload, args->iosize, &props)) {
+		job->buf_node = props.numa_node;
+		// A range the CPU cannot access, such as a dma-buf's, maps no pages of the memory
+		if (props.cpu_access != XNVME_BUF_PROP_NO) {
+			job->buf_page_nbytes = props.page_nbytes;
+		}
+	}
+}
+
 static int
 thread_init(struct xnvmeperf_thread *thread, struct xnvmeperf_args *args)
 {
@@ -752,6 +842,10 @@ thread_fn(void *arg)
 				return NULL;
 			}
 		}
+	}
+
+	for (int i = 0; i < thread->ndevs; i++) {
+		job_locality(&thread->jobs[i], args);
 	}
 
 	xnvme_timer_start(&timer);
@@ -982,6 +1076,60 @@ print_intermediate_thread_result(struct xnvmeperf_thread *threads, struct xnvmep
 	*prev_completed = completed;
 }
 
+/**
+ * Print, per job, the NUMA nodes of its CPU, its device and its payload, and the page size
+ *
+ * A job whose CPU or payload lies on another node than its device crosses the interconnect
+ * between the nodes on every I/O, which shows as lower IOPS or higher latency. A node that is
+ * not known prints as '-', for example a payload in GPU memory or a device that is not a
+ * PCIe function of this host.
+ */
+static void
+print_locality(struct xnvmeperf_thread *threads, struct xnvmeperf_args *args)
+{
+	int nremote = 0;
+
+	printf("\n NUMA locality\n");
+	printf(" %-6s %-8s %-20s %-11s %-12s %s\n", "CPU", "CPU node", "Device", "Device node",
+	       "Payload node", "Payload pages");
+	for (int t = 0; t < args->ncpus; t++) {
+		struct xnvmeperf_thread *thread = &threads[t];
+
+		for (int j = 0; j < thread->njobs; j++) {
+			struct xnvmeperf_job *job = &thread->jobs[j];
+			const char *uri = args->dev_uris[(thread->job_start + j) / (int)args->nqueues];
+			int dev_node = dev_numa_node(uri);
+			char cpu_s[16] = "-", dev_s[16] = "-", buf_s[16] = "-", pages_s[24] = "-";
+
+			if (job->cpu_node >= 0) {
+				snprintf(cpu_s, sizeof(cpu_s), "%d", job->cpu_node);
+			}
+			if (dev_node >= 0) {
+				snprintf(dev_s, sizeof(dev_s), "%d", dev_node);
+			}
+			if (job->buf_node >= 0) {
+				snprintf(buf_s, sizeof(buf_s), "%d", job->buf_node);
+			}
+			if (job->buf_page_nbytes) {
+				snprintf(pages_s, sizeof(pages_s), "%" PRIu64 " KiB",
+					 job->buf_page_nbytes / 1024);
+			}
+			printf(" %-6" PRIu16 " %-8s %-20s %-11s %-12s %s\n", thread->cpu, cpu_s, uri,
+			       dev_s, buf_s, pages_s);
+
+			if ((dev_node >= 0) && (((job->cpu_node >= 0) && (job->cpu_node != dev_node)) ||
+						((job->buf_node >= 0) && (job->buf_node != dev_node)))) {
+				nremote++;
+			}
+		}
+	}
+	if (nremote) {
+		printf(" Warning: %d job(s) run with their CPU or payload on another NUMA node "
+		       "than their device\n",
+		       nremote);
+	}
+}
+
 static void
 print_results(struct xnvmeperf_thread *threads, struct xnvmeperf_args *args)
 {
@@ -1043,6 +1191,7 @@ print_results(struct xnvmeperf_thread *threads, struct xnvmeperf_args *args)
 
 	print_perf_results("xnvme perf-storage run", elapsed, args->dev_uris, args->ndevs, iops,
 			   mibps, failed, cpus);
+	print_locality(threads, args);
 
 done:
 	if (cpus_bufs) {
