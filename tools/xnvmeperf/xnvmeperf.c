@@ -71,6 +71,7 @@ struct xnvmeperf_thread {
 	struct xnvme_dev **devs;
 	int ndevs;
 	int done;
+	int err; ///< Set by the thread when it fails before its run; the run then fails with it
 };
 
 #ifndef XNVME_RAND_R_ENABLED
@@ -531,23 +532,26 @@ setup_job(struct xnvmeperf_job *job, struct xnvme_dev *dev, struct xnvmeperf_arg
 	return 0;
 }
 
-static uint64_t g_dmabuf_slices;
-
 static uint64_t
 dmabuf_slice_nbytes(const struct xnvmeperf_args *args)
 {
 	return ((uint64_t)args->iosize + 4095) & ~(uint64_t)4095;
 }
 
+/**
+ * Allocate the payload of the job with the given index among all jobs of the run
+ *
+ * The job index picks the job's slice of an inherited dma-buf, so that each job has its own.
+ */
 static void *
-io_buf_alloc(struct xnvme_dev *dev, const struct xnvmeperf_args *args)
+io_buf_alloc(struct xnvme_dev *dev, const struct xnvmeperf_args *args, int job_idx)
 {
 	void *buf;
 	int err;
 
 	if (args->dmabuf_va) {
 		uint64_t nslices = args->dmabuf_nbytes / dmabuf_slice_nbytes(args);
-		uint64_t slice = g_dmabuf_slices++ % nslices;
+		uint64_t slice = (uint64_t)job_idx % nslices;
 
 		// Each job registers the whole dma-buf; the library counts the registrations
 		err = xnvme_buf_register_dmabuf(dev, args->dmabuf_fd, args->dmabuf_va);
@@ -778,6 +782,24 @@ thread_init(struct xnvmeperf_thread *thread, struct xnvmeperf_args *args)
 			xnvme_cli_perr("Failed: setup_job()", err);
 			return err;
 		}
+	}
+
+	return err;
+}
+
+/**
+ * Allocate and fill the payload of each job of the thread
+ *
+ * Called by the thread once it is pinned, so that the pages a CPU allocator hands out are
+ * first touched, and thereby placed, on the NUMA node of the thread's CPU.
+ */
+static int
+thread_payload_init(struct xnvmeperf_thread *thread, struct xnvmeperf_args *args)
+{
+	int err;
+
+	for (int i = 0; i < thread->ndevs; i++) {
+		struct xnvmeperf_job *job = &thread->jobs[i];
 
 		if (args->buf_host_bounce) {
 			err = job_bounce_init(job, args);
@@ -785,17 +807,28 @@ thread_init(struct xnvmeperf_thread *thread, struct xnvmeperf_args *args)
 				xnvme_cli_perr("Failed: job_bounce_init()", err);
 				return err;
 			}
-		} else {
-			job->buf = io_buf_alloc(job->dev, args);
-			if (!job->buf) {
-				err = -errno;
-				xnvme_cli_perr("Failed: IO buffer allocation", err);
-				return err;
-			}
+			continue;
+		}
+
+		job->buf = io_buf_alloc(job->dev, args, thread->job_start + i);
+		if (!job->buf) {
+			err = -errno;
+			xnvme_cli_perr("Failed: IO buffer allocation", err);
+			return err;
+		}
+
+		// The CPU may be unable to access a dma-buf: no fill
+		if (args->dmabuf_va) {
+			continue;
+		}
+		err = xnvme_buf_fill(job->buf, args->iosize, "anum");
+		if (err) {
+			xnvme_cli_perr("Failed: xnvme_buf_fill()", err);
+			return err;
 		}
 	}
 
-	return err;
+	return 0;
 }
 
 /**
@@ -827,21 +860,16 @@ thread_fn(void *arg)
 	if (args->buf_host_bounce && xnvmeperf_gpu_set_device(args->opts.gpu_id)) {
 		fprintf(stderr, "Error: could not select GPU %u on this thread\n",
 			args->opts.gpu_id);
+		thread->err = -ENODEV;
+		thread->done = 1;
 		return NULL;
 	}
 
-	// The bounce ring is read into, and the CPU may be unable to access a dma-buf: no fill
-	if (!args->buf_host_bounce && !args->dmabuf_va) {
-		for (int i = 0; i < thread->ndevs; i++) {
-			struct xnvmeperf_job *job = &thread->jobs[i];
-
-			err = xnvme_buf_fill(job->buf, args->iosize, "anum");
-			if (err) {
-				xnvme_cli_perr("Failed: xnvme_buf_fill()", err);
-				thread->done = 1;
-				return NULL;
-			}
-		}
+	err = thread_payload_init(thread, args);
+	if (err) {
+		thread->err = err;
+		thread->done = 1;
+		return NULL;
 	}
 
 	for (int i = 0; i < thread->ndevs; i++) {
@@ -1251,7 +1279,7 @@ xnvmeperf_run(struct xnvmeperf_args *args)
 	struct xnvmeperf_thread *threads = NULL;
 	struct xnvme_dev **devs;
 	pthread_t *tids = NULL;
-	int total_jobs, nthreads, err;
+	int total_jobs, nthreads, err, thread_err = 0;
 
 	// Pre-open all devices, as they can only be opened once.
 	err = xnvmeperf_open_devs(args, &devs);
@@ -1366,6 +1394,17 @@ skip_reporting:
 		pthread_join(tids[i], NULL);
 	}
 
+	for (int i = 0; i < args->ncpus; i++) {
+		if (threads[i].err) {
+			fprintf(stderr, "Failed: thread: %d, err: %d\n", i, threads[i].err);
+			thread_err = thread_err ? thread_err : threads[i].err;
+		}
+	}
+	if (thread_err) {
+		err = err ? err : thread_err;
+		goto term_threads;
+	}
+
 	print_results(threads, args);
 
 	for (int t = 0; t < args->ncpus; t++) {
@@ -1383,6 +1422,10 @@ skip_reporting:
 	}
 
 term_threads:
+	// The job threads allocated on --gpu-id; the GPU runtime's current device is per thread
+	if (args->buf_host_bounce || args->gpu_buf) {
+		xnvmeperf_gpu_set_device(args->opts.gpu_id);
+	}
 	for (int i = 0; i < nthreads; i++) {
 		thread_term(&threads[i]);
 	}
