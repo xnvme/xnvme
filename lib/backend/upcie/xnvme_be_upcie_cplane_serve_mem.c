@@ -41,7 +41,7 @@ static int
 _xnvme_be_upcie_cplane_serve_buf_alloc(size_t nbytes, size_t align, uint64_t *offset,
 				       uint64_t *alloc_nbytes)
 {
-	const size_t heap_align = g_upcie_rte.mem.heap.alignment;
+	const size_t heap_align = dmamem_heap_alignment(&g_upcie_rte.mem.heap);
 	size_t at, want;
 	int free_slot = -1;
 	int err;

@@ -4,7 +4,7 @@
 
 [wrap-git]
 url = https://github.com/safl/upcie-ipc.git
-revision = f4ba7b4428c7e3b4c44853de2b6c20f80c0bb0bb
+revision = f0d82e74cd45797641b4dbfa332a12d209845f5f
 depth = 1
 
 [provide]
