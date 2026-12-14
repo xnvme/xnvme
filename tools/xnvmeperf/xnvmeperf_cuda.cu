@@ -148,6 +148,8 @@ xnvmeperf_cuda_kernel_run(struct xnvme_cuda_queue **qps, union xnvme_spec_sqe *c
 			xnvme_cuda_cq_update(qp, batch);
 			completed += batch;
 		}
+		/* The next group reaps from the head thread 0 just moved */
+		__syncthreads();
 		turn = (turn + 1) % nbatches;
 	}
 
