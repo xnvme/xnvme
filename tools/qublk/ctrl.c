@@ -156,9 +156,10 @@ qublk_ctrl_set_params(struct qublk_dev *dev)
 				.attrs = (dev->has_vwc ? UBLK_ATTR_VOLATILE_CACHE : 0) |
 					 ((dev->has_vwc && dev->has_fua) ? UBLK_ATTR_FUA : 0),
 				.logical_bs_shift = lba_shift,
-				.physical_bs_shift = lba_shift,
-				.io_opt_shift = lba_shift,
-				.io_min_shift = lba_shift,
+				.physical_bs_shift = dev->physical_bs_shift,
+				.io_opt_shift = dev->io_opt_shift,
+				.io_min_shift = dev->io_min_shift,
+				.chunk_sectors = dev->chunk_sectors,
 				.max_sectors = dev->max_io_buf >> XNVME_UNIVERSAL_SECT_SH,
 				.dev_sectors = dev_sectors_512,
 			},

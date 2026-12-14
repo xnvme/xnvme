@@ -81,6 +81,11 @@ struct qublk_dev {
 	struct xnvme_dev *xdev;
 	const struct xnvme_geo *geo;
 	uint8_t lba_shift;
+	// Queue limits as the kernel's nvme_update_disk_info(), sizes as shifts
+	uint8_t physical_bs_shift;
+	uint8_t io_min_shift;
+	uint8_t io_opt_shift;   ///< The physical block size when there is no optimal size
+	uint32_t chunk_sectors; ///< NOIOB in 512 B sectors, zero when not used
 	uint8_t has_vwc;
 	uint8_t has_fua;
 	uint8_t has_dsm;              ///< DISCARD is served as Dataset Management deallocate
