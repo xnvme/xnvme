@@ -29,8 +29,9 @@ xnvme_be_upcie_heap_alloc(size_t nbytes, size_t align, size_t *offset)
 	int err;
 
 	pthread_mutex_lock(&g_upcie_rte.mem.lock);
-	err = dmamem_heap_alloc_aligned(&g_upcie_rte.mem.heap, nbytes,
-					align ? align : g_upcie_rte.mem.heap.alignment, offset);
+	err = dmamem_heap_alloc_aligned(
+		&g_upcie_rte.mem.heap, nbytes,
+		align ? align : dmamem_heap_alignment(&g_upcie_rte.mem.heap), offset);
 	pthread_mutex_unlock(&g_upcie_rte.mem.lock);
 
 	return err;
