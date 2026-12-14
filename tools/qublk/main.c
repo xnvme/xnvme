@@ -181,6 +181,69 @@ dev_init_write_zeroes(struct qublk_dev *dev, const struct xnvme_spec_idfy_ctrlr 
 		       (ns->dlfeat & XNVME_SPEC_IDFY_NS_DLFEAT_WRITE_ZERO_DEALLOCATE);
 }
 
+// Largest power of two not above 'val', as a shift; the kernel shifts a 32-bit 1
+static uint8_t
+pow2_floor_shift(uint64_t val)
+{
+	return (uint8_t)XNVME_MIN_U64(63 - __builtin_clzll(val), 31);
+}
+
+/*
+ * Queue limits follow the kernel's nvme_update_disk_info() and
+ * nvme_set_chunk_sectors(). ublk takes the sizes as shifts, so each is rounded
+ * down to a power of two.
+ *
+ * ublk has no way to send "no io_opt"; it sets io_opt to 1 << io_opt_shift,
+ * and only kernels from 6.13 round an io_opt of 1 down to none. Without an
+ * optimal size, io_opt is sent as the physical block size, where the kernel
+ * nvme driver reports 0.
+ *
+ * Without passthru or identify, every size is the LBA size and there is no
+ * chunk.
+ */
+static void
+dev_init_limits(struct qublk_dev *dev, const struct xnvme_spec_idfy_ctrlr *ctrlr,
+		uint8_t passes_nvme)
+{
+	const struct xnvme_spec_idfy_ns *ns = xnvme_dev_get_ns(dev->xdev);
+	uint64_t bs = 1ull << dev->lba_shift;
+	uint64_t atomic_bs = bs, phys_bs = bs, io_opt = 0;
+	uint32_t iob;
+
+	dev->physical_bs_shift = dev->lba_shift;
+	dev->io_min_shift = dev->lba_shift;
+	dev->io_opt_shift = dev->lba_shift;
+	dev->chunk_sectors = 0;
+	if (!passes_nvme || !ctrlr || !ns) {
+		return;
+	}
+
+	// A non-zero NABO is not supported by the kernel, which falls back to bs
+	if (!ns->nabo) {
+		if ((ns->nsfeat & XNVME_SPEC_IDFY_NS_NSFEAT_NS_ATOMIC_WRITE_UNIT) && ns->nawupf) {
+			atomic_bs = (1ull + ns->nawupf) * bs;
+		} else {
+			atomic_bs = (1ull + ctrlr->awupf) * bs;
+		}
+	}
+	if (ns->nsfeat & XNVME_SPEC_IDFY_NS_NSFEAT_OPTIMAL_PERFORMANCE) {
+		phys_bs = (1ull + ns->npwg) * bs;
+		if (ns->nows) {
+			io_opt = (1ull + ns->nows) * bs;
+		}
+	}
+
+	dev->physical_bs_shift = pow2_floor_shift(XNVME_MIN_U64(phys_bs, atomic_bs));
+	dev->io_min_shift = pow2_floor_shift(phys_bs);
+	dev->io_opt_shift = io_opt ? pow2_floor_shift(io_opt) : dev->physical_bs_shift;
+
+	// Zoned namespaces take the zone size as the chunk instead
+	iob = (uint32_t)ns->noiob << (dev->lba_shift - XNVME_UNIVERSAL_SECT_SH);
+	if (xnvme_is_pow2(iob) && dev->geo->type != XNVME_GEO_ZONED) {
+		dev->chunk_sectors = iob;
+	}
+}
+
 static int
 dev_init(struct qublk_dev *dev, uint32_t want_max_io)
 {
@@ -210,6 +273,7 @@ dev_init(struct qublk_dev *dev, uint32_t want_max_io)
 		ctrlr ? (uint8_t)xnvme_bits_get(ctrlr->vwc, XNVME_SPEC_IDFY_CTRLR_VWC_PRESENT) : 1;
 	dev->has_fua = backend_honours_fua(dev->xdev);
 	dev_init_discard(dev, ctrlr, passes_nvme);
+	dev_init_limits(dev, ctrlr, passes_nvme);
 
 	cap_max = dev->geo->mdts_nbytes ? dev->geo->mdts_nbytes : QUBLK_DEFAULT_MAX_IO_CAP;
 	dev_init_write_zeroes(dev, ctrlr, passes_nvme, cap_max);
