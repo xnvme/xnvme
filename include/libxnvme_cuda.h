@@ -117,7 +117,9 @@ xnvme_cuda_bits_get(uint64_t val, uint64_t mask)
  * Enqueue a command into an NVMe submission queue at a certain index
  *
  * That is, writes it into the submission queue memory. It does **not** increment
- * the tail-pointer or write the tail to the sq-doorbell.
+ * the tail-pointer or write the tail to the sq-doorbell. Each thread that enqueues
+ * must call `__threadfence_system()` after it, before the doorbell is written, since
+ * the fence in xnvme_cuda_sq_update() orders only the stores of the calling thread.
  *
  * @param qp Pointer to the NVMe queue pair to submit command to
  * @param cmd Command to submit
@@ -153,7 +155,7 @@ static inline __device__ void
 xnvme_cuda_sq_update(struct xnvme_cuda_queue *qp, uint16_t increment)
 {
 	qp->tail = (qp->tail + increment) % qp->depth;
-	__threadfence_system(); // flush sq writes to system DRAM (visible to NVMe DMA)
+	__threadfence_system(); // orders this thread's own SQ writes before the doorbell
 	*(volatile uint32_t *)qp->sqdb = qp->tail;
 }
 
@@ -284,7 +286,9 @@ xnvme_cuda_cq_update(struct xnvme_cuda_queue *qp, uint16_t increment)
  *
  * The function works as follows:
  *   1) Each active thread (tid < batch_size) enqueues its command with
- *      `xnvme_cuda_enqueue_at_i()` where offset == thread index
+ *      `xnvme_cuda_enqueue_at_i()` where offset == thread index, and fences
+ *      it with `__threadfence_system()`, since the fence of thread 0 in
+ *      `xnvme_cuda_sq_update()` does not order the stores of other warps
  *   2) A threadblock barrier ensures all commands are written before continuing
  *   3) **Only** the first thread in the block calls
  *      `xnvme_cuda_sq_update()` with increment == batch_size
@@ -324,6 +328,7 @@ xnvme_cuda_cmd_io(struct xnvme_cuda_queue *qp, union xnvme_spec_sqe *cmd, size_t
 	if (tid < batch_size) {
 		cmd->common.cid = tid;
 		xnvme_cuda_enqueue_at_i(qp, cmd, tid);
+		__threadfence_system();
 	}
 
 	__syncthreads();
