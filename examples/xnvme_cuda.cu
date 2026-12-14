@@ -16,11 +16,15 @@
  * Demonstrates how to use the libxnvme_cuda API to submit NVMe read commands
  * from a CUDA kernel using a GPU-resident queue pair. With --fail-at <k>, the
  * read of thread k lies past the end of the namespace, and the example checks
- * that thread k, and no other, gets the error.
+ * that thread k, and no other, gets the error. With --fail-with compare, the
+ * read of thread k is instead a Compare of 0xA5 bytes, which fails with a
+ * Status Code Type other than zero unless the block holds the same bytes; on a
+ * controller that does not support Compare, the example exits with an error.
  *
  * With --rounds <n>, the kernel submits the batch n times on the same queue, so the queue wraps.
  *
  * Usage: xnvme-example-cuda <pci-id> [homi-id] [--sq-hostmem] [--fail-at <k>] [--rounds <n>]
+ *                           [--fail-with range|compare]
  *   e.g: xnvme-example-cuda 0000:01:00.0
  */
 
@@ -50,11 +54,13 @@ xnvme_cuda_io_kernel(struct xnvme_cuda_queue *qp, union xnvme_spec_sqe *cmds, si
 static void
 usage(const char *prog)
 {
-	printf("Usage: %s <pci-id> [<homi-id>] [--sq-hostmem] [--fail-at <k>] [--rounds <n>]\n\n"
+	printf("Usage: %s <pci-id> [<homi-id>] [--sq-hostmem] [--fail-at <k>] [--rounds <n>] "
+	       "[--fail-with range|compare]\n\n"
 	       "Read with commands a CUDA kernel submits on a GPU-resident queue, as a client of "
 	       "the homi server <homi-id> when given, with the submission queue in host memory "
 	       "with --sq-hostmem, with the read of thread <k> past the end of the namespace with "
-	       "--fail-at, and submitting the batch <n> times with --rounds\n",
+	       "--fail-at, or a Compare of 0xA5 bytes with the block with --fail-with compare, "
+	       "and submitting the batch <n> times with --rounds\n",
 	       prog);
 }
 
@@ -76,6 +82,9 @@ parse_ulong(const char *str, unsigned long max, unsigned long *val)
 	return 0;
 }
 
+/* The status of a Compare Failure: Status Code Type 2h, Status Code 85h */
+#define STATUS_COMPARE_FAILURE ((0x2 << 8) | 0x85)
+
 // [host]
 int
 main(int argc, char **argv)
@@ -94,6 +103,7 @@ main(int argc, char **argv)
 	int nargs = 0, qopts = 0;
 	long fail_at = -1;
 	unsigned rounds = 1;
+	int compare = 0;
 	int err = 0;
 
 	xnvme_opts_set_defaults(&opts);
@@ -106,6 +116,14 @@ main(int argc, char **argv)
 			return 0;
 		} else if (!strcmp(argv[i], "--sq-hostmem")) {
 			qopts |= XNVME_QUEUE_SQ_HOSTMEM;
+		} else if (!strcmp(argv[i], "--fail-with")) {
+			if ((i + 1 == argc) ||
+			    (strcmp(argv[i + 1], "range") && strcmp(argv[i + 1], "compare"))) {
+				fprintf(stderr, "Invalid or missing value for %s\n", argv[i]);
+				usage(argv[0]);
+				return 1;
+			}
+			compare = !strcmp(argv[++i], "compare");
 		} else if (!strcmp(argv[i], "--fail-at") || !strcmp(argv[i], "--rounds")) {
 			int is_fail_at = !strcmp(argv[i], "--fail-at");
 			unsigned long max = is_fail_at ? qdepth - 1 : UINT_MAX;
@@ -162,11 +180,24 @@ main(int argc, char **argv)
 	 */
 	lba_nbytes = xnvme_dev_get_geo(dev)->lba_nbytes;
 	nsid = xnvme_dev_get_nsid(dev);
+	if (compare && (fail_at >= 0) &&
+	    !(xnvme_dev_get_ctrlr(dev)->oncs & XNVME_SPEC_IDFY_CTRLR_ONCS_COMPARE)) {
+		err = -ENOTSUP;
+		xnvme_cli_perr("the controller does not support Compare", err);
+		goto exit;
+	}
 
 	buf = (char *)xnvme_buf_alloc(dev, qdepth * lba_nbytes);
 	if (!buf) {
 		err = -errno;
 		xnvme_cli_perr("xnvme_buf_alloc()", err);
+		goto exit;
+	}
+	/* The Compare of --fail-with compare fails unless the block holds 0xA5 bytes */
+	cerr = cudaMemset(buf, 0xA5, qdepth * lba_nbytes);
+	if (cerr != cudaSuccess) {
+		err = -EIO;
+		xnvme_cli_perr("cudaMemset(buf)", err);
 		goto exit;
 	}
 
@@ -183,7 +214,11 @@ main(int argc, char **argv)
 
 		h_cmds[i].common.opcode = XNVME_SPEC_NVM_OPC_READ;
 		/* An LBA past the end of the namespace, which the controller fails */
-		h_cmds[i].nvm.slba = ((long)i == fail_at) ? xnvme_dev_get_ns(dev)->nsze : i;
+		h_cmds[i].nvm.slba =
+			(((long)i == fail_at) && !compare) ? xnvme_dev_get_ns(dev)->nsze : i;
+		if (((long)i == fail_at) && compare) {
+			h_cmds[i].common.opcode = XNVME_SPEC_NVM_OPC_COMPARE;
+		}
 		h_cmds[i].common.nsid = nsid;
 		h_cmds[i].common.dptr.prp.prp1 = phys;
 		h_cmds[i].nvm.nlb = 0; /* nlb is zero-based; 0 means 1 LBA */
@@ -236,7 +271,9 @@ main(int argc, char **argv)
 	cudaMemcpy(h_errors, d_errors, qdepth * sizeof(int), cudaMemcpyDeviceToHost);
 
 	for (size_t i = 0; i < qdepth; i++) {
-		int expected = ((long)i == fail_at) ? XNVME_STATUS_CODE_LBA_RANGE : 0;
+		int expected = ((long)i != fail_at) ? 0
+			       : compare            ? STATUS_COMPARE_FAILURE
+						    : XNVME_STATUS_CODE_LBA_RANGE;
 
 		if (h_errors[i] != expected) {
 			fprintf(stderr, "thread %zu: status %d, expected %d\n", i, h_errors[i],
@@ -246,7 +283,10 @@ main(int argc, char **argv)
 	}
 	if (!err) {
 		printf("OK: %u round(s) of %zu GPU-submitted NVMe reads completed%s\n", rounds,
-		       qdepth, (fail_at >= 0) ? ", and only the read past the end failed" : "");
+		       qdepth,
+		       (fail_at < 0) ? ""
+		       : compare     ? ", and only the Compare failed"
+				     : ", and only the read past the end failed");
 	}
 
 exit:

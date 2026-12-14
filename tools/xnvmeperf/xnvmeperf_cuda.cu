@@ -101,7 +101,9 @@ xnvmeperf_cuda_kernel_run(struct xnvme_cuda_queue **qps, union xnvme_spec_sqe *c
 		if (group == turn) {
 			err = xnvme_cuda_reap_at_i(qp, qp->timeout_ms, &cpl, lane);
 			if (!err) {
-				err = xnvme_cuda_bits_get(cpl.status, XNVME_SPEC_CQE_STATUS_SC);
+				err = xnvme_cuda_bits_get(cpl.status,
+							  XNVME_SPEC_CQE_STATUS_SCT |
+								  XNVME_SPEC_CQE_STATUS_SC);
 			}
 			if (err) {
 				failed++;
@@ -137,7 +139,9 @@ xnvmeperf_cuda_kernel_run(struct xnvme_cuda_queue **qps, union xnvme_spec_sqe *c
 		if (group == turn) {
 			err = xnvme_cuda_reap_at_i(qp, qp->timeout_ms, &cpl, lane);
 			if (!err) {
-				err = xnvme_cuda_bits_get(cpl.status, XNVME_SPEC_CQE_STATUS_SC);
+				err = xnvme_cuda_bits_get(cpl.status,
+							  XNVME_SPEC_CQE_STATUS_SCT |
+								  XNVME_SPEC_CQE_STATUS_SC);
 			}
 			if (err) {
 				failed++;
@@ -882,9 +886,14 @@ verify_dispatch(struct xnvme_cuda_queue **d_qps, union xnvme_spec_sqe *h_cmds,
 	}
 
 	for (uint32_t i = 0; i < total; i++) {
-		if (h_errs[i]) {
+		if (h_errs[i] < 0) {
 			fprintf(stderr, "%s failure at slot %u: err(%d)\n", phase, i, h_errs[i]);
 			return h_errs[i];
+		}
+		if (h_errs[i]) {
+			fprintf(stderr, "%s failure at slot %u: sct(0x%x) sc(0x%x)\n", phase, i,
+				(h_errs[i] >> 8) & 0x7, h_errs[i] & 0xff);
+			return -EIO;
 		}
 	}
 

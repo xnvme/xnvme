@@ -30,3 +30,23 @@ def test_cuda_gpu_queue(cijoe, device, be_opts, cli_args, fail_at, rounds, sq_ho
     assert f"OK: {rounds} round(s) of 64 GPU-submitted NVMe reads completed" in (
         state.output()
     )
+
+
+@xnvme_parametrize(labels=["pcie"], opts=["be"])
+def test_cuda_gpu_queue_compare(cijoe, device, be_opts, cli_args):
+    """With --fail-with compare, thread 5 submits a Compare that fails with Status
+    Code Type 2h and Status Code 85h, and thread 5, and no other, gets that
+    status"""
+
+    if be_opts["be"] != "upcie-cuda":
+        pytest.skip(reason="The example opens the device with --be upcie-cuda")
+
+    homi_id = get_homi_id()
+    err, state = cijoe.run(
+        f"xnvme example cuda {device['uri']} {homi_id if homi_id else ''}"
+        " --fail-at 5 --fail-with compare"
+    )
+    if err and "the controller does not support Compare" in state.output():
+        pytest.skip(reason="The controller does not support Compare")
+    assert not err, state.output()
+    assert "OK: 1 round(s)" in state.output()
