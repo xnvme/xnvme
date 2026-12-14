@@ -206,11 +206,12 @@ xnvme_cuda_reap_at_i(struct xnvme_cuda_queue *qp, int timeout_ms, struct xnvme_s
  * Find the completion of command 'cid' among the 'n' entries from the completion queue head
  *
  * Waits for each of the 'n' entries in turn to be posted, since the controller posts them in the
- * order of the queue and not of submission, and copies the one completing 'cid' to 'cpl'. It does
- * **not** increment the head-pointer or write the head to the cq-doorbell.
+ * order of the queue and not of submission, and copies the one completing 'cid' to 'cpl'. The wait
+ * for all of them together is bounded by 'timeout_ms'. It does **not** increment the head-pointer
+ * or write the head to the cq-doorbell.
  *
  * @param qp Pointer to the NVMe queue pair to reap completion from
- * @param timeout_ms Timeout in milliseconds, for each entry to be posted
+ * @param timeout_ms Timeout in milliseconds, for the entries up to the one completing 'cid'
  * @param cpl The completion, on success
  * @param cid The command identifier to find
  * @param n The number of commands submitted and not yet reaped
@@ -222,13 +223,12 @@ xnvme_cuda_reap_cid(struct xnvme_cuda_queue *qp, int timeout_ms, struct xnvme_sp
 		    uint16_t cid, uint16_t n)
 {
 	volatile struct xnvme_spec_cqe *cq = (volatile struct xnvme_spec_cqe *)qp->cq;
+	int64_t deadline = (int64_t)clock64() + (int64_t)timeout_ms * (int64_t)qp->clocks_per_ms;
 
 	for (uint16_t k = 0; k < n; ++k) {
 		uint32_t index = (uint32_t)qp->head + k;
 		// An entry past the wrap is posted with the phase tag of the next pass
 		uint8_t phase = (index >= qp->depth) ? (qp->phase ^ 1) : qp->phase;
-		int64_t deadline =
-			(int64_t)clock64() + (int64_t)timeout_ms * (int64_t)qp->clocks_per_ms;
 		volatile struct xnvme_spec_cqe *cqe = &cq[index % qp->depth];
 
 		while (xnvme_cuda_bits_get(cqe->status, XNVME_SPEC_CQE_STATUS_P) != phase) {
