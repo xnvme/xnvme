@@ -315,8 +315,9 @@ xnvme_cuda_cq_update(struct xnvme_cuda_queue *qp, uint16_t increment)
  *                   participate in barriers but do not submit or reap
  *
  * @return 0 on success. -EAGAIN on completion timeout, -ENOENT when the
- *         completion is not among the batch's. Positive NVMe status code on
- *         device error.
+ *         completion is not among the batch's. On device error, the positive
+ *         NVMe status: the Status Code Type in bits 10:8 and the Status Code in
+ *         bits 7:0.
  */
 static inline __device__ int
 xnvme_cuda_cmd_io(struct xnvme_cuda_queue *qp, union xnvme_spec_sqe *cmd, size_t tid,
@@ -351,7 +352,8 @@ xnvme_cuda_cmd_io(struct xnvme_cuda_queue *qp, union xnvme_spec_sqe *cmd, size_t
 		return err;
 	}
 
-	return xnvme_cuda_bits_get(cpl.status, XNVME_SPEC_CQE_STATUS_SC);
+	return xnvme_cuda_bits_get(cpl.status,
+				   XNVME_SPEC_CQE_STATUS_SCT | XNVME_SPEC_CQE_STATUS_SC);
 }
 
 #endif /* __CUDACC__ */
