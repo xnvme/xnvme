@@ -27,6 +27,7 @@
 #define QUBLK_DEFAULT_NQUEUES 1
 #define QUBLK_DEFAULT_DEV_ID (-1) ///< Let the kernel assign the ublk device identifier
 #define QUBLK_DEFAULT_MAX_IO_CAP (1u << 20)
+#define QUBLK_NSLIST_LEN 1024 ///< Entries of one Identify active namespace list
 
 static void
 sigusr1_noop(int XNVME_UNUSED(sig))
@@ -391,6 +392,193 @@ devs_teardown(struct qublk_dev *devs, uint32_t ndevs, struct qublk_thread *threa
 	}
 }
 
+/*
+ * Append the active namespaces of the controller behind 'uri' to 'nsids', in
+ * ascending order. Identify CNS 0x02 lists up to 1024 of those above the nsid
+ * it is given; a full page is followed by the next one.
+ *
+ * The controller is closed again before returning. On uPCIe the last close
+ * takes down the runtime and its heap, so the heap of the probe does not
+ * limit the one the devices are opened with; it needs room for the admin
+ * queues only.
+ */
+static int
+nsids_read(const char *uri, const struct xnvme_opts *xopts, uint32_t **nsids, uint32_t *n)
+{
+	struct xnvme_opts probe = *xopts;
+	uint32_t page[QUBLK_NSLIST_LEN];
+	struct xnvme_dev *xdev;
+	uint32_t prev = 0;
+	void *buf;
+	int err;
+
+	probe.nsid = 0;
+	probe.host_heap_size = xnvme_util_heap_size(1, 0);
+
+	xdev = xnvme_dev_open(uri, &probe);
+	if (!xdev) {
+		err = errno ? -errno : -EIO;
+		fprintf(stderr, "Failed: %s: cannot open the controller: %s\n", uri,
+			strerror(-err));
+		return err;
+	}
+
+	buf = xnvme_buf_alloc(xdev, sizeof(page));
+	if (!buf) {
+		err = errno ? -errno : -ENOMEM;
+		fprintf(stderr, "Failed: %s: xnvme_buf_alloc(): %s\n", uri, strerror(-err));
+		xnvme_dev_close(xdev);
+		return err;
+	}
+
+	do {
+		struct xnvme_cmd_ctx ctx;
+		uint32_t count = 0, *grown;
+
+		xnvme_dev_get_cmd_ctx(xdev, &ctx);
+		ctx.cmd.common.opcode = XNVME_SPEC_ADM_OPC_IDFY;
+		ctx.cmd.common.nsid = prev;
+		ctx.cmd.idfy.cns = XNVME_SPEC_IDFY_NSLIST;
+
+		err = xnvme_buf_clear(buf, sizeof(page));
+		if (!err) {
+			err = xnvme_cmd_pass_admin(&ctx, buf, sizeof(page), NULL, 0x0);
+			// A backend lacking the command may return a positive value
+			if (err > 0 || (!err && xnvme_cmd_ctx_cpl_status(&ctx))) {
+				err = -EIO;
+			}
+		}
+		if (!err) {
+			err = xnvme_buf_memcpy(page, buf, sizeof(page));
+		}
+		if (err) {
+			fprintf(stderr, "Failed: %s: Identify active namespace list: %s\n", uri,
+				strerror(-err));
+			break;
+		}
+
+		while (count < QUBLK_NSLIST_LEN && page[count]) {
+			count++;
+		}
+		if (!count) {
+			break;
+		}
+
+		grown = realloc(*nsids, (*n + count) * sizeof(**nsids));
+		if (!grown) {
+			err = -ENOMEM;
+			break;
+		}
+		memcpy(grown + *n, page, count * sizeof(*page));
+		*nsids = grown;
+		*n += count;
+
+		// Ascending, so a controller repeating itself cannot loop here
+		prev = (count == QUBLK_NSLIST_LEN && page[count - 1] > prev) ? page[count - 1] : 0;
+	} while (prev);
+
+	xnvme_buf_free(xdev, buf);
+	xnvme_dev_close(xdev);
+
+	return err;
+}
+
+static void
+uris_free(char **uris, uint32_t n)
+{
+	for (uint32_t i = 0; uris && i < n; i++) {
+		free(uris[i]);
+	}
+	free(uris);
+}
+
+/*
+ * --all-namespaces: one URI per active namespace of each controller URI,
+ * '<uri>?nsid=<nsid>', in URI order and then in nsid order
+ */
+static int
+uris_expand(const char **posn, uint32_t nposn, const struct xnvme_opts *xopts, char ***uris,
+	    uint32_t *nuris)
+{
+	char **out = NULL;
+	uint32_t nout = 0;
+	int err = 0;
+
+	for (uint32_t p = 0; !err && p < nposn; p++) {
+		char base[XNVME_IDENT_URI_LEN];
+		// A trailing '/' before '?' is dropped by xnvme_cli_uri_parse()
+		size_t len = strlen(posn[p]);
+		const char *fmt = (len && posn[p][len - 1] == '/') ? "%s/?nsid=%u" : "%s?nsid=%u";
+		uint32_t nsid = 0, *nsids = NULL, nn = 0;
+		char **grown;
+		int named;
+
+		named = xnvme_cli_uri_parse(posn[p], base, sizeof(base), &nsid);
+		if (named) {
+			fprintf(stderr, "Error: %s: %s\n", posn[p],
+				named > 0 ? "--all-namespaces takes a URI without '?nsid='"
+					  : "expected <uri> without a query");
+			err = -EINVAL;
+			break;
+		}
+
+		err = nsids_read(posn[p], xopts, &nsids, &nn);
+		if (!err && !nn) {
+			fprintf(stderr, "Error: %s: no active namespace\n", posn[p]);
+			err = -ENODEV;
+		}
+
+		if (!err) {
+			grown = realloc(out, (nout + nn) * sizeof(*out));
+			if (grown) {
+				out = grown;
+			} else {
+				err = -ENOMEM;
+			}
+		}
+		for (uint32_t i = 0; !err && i < nn; i++) {
+			if (asprintf(&out[nout], fmt, posn[p], nsids[i]) < 0) {
+				err = -ENOMEM;
+				break;
+			}
+			nout++;
+		}
+		free(nsids);
+	}
+
+	if (err) {
+		uris_free(out, nout);
+		return err;
+	}
+
+	*uris = out;
+	*nuris = nout;
+
+	return 0;
+}
+
+// A URI that does not select its namespace by nsid, such as a block device,
+// opens the same namespace for every nsid; serve none of them twice
+static int
+uris_check_nsid(char **uris, struct xnvme_dev **xdevs, uint32_t n)
+{
+	for (uint32_t d = 0; d < n; d++) {
+		char base[XNVME_IDENT_URI_LEN];
+		uint32_t nsid = 0;
+
+		xnvme_cli_uri_parse(uris[d], base, sizeof(base), &nsid);
+		if (xnvme_dev_get_nsid(xdevs[d]) != nsid) {
+			fprintf(stderr,
+				"Error: %s: opened namespace %u; --all-namespaces needs a URI "
+				"that selects the namespace by nsid\n",
+				uris[d], xnvme_dev_get_nsid(xdevs[d]));
+			return -EINVAL;
+		}
+	}
+
+	return 0;
+}
+
 static int
 sub_serve(struct xnvme_cli *cli)
 {
@@ -399,6 +587,8 @@ sub_serve(struct xnvme_cli *cli)
 	struct qublk_dev *devs;
 	struct xnvme_dev **xdevs;
 	const char *be = cli->args.be;
+	const char **uris = cli->args.posn;
+	char **expanded = NULL;
 	uint32_t ndevs = (uint32_t)cli->args.posn_count, nthreads = 0;
 	uint32_t qdepth = QUBLK_DEFAULT_QDEPTH, nqueues = QUBLK_DEFAULT_NQUEUES;
 	uint32_t want_max_io = 0;
@@ -437,13 +627,6 @@ sub_serve(struct xnvme_cli *cli)
 		return -EINVAL;
 	}
 
-	// The identifier becomes the ublk minor; cap it accordingly (MINORBITS)
-	if (cli->given[XNVME_CLI_OPT_DEV_ID] &&
-	    (uint64_t)cli->args.dev_id + ndevs - 1 >= (1u << 20)) {
-		xnvme_cli_perr("Error: --dev-id is out of range", -EINVAL);
-		return -EINVAL;
-	}
-
 	// max_io_buf is rounded down to a page multiple below; anything smaller
 	// than a page would round to zero
 	if (cli->given[XNVME_CLI_OPT_MAX_IO_BYTES] &&
@@ -452,9 +635,30 @@ sub_serve(struct xnvme_cli *cli)
 		return -EINVAL;
 	}
 
+	xnvme_cli_to_opts(cli, &xopts);
+	xopts.rdwr = 1;
+
+	// Before anything sized by the number of devices
+	if (cli->args.all_namespaces) {
+		err = uris_expand(cli->args.posn, ndevs, &xopts, &expanded, &ndevs);
+		if (err) {
+			return err;
+		}
+		uris = (const char **)expanded;
+	}
+
+	// The identifier becomes the ublk minor; cap it accordingly (MINORBITS)
+	if (cli->given[XNVME_CLI_OPT_DEV_ID] &&
+	    (uint64_t)cli->args.dev_id + ndevs - 1 >= (1u << 20)) {
+		xnvme_cli_perr("Error: --dev-id is out of range", -EINVAL);
+		err = -EINVAL;
+		goto exit;
+	}
+
 	if (cli->args.ncpus > (uint64_t)ndevs * nqueues) {
 		xnvme_cli_perr("Error: more CPUs than queues", -EINVAL);
-		return -EINVAL;
+		err = -EINVAL;
+		goto exit;
 	}
 
 	// A thread's io_uring needs one entry per tag of each of its queues
@@ -462,11 +666,10 @@ sub_serve(struct xnvme_cli *cli)
 	    qdepth * (((uint64_t)ndevs * nqueues + cli->args.ncpus - 1) / cli->args.ncpus) >
 		    QUBLK_MAX_RING_ENTRIES) {
 		xnvme_cli_perr("Error: too many queues per CPU for --qdepth", -EINVAL);
-		return -EINVAL;
+		err = -EINVAL;
+		goto exit;
 	}
 
-	xnvme_cli_to_opts(cli, &xopts);
-	xopts.rdwr = 1;
 	// All devices share the uPCIe heap, which holds the I/O buffers of every
 	// queue. The heap is created when the first device opens, before MDTS is
 	// known, so size it for the largest buffer size allowed
@@ -477,18 +680,28 @@ sub_serve(struct xnvme_cli *cli)
 	devs = calloc(ndevs, sizeof(*devs));
 	if (!devs) {
 		xnvme_cli_perr("Failed: calloc()", -ENOMEM);
-		return -ENOMEM;
+		err = -ENOMEM;
+		goto exit;
 	}
 
-	err = xnvme_cli_dev_open_multi(cli->args.posn, (int)ndevs, &xopts, &xdevs);
+	err = xnvme_cli_dev_open_multi(uris, (int)ndevs, &xopts, &xdevs);
 	if (err) {
 		free(devs);
-		return err;
+		goto exit;
+	}
+
+	if (expanded) {
+		err = uris_check_nsid(expanded, xdevs, ndevs);
+		if (err) {
+			xnvme_cli_dev_close_multi(xdevs, (int)ndevs);
+			free(devs);
+			goto exit;
+		}
 	}
 
 	for (uint32_t d = 0; d < ndevs; d++) {
 		devs[d].xdev = xdevs[d];
-		devs[d].uri = cli->args.posn[d];
+		devs[d].uri = uris[d];
 		devs[d].ctrl_fd = -1;
 		devs[d].ublkc_fd = -1;
 		devs[d].dev_id = cli->given[XNVME_CLI_OPT_DEV_ID] ? (int)(cli->args.dev_id + d)
@@ -568,6 +781,8 @@ teardown:
 	devs_teardown(devs, ndevs, threads, nthreads);
 	xnvme_cli_dev_close_multi(xdevs, (int)ndevs);
 	free(devs);
+exit:
+	uris_free(expanded, ndevs);
 	return err;
 }
 
@@ -627,6 +842,7 @@ static struct xnvme_cli_sub g_subs[] = {
 			{XNVME_CLI_OPT_CPULIST, XNVME_CLI_LOPT},
 			{XNVME_CLI_OPT_NO_CUSE, XNVME_CLI_LFLG},
 			{XNVME_CLI_OPT_USER_COPY, XNVME_CLI_LFLG},
+			{XNVME_CLI_OPT_ALL_NAMESPACES, XNVME_CLI_LFLG},
 			{XNVME_CLI_OPT_ORCH_TITLE, XNVME_CLI_SKIP},
 			{XNVME_CLI_OPT_BE, XNVME_CLI_LOPT},
 			{XNVME_CLI_OPT_HOMI_ID, XNVME_CLI_LOPT},

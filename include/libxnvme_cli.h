@@ -118,6 +118,7 @@ struct xnvme_cli_args {
 	bool verbose;
 	bool no_cuse;
 	bool user_copy;
+	bool all_namespaces;
 	uint32_t help;
 
 	const char *be;
@@ -407,7 +408,9 @@ enum xnvme_cli_opt {
 
 	XNVME_CLI_OPT_COMPLETION = 145, ///< XNVME_CLI_OPT_COMPLETION
 
-	XNVME_CLI_OPT_END = 146, ///< XNVME_CLI_OPT_END
+	XNVME_CLI_OPT_ALL_NAMESPACES = 146, ///< XNVME_CLI_OPT_ALL_NAMESPACES
+
+	XNVME_CLI_OPT_END = 147, ///< XNVME_CLI_OPT_END
 };
 
 /**
