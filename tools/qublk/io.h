@@ -13,6 +13,11 @@ qublk_io_user_copy_in(struct qublk_queue *q, struct qublk_io *io, size_t bytes);
 int
 qublk_io_user_copy_out(struct qublk_queue *q, struct qublk_io *io, size_t bytes);
 
+// Print why a request fails, once per request and rate limited per queue; returns 'result'
+int
+qublk_io_log_fail(struct qublk_queue *q, struct qublk_io *io, int result, const char *fmt, ...)
+	__attribute__((format(printf, 4, 5)));
+
 int
 qublk_io_init(struct qublk_dev *dev);
 void

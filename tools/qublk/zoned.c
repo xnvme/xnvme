@@ -314,10 +314,10 @@ qublk_zoned_dispatch(struct qublk_queue *q, struct qublk_io *io, struct xnvme_cm
 
 		// The block layer only issues these at zone starts
 		if (iod->start_sector & (dev->zone_sectors - 1)) {
-			XNVME_DEBUG("FAILED: dev%d q%d tag %u: op %u sector %llu not a zone start",
-				    dev->dev_id, q->q_id, io->tag, op,
-				    (unsigned long long)iod->start_sector);
-			return -EINVAL;
+			return qublk_io_log_fail(
+				q, io, -EINVAL, "ublk op 0x%x @ LBA %llu not at a zone start", op,
+				(unsigned long long)(iod->start_sector >>
+						     (lba_shift - XNVME_UNIVERSAL_SECT_SH)));
 		}
 
 		slba = iod->start_sector >> (lba_shift - XNVME_UNIVERSAL_SECT_SH);
@@ -329,12 +329,9 @@ qublk_zoned_dispatch(struct qublk_queue *q, struct qublk_io *io, struct xnvme_cm
 			// the kernel, so a larger one is a bug upstream: fail it
 			if (bytes >
 			    ((uint64_t)dev->max_append_sectors << XNVME_UNIVERSAL_SECT_SH)) {
-				XNVME_DEBUG(
-					"FAILED: dev%d q%d tag %u: append %lu B exceeds limit %u "
-					"sectors",
-					dev->dev_id, q->q_id, io->tag, (unsigned long)bytes,
-					dev->max_append_sectors);
-				return -EINVAL;
+				return qublk_io_log_fail(
+					q, io, -EINVAL, "append %lu B exceeds limit %u sectors",
+					(unsigned long)bytes, dev->max_append_sectors);
 			}
 
 			nlb = (uint16_t)((bytes >> lba_shift) - 1);
