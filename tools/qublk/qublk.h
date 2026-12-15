@@ -45,6 +45,7 @@ struct qublk_io {
 	const struct ublksrv_io_desc *iod;
 	struct qublk_queue *q;
 	uint64_t zone_append_lba; ///< Sector a zone append landed on, else 0
+	uint8_t err_logged;       ///< The request's failure is printed or counted as suppressed
 };
 
 struct qublk_queue {
@@ -57,6 +58,11 @@ struct qublk_queue {
 	struct qublk_io *ios;
 	struct qublk_dev *dev;
 	struct qublk_thread *thread;
+
+	// Rate limit of the failed-request lines, as the kernel's pr_err_ratelimited()
+	uint64_t err_begin;   ///< CLOCK_MONOTONIC ns the window began; 0 before the first failure
+	uint32_t err_printed; ///< Lines printed in the window
+	uint32_t err_missed;  ///< Lines suppressed since the last summary
 };
 
 struct qublk_thread {

@@ -9,10 +9,12 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <liburing.h>
@@ -27,6 +29,10 @@
 #ifndef IORING_SETUP_DEFER_TASKRUN
 #define IORING_SETUP_DEFER_TASKRUN (1U << 13)
 #endif
+
+// The defaults of the kernel's pr_err_ratelimited(): 10 lines in 5 seconds
+#define QUBLK_ERR_INTERVAL_NS (5ULL * 1000 * 1000 * 1000)
+#define QUBLK_ERR_BURST 10
 
 static size_t
 page_round_up(size_t v)
@@ -89,9 +95,8 @@ qublk_io_user_copy_in(struct qublk_queue *q, struct qublk_io *io, size_t bytes)
 	ssize_t n = pread(q->dev->ublkc_fd, io->buf, bytes, user_copy_offset(q, io->tag));
 
 	if (n != (ssize_t)bytes) {
-		XNVME_DEBUG("FAILED: dev%d q%d tag %u: pread(ublkc, %zu B): %zd, errno %d",
-			    q->dev->dev_id, q->q_id, io->tag, bytes, n, n < 0 ? errno : 0);
-		return -EIO;
+		return qublk_io_log_fail(q, io, -EIO, "pread(ublkc, %zu B): %zd, errno %d", bytes,
+					 n, n < 0 ? errno : 0);
 	}
 
 	return 0;
@@ -103,9 +108,8 @@ qublk_io_user_copy_out(struct qublk_queue *q, struct qublk_io *io, size_t bytes)
 	ssize_t n = pwrite(q->dev->ublkc_fd, io->buf, bytes, user_copy_offset(q, io->tag));
 
 	if (n != (ssize_t)bytes) {
-		XNVME_DEBUG("FAILED: dev%d q%d tag %u: pwrite(ublkc, %zu B): %zd, errno %d",
-			    q->dev->dev_id, q->q_id, io->tag, bytes, n, n < 0 ? errno : 0);
-		return -EIO;
+		return qublk_io_log_fail(q, io, -EIO, "pwrite(ublkc, %zu B): %zd, errno %d", bytes,
+					 n, n < 0 ? errno : 0);
 	}
 
 	return 0;
@@ -241,6 +245,109 @@ nvme_status_errno(struct xnvme_cmd_ctx *ctx)
 	return -EIO;
 }
 
+// Whether a failure line may be printed, as the kernel's ___ratelimit(): the
+// window starts at the first failure and the summary is not counted
+static int
+err_ratelimit(struct qublk_queue *q)
+{
+	struct timespec ts;
+	uint64_t now;
+
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	now = (uint64_t)ts.tv_sec * 1000 * 1000 * 1000 + (uint64_t)ts.tv_nsec;
+
+	if (!q->err_begin || now - q->err_begin > QUBLK_ERR_INTERVAL_NS) {
+		if (q->err_missed) {
+			fprintf(stderr, "qublk: dev%d q%d: %u error messages suppressed\n",
+				q->dev->dev_id, q->q_id, q->err_missed);
+			q->err_missed = 0;
+		}
+		q->err_begin = now;
+		q->err_printed = 0;
+	}
+
+	if (q->err_printed == QUBLK_ERR_BURST) {
+		q->err_missed++;
+		return 0;
+	}
+
+	q->err_printed++;
+	return 1;
+}
+
+// LBA and blocks as the kernel nvme driver prints them, except a flush is at LBA
+// 0; only data ops have blocks, REPORT_ZONES has its zone count in nr_sectors
+static void
+req_extent(const struct qublk_io *io, unsigned long long *lba, unsigned *blocks)
+{
+	const struct ublksrv_io_desc *iod = io->iod;
+	uint8_t lba_shift = io->q->dev->lba_shift;
+	uint8_t op = ublksrv_get_op(iod);
+
+	*lba = 0;
+	if (op != UBLK_IO_OP_FLUSH) {
+		*lba = iod->start_sector >> (lba_shift - XNVME_UNIVERSAL_SECT_SH);
+	}
+
+	*blocks = 0;
+	if (op == UBLK_IO_OP_READ || op == UBLK_IO_OP_WRITE || op == UBLK_IO_OP_DISCARD ||
+	    op == UBLK_IO_OP_WRITE_ZEROES || qublk_zoned_op_is_append(op)) {
+		*blocks = (unsigned)(((uint64_t)iod->nr_sectors << XNVME_UNIVERSAL_SECT_SH) >>
+				     lba_shift);
+	}
+}
+
+int
+qublk_io_log_fail(struct qublk_queue *q, struct qublk_io *io, int result, const char *fmt, ...)
+{
+	char reason[256];
+	va_list ap;
+
+	// Set until the next request on the tag, so a dispatch retried after
+	// the line, or a rejection reaching the submit failure, adds none
+	if (io->err_logged) {
+		return result;
+	}
+	io->err_logged = 1;
+
+	if (!err_ratelimit(q)) {
+		return result;
+	}
+
+	va_start(ap, fmt);
+	vsnprintf(reason, sizeof(reason), fmt, ap);
+	va_end(ap);
+
+	fprintf(stderr, "qublk: dev%d q%d tag %u: %s, completing with %d (%s)\n", q->dev->dev_id,
+		q->q_id, io->tag, reason, result, strerror(-result));
+
+	return result;
+}
+
+// As nvme_log_error() of a kernel built without CONFIG_NVME_VERBOSE_ERRORS,
+// with the errno the request completes with
+static void
+log_status(struct qublk_queue *q, struct qublk_io *io, const struct xnvme_cmd_ctx *ctx, int result)
+{
+	uint16_t status = ctx->cpl.status;
+	unsigned long long lba;
+	unsigned blocks;
+
+	if (!err_ratelimit(q)) {
+		return;
+	}
+
+	req_extent(io, &lba, &blocks);
+	fprintf(stderr,
+		"qublk: dev%d q%d tag %u: I/O Cmd(0x%x) @ LBA %llu, %u blocks, I/O Error (sct "
+		"0x%x / sc 0x%x)%s%s, completing with %d (%s)\n",
+		q->dev->dev_id, q->q_id, io->tag, ctx->cmd.common.opcode, lba, blocks,
+		(unsigned)xnvme_bits_get(status, XNVME_SPEC_CQE_STATUS_SCT),
+		(unsigned)xnvme_bits_get(status, XNVME_SPEC_CQE_STATUS_SC),
+		(status & XNVME_SPEC_CQE_STATUS_M) ? " MORE" : "",
+		(status & XNVME_SPEC_CQE_STATUS_DNR) ? " DNR" : "", result, strerror(-result));
+}
+
 static void
 on_xnvme_complete(struct xnvme_cmd_ctx *ctx, void *opaque)
 {
@@ -251,6 +358,7 @@ on_xnvme_complete(struct xnvme_cmd_ctx *ctx, void *opaque)
 
 	if (xnvme_cmd_ctx_cpl_status(ctx)) {
 		result = nvme_status_errno(ctx);
+		log_status(q, io, ctx, result);
 	} else {
 		if (op == UBLK_IO_OP_READ || op == UBLK_IO_OP_WRITE) {
 			size_t bytes = (size_t)io->iod->nr_sectors << XNVME_UNIVERSAL_SECT_SH;
@@ -305,10 +413,9 @@ dispatch(struct qublk_queue *q, struct qublk_io *io)
 	// DISCARD or a WRITE_ZEROES at the advertised limit
 	if (op == UBLK_IO_OP_READ || op == UBLK_IO_OP_WRITE || is_append) {
 		if (bytes > dev->max_io_buf) {
-			XNVME_DEBUG("FAILED: dev%d q%d tag %u: I/O %lu B exceeds max_io_buf %u",
-				    dev->dev_id, q->q_id, io->tag, (unsigned long)bytes,
-				    dev->max_io_buf);
-			return submit_commit_and_fetch(q, io, -EINVAL);
+			rc = qublk_io_log_fail(q, io, -EINVAL, "I/O %lu B exceeds max_io_buf %u",
+					       (unsigned long)bytes, dev->max_io_buf);
+			return submit_commit_and_fetch(q, io, rc);
 		}
 	}
 
@@ -316,9 +423,9 @@ dispatch(struct qublk_queue *q, struct qublk_io *io)
 	    op == UBLK_IO_OP_DISCARD || op == UBLK_IO_OP_WRITE_ZEROES) {
 		// Reject a zero or partial-LBA length; 'nlb' below is zero-based
 		if (!bytes || (bytes & ((1u << lba_shift) - 1))) {
-			XNVME_DEBUG("FAILED: dev%d q%d tag %u: %lu B is not LBA-aligned",
-				    dev->dev_id, q->q_id, io->tag, (unsigned long)bytes);
-			return submit_commit_and_fetch(q, io, -EINVAL);
+			rc = qublk_io_log_fail(q, io, -EINVAL, "%lu B is not LBA-aligned",
+					       (unsigned long)bytes);
+			return submit_commit_and_fetch(q, io, rc);
 		}
 	}
 
@@ -378,9 +485,8 @@ dispatch(struct qublk_queue *q, struct qublk_io *io)
 
 		// Reached only if the kernel split past what was advertised
 		if (((uint64_t)bytes >> lba_shift) > UINT32_MAX) {
-			XNVME_DEBUG("FAILED: dev%d q%d tag %u: %lu B exceeds one range",
-				    dev->dev_id, q->q_id, io->tag, (unsigned long)bytes);
-			rc = -EINVAL;
+			rc = qublk_io_log_fail(q, io, -EINVAL, "%lu B exceeds one range",
+					       (unsigned long)bytes);
 			break;
 		}
 
@@ -393,9 +499,8 @@ dispatch(struct qublk_queue *q, struct qublk_io *io)
 	case UBLK_IO_OP_WRITE_ZEROES:
 		// Reached only if the kernel split past what was advertised
 		if ((bytes >> lba_shift) > QUBLK_WRITE_ZEROES_MAX_LBAS) {
-			XNVME_DEBUG("FAILED: dev%d q%d tag %u: %lu B exceeds one Write Zeroes",
-				    dev->dev_id, q->q_id, io->tag, (unsigned long)bytes);
-			rc = -EINVAL;
+			rc = qublk_io_log_fail(q, io, -EINVAL, "%lu B exceeds one Write Zeroes",
+					       (unsigned long)bytes);
 			break;
 		}
 
@@ -419,8 +524,21 @@ dispatch(struct qublk_queue *q, struct qublk_io *io)
 	}
 
 	if (rc < 0) {
+		unsigned long long lba;
+		unsigned blocks;
+		int err = rc;
+
 		xnvme_queue_put_cmd_ctx(q->xq, ctx);
-		return submit_commit_and_fetch(q, io, rc);
+		rc = submit_commit_and_fetch(q, io, err);
+		if (rc < 0) {
+			return rc;
+		}
+
+		// Only once committed, as a retried submit may succeed; prints
+		// nothing for a rejection that printed its reason already
+		req_extent(io, &lba, &blocks);
+		qublk_io_log_fail(q, io, err, "ublk op 0x%x @ LBA %llu, %u blocks not submitted",
+				  op, lba, blocks);
 	}
 
 	return 0;
@@ -445,6 +563,8 @@ handle_ublk_cqe(struct qublk_thread *t, struct io_uring_cqe *cqe)
 	io = &q->ios[tag];
 
 	if (cqe->res == UBLK_IO_RES_OK) {
+		// A new request; a retry below keeps the flag (see qublk_io_log_fail())
+		io->err_logged = 0;
 		rc = dispatch(q, io);
 		while (rc == -EBUSY || rc == -EAGAIN) {
 			// -EBUSY is a full xnvme queue, cured by poking it; -EAGAIN
