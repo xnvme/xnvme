@@ -994,6 +994,12 @@ static struct xnvme_cli_opt_attr xnvme_cli_opts[] = {
 		.descr = "How completed IOs are delivered: 'cb' calls back, 'reap' reaps them",
 	},
 	{
+		.opt = XNVME_CLI_OPT_ALL_NAMESPACES,
+		.vtype = XNVME_CLI_OPT_VTYPE_NUM,
+		.name = "all-namespaces",
+		.descr = "Serve every active namespace of each controller URI",
+	},
+	{
 		.opt = XNVME_CLI_OPT_END,
 		.vtype = XNVME_CLI_OPT_VTYPE_NUM,
 		.name = "",
@@ -1749,6 +1755,9 @@ xnvme_cli_assign_arg(struct xnvme_cli *cli, struct xnvme_cli_opt_attr *opt_attr,
 		break;
 	case XNVME_CLI_OPT_USER_COPY:
 		args->user_copy = true;
+		break;
+	case XNVME_CLI_OPT_ALL_NAMESPACES:
+		args->all_namespaces = true;
 		break;
 	case XNVME_CLI_OPT_HOST_HEAP_SIZE:
 		args->host_heap_size = num;

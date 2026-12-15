@@ -55,6 +55,15 @@ when given, the devices are numbered consecutively from it.
 When ``--max-io-bytes`` is not given, the per-IO buffer size defaults to the
 smaller of 1MiB and the controller ``MDTS``.
 
+A URI without ``?nsid=`` serves namespace 1. With ``--all-namespaces``, each
+URI is instead replaced by one per active namespace of its controller, from
+Identify ``CNS 0x02``: ``<uri>?nsid=<N>``, in URI order and then in ``nsid``
+order, so ``--dev-id`` numbers them in that order. The URIs must name a
+controller without ``?nsid=``, such as a PCIe address; a namespace block
+device such as ``/dev/nvme0n1`` is refused. A controller without an active
+namespace, or with one that **qublk** cannot serve, fails the whole
+``serve``.
+
 With ``--user-copy`` the server moves the request data itself, with
 ``pread()`` / ``pwrite()`` on ``/dev/ublkc<N>`` (``UBLK_F_USER_COPY``, kernel
 6.5+), instead of the kernel reading and writing the server's buffers.
@@ -74,6 +83,11 @@ Example — NVMe block device via io_uring::
 Example — user space NVMe via uPCIe, with multiple hardware queues::
 
    xnvme qublk serve 0000:01:00.0 --be upcie --qdepth 64 --nqueues 4
+
+Example — every active namespace of a controller via uPCIe, as
+``/dev/ublkb0``, ``/dev/ublkb1``, and so on::
+
+   xnvme qublk serve 0000:01:00.0 --be upcie --all-namespaces --dev-id 0
 
 Example — four devices via uPCIe, served by two CPUs::
 

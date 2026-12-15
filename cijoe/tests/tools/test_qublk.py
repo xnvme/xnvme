@@ -128,7 +128,7 @@ def test_del_leftover(cijoe, device, be_opts, cli_args):
     assert not err, state.output()
 
 
-def _reject_at_setup(cijoe, device, be_opts, phrase):
+def _reject_at_setup(cijoe, device, be_opts, phrase, uri=None, args=""):
     """Run 'xnvme qublk serve' on a namespace it must refuse; expect 'phrase' in its output"""
 
     # The rejection comes before ADD_DEV, so a correct qublk exits on its own
@@ -140,8 +140,8 @@ def _reject_at_setup(cijoe, device, be_opts, phrase):
             "modprobe ublk_drv || echo MODPROBE-FAILED",
             f"if [ -b {UBLK_NODE} ]; then echo PREEXISTING-DEVICE; exit 1; fi",
             "log=$(mktemp)",
-            f"timeout -s INT 10 xnvme qublk serve {device['uri']} --be {be_opts['be']} "
-            "--dev-id 0 > $log 2>&1",
+            f"timeout -s INT 10 xnvme qublk serve {uri or device['uri']} "
+            f"--be {be_opts['be']} --dev-id 0 {args} > $log 2>&1",
             "rc=$?",
             "if [ $rc -eq 0 ]; then echo SERVE-PASSED; rc=1; "
             "elif [ $rc -eq 124 ]; then echo SERVE-TIMED-OUT; rc=1; "
@@ -153,7 +153,9 @@ def _reject_at_setup(cijoe, device, be_opts, phrase):
             "exit $rc",
         ]
     )
-    err, state = cijoe.run(f"bash -c '{script}'")
+    # As in qublk_session(): a quoted URI must survive the outer quoting
+    escaped = script.replace("'", "'\\''")
+    err, state = cijoe.run(f"bash -c '{escaped}'")
     assert not err, state.output()
 
 
@@ -326,6 +328,35 @@ def test_run_uri_nsid(cijoe, device, be_opts, cli_args):
         [f"dd if={UBLK_NODE} of=/dev/null bs=4k count=64 iflag=direct"],
     )
     assert not err
+
+
+@xnvme_parametrize(labels=["pcie", "nvm"], opts=["be"])
+def test_run_all_namespaces(cijoe, device, be_opts, cli_args):
+    """A controller URI with --all-namespaces serves its namespaces from --dev-id on"""
+
+    # Each controller in CI has a single namespace, which becomes UBLK_NODE
+    err, _ = qublk_session(
+        cijoe,
+        device["uri"],
+        be_opts["be"],
+        [f"dd if={UBLK_NODE} of=/dev/null bs=4k count=64 iflag=direct"],
+        args="--all-namespaces",
+    )
+    assert not err
+
+
+@xnvme_parametrize(labels=["pcie", "nvm"], opts=["be"])
+def test_reject_all_namespaces_uri_nsid(cijoe, device, be_opts, cli_args):
+    """--all-namespaces with a URI naming its namespace is refused at setup"""
+
+    _reject_at_setup(
+        cijoe,
+        device,
+        be_opts,
+        "takes a URI without",
+        uri=f"'{device['uri']}/?nsid={device['nsid']}'",
+        args="--all-namespaces",
+    )
 
 
 @xnvme_parametrize(labels=["nvm"], opts=["be"])
