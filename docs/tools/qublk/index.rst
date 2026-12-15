@@ -145,6 +145,16 @@ before the device answers, is ``EIO``. Write Zeroes sets the deallocate bit
 when ``DLFEAT`` reports that deallocated blocks read as zeroes and that Write
 Zeroes may deallocate, unless the request carries ``UBLK_IO_F_NOUNMAP``.
 
+Every failed request prints one line to stderr, which is the journal when
+**qublk** runs as a systemd unit. A failed command is printed as the kernel NVMe
+driver prints it, followed by the errno the request completes with::
+
+  qublk: dev0 q0 tag 12: I/O Cmd(0x2) @ LBA 4096, 8 blocks, I/O Error (sct 0x2 / sc 0x87) DNR, completing with -61 (No data available)
+
+A request that fails before it reaches the device gets its reason instead. As
+in the kernel, each queue prints at most 10 lines in 5 seconds, and reports how
+many it suppressed before its next line.
+
 Zoned namespaces
 ================
 
