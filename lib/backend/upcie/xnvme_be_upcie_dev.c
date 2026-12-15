@@ -55,7 +55,8 @@ _env_u64(const char *name, uint64_t fallback)
 int
 xnvme_be_upcie_iova_range_required(void)
 {
-	return g_upcie_rte.mode != XNVME_BE_UPCIE_MODE_UIO_LUT;
+	// A controller without an IOMMU takes physical addresses, as under uio_pci_generic
+	return g_upcie_rte.mode != XNVME_BE_UPCIE_MODE_UIO_LUT && !g_upcie_rte.cdev.noiommu;
 }
 
 /* The inverse of the kernel's struct iommu_iova_range: what the IOAS may not use */
@@ -332,6 +333,7 @@ _rte_term(void)
 		iommufd_close(&g_upcie_rte.cdev.iommufd);
 		g_upcie_rte.cdev.iommufd_alive = 0;
 	}
+	g_upcie_rte.cdev.noiommu = 0;
 
 	g_upcie_rte.mode = XNVME_BE_UPCIE_MODE_UNSET;
 	g_upcie_rte.is_initialized = 0;
@@ -771,6 +773,9 @@ xnvme_be_upcie_ctrlr_init(struct xnvme_dev *dev)
 			    err);
 		errno = -err;
 		goto failed;
+	}
+	if (g_upcie_rte.mode == XNVME_BE_UPCIE_MODE_VFIO_CDEV) {
+		g_upcie_rte.cdev.noiommu = ctrlr->attach.vfio.dev.noiommu;
 	}
 
 	err = nvme_controller_create_io_qpair_dmamem(
