@@ -37,8 +37,14 @@ fixture_init(struct fixture *f)
 	}
 	f->ns.srv = &f->srv;
 	f->a = conn_of(&f->srv, f->sv_a[0]);
+	if (!f->a) {
+		return -1;
+	}
+	// Attach the client to controller 0 in address space 0, as ATTACH does
+	f->a->devs |= 1ULL;
+	f->a->aspaces[0] = 0;
 
-	return f->a ? 0 : -1;
+	return 0;
 }
 
 static void
@@ -231,8 +237,8 @@ out:
 
 /**
  * A placed queue in a region that is retired, named by a handle of an earlier generation, named by
- * another client, or in another address space than the client's for the controller, is refused,
- * and nothing is held
+ * another client, in another address space than the client's for the controller, or for a
+ * controller the client is not attached to, is refused, and nothing is held
  */
 static int
 test_a_stale_or_foreign_region_is_refused(void)
@@ -295,11 +301,16 @@ test_a_stale_or_foreign_region_is_refused(void)
 
 	map->status.aspace = 1;
 	err = nvme_server_qpair_hold(&f.ns, f.a, 0, &at.hdr.hdr, &hold);
-	if ((err != -EINVAL) || held_count(map)) {
+	if ((err != -EXDEV) || held_count(map)) {
 		printf("# FAILED: a region in another address space; err(%d)\n", err);
 		goto out;
 	}
 	map->status.aspace = 0;
+	err = nvme_server_qpair_hold(&f.ns, f.a, 1, &at.hdr.hdr, &hold);
+	if ((err != -EXDEV) || held_count(map)) {
+		printf("# FAILED: a controller the client is not attached to; err(%d)\n", err);
+		goto out;
+	}
 	err = nvme_server_qpair_hold(&f.ns, f.a, 0, &at.hdr.hdr, &hold);
 	if (err || (hold.cq_held != map)) {
 		printf("# FAILED: the current handle; err(%d)\n", err);

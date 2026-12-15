@@ -89,7 +89,7 @@ nvme_server_queue_hold(struct nvme_server *ns, struct upcie_server_conn *conn, u
 	struct upcie_server_map *map;
 	int err;
 
-	err = upcie_server_region_get(conn, &buf, access, iova, &map);
+	err = upcie_server_region_get_dev(ns->srv, conn, dev_index, &buf, access, iova, &map);
 	if (err) {
 		return err;
 	}
@@ -104,11 +104,6 @@ nvme_server_queue_hold(struct nvme_server *ns, struct upcie_server_conn *conn, u
 		    offset, nbytes, iova)) {
 		upcie_server_region_put(map);
 		return -EOPNOTSUPP;
-	}
-	if ((map->status.kind != UPCIE_IPC_MAP_KIND_HEAP) &&
-	    (map->status.aspace != conn->aspaces[dev_index])) {
-		upcie_server_region_put(map);
-		return -EINVAL;
 	}
 	// A queue starts on a memory page of the controller's, 4 KiB as CC.MPS=0
 	if (*iova & (4096 - 1)) {
@@ -160,9 +155,10 @@ nvme_server_qpair_unhold(struct nvme_server_qpair_hold *hold)
  *
  * @return 0 with the regions held; -EINVAL for a short command, flags not
  *         zero, a depth below 2, a queue in the heap at an offset, or a placed
- *         queue in another address space or off a 4 KiB page; -EOPNOTSUPP for
- *         a placed queue the controller does not reach at one address; an
- *         errno of upcie_server_region_get(); on error nothing is held
+ *         queue off a 4 KiB page; -EXDEV for a placed queue that the client's
+ *         attachment to the controller does not reach; -EOPNOTSUPP for a placed
+ *         queue the controller does not reach at one address; an errno of
+ *         upcie_server_region_get_dev(); on error nothing is held
  */
 static inline int
 nvme_server_qpair_hold(struct nvme_server *ns, struct upcie_server_conn *conn, uint32_t dev_index,
