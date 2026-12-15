@@ -187,6 +187,24 @@ def test_serve_zoned_mgmt(cijoe, device, be_opts, cli_args):
 
 
 @xnvme_parametrize(labels=["zns"], opts=["be"])
+def test_serve_zoned_error_line(cijoe, device, be_opts, cli_args):
+    """Closing an empty zone fails; qublk prints the status as the kernel NVMe driver does"""
+
+    payload = [
+        RESET_ALL,
+        f"if blkzone close -o 0 -c 1 {UBLK_NODE}; then echo CLOSE-PASSED; exit 1; fi",
+        # Invalid Zone State Transition of Zone Management Send, at LBA 0; the
+        # close is the only request of this payload that fails, so one line
+        'test "$(grep -cF "I/O Cmd(0x79) @ LBA 0, 0 blocks, I/O Error (sct 0x1 / sc 0xbf)"'
+        ' $log)" -eq 1',
+        RESET_ALL,
+    ]
+
+    err, _ = qublk_session(cijoe, device["uri"], be_opts["be"], payload)
+    assert not err
+
+
+@xnvme_parametrize(labels=["zns"], opts=["be"])
 def test_serve_zoned_fio(cijoe, device, be_opts, cli_args):
     """fio in zbd mode: four jobs on their own zones write and verify through four queues"""
 
