@@ -86,11 +86,13 @@ On a host without an IOMMU, Linux 7.3 and later give a device bound to
 `vfio-pci` a `noiommu-vfioN` entry when vfio noiommu mode is on
 (`enable_unsafe_noiommu_mode`). The backend opens it in VFIO_CDEV mode, and
 uPCIe gives the controller the physical addresses of the heap, which the
-kernel reports for each IOVA. Device memory is then addressed as under
-`uio_pci_generic`, through the dma-buf import module. uPCIe reads the addresses
-with an ioctl that Linux 7.3 added, so it must be built against UAPI headers
-from Linux 7.3 or later. With older headers the open fails with `-ENOTSUP`
-before the controller is given any address.
+kernel reports for each IOVA. CUDA memory gets its addresses the same way
+where the kernel maps the dma-buf that the GPU driver exports. Mainline refuses
+it, and device memory is then addressed as under `uio_pci_generic`, through the
+dma-buf import module. uPCIe reads the addresses with an ioctl that Linux 7.3
+added, so it must be built against UAPI headers from Linux 7.3 or later. With
+older headers the open fails with `-ENOTSUP` before the controller is given any
+address.
 
 ### Privileges
 

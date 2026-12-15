@@ -38,6 +38,7 @@ struct xnvme_be_upcie_cuda_rte {
 	struct cudamem_config cuda_config;
 	struct cudamem_heap cuda_heap;
 	struct dmamem dmem; ///< Shared translation; unused where each controller needs its own
+	struct dmamem_cuda_noiommu noiommu; ///< Backend state of dmem when mapped without an IOMMU
 	int dmem_is_shared;
 	int dmem_in_range;
 	struct xnvme_be_upcie_cuda_ctrlr ctrlrs[XNVME_BE_CREF_MAX_ENTRIES];
