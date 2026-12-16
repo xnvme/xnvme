@@ -112,13 +112,17 @@ xnvme_be_upcie_ipc_serve_poll(void);
  * xnvme_be_upcie_ipc_serve_local_start().
  *
  * @return 0 on success, also for a controller already removed; -ENODEV for an index without a
- *         controller; as upcie_server_dev_remove() otherwise
+ *         controller, and once xnvme_be_upcie_ipc_serve_stop() began, when the controller's
+ *         owner closes it; as upcie_server_dev_remove() otherwise
  */
 int
 xnvme_be_upcie_ipc_serve_ctrlr_gone(uint32_t dev_index);
 
 /**
  * Disconnect every client, release what they held, and stop listening
+ *
+ * Waits for the calls of xnvme_be_upcie_ipc_serve_ctrlr_gone() that run, since upcie_server_term()
+ * ends the base they call into, and the controllers' threads have to run until this returns.
  */
 void
 xnvme_be_upcie_ipc_serve_stop(void);
