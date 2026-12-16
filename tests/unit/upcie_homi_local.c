@@ -48,12 +48,15 @@
  *   that sent it, also when another client goes whose last command was a DEVICE_RESET;
  * - a controller the kernel asks back gives back the queue pairs its clients held once they
  *   detach, a client of libxnvme reads all ones from BAR0 after it, and removing it from the
- *   server afterwards succeeds; one whose Bus Master Enable cannot be cleared keeps them.
+ *   server afterwards succeeds; one whose Bus Master Enable cannot be cleared keeps them;
+ * - with the server of xnvme_cplane_serve(), in a child, a stop that comes while a controller is
+ *   being removed waits for the removal, whose notice reaches the client.
  *
  * No device is needed.
  */
 #include <xnvme_be_upcie.h>
 #include <xnvme_be_upcie_cplane_client.h>
+#include <xnvme_be_upcie_cplane_serve.h>
 #include <xnvme_be_upcie_ipc_client.h>
 #include <xnvme_be_upcie_ipc_serve.h>
 #include <xnvme_be_state.h>
@@ -2112,6 +2115,88 @@ event_without_log(void)
 	_exit(err);
 }
 
+static volatile int g_gone_err = 1;
+
+static void *
+gone_main(void *XNVME_UNUSED(arg))
+{
+	g_gone_err = xnvme_be_upcie_ipc_serve_ctrlr_gone(0);
+	return NULL;
+}
+
+/** Join the server of serve_up() within 8 seconds, or end the child */
+static void
+serve_join(pthread_t srv)
+{
+	struct timespec deadline;
+
+	g_serve_stop = 1;
+	clock_gettime(CLOCK_REALTIME, &deadline);
+	deadline.tv_sec += 8;
+	if (pthread_timedjoin_np(srv, NULL, &deadline)) {
+		printf("  the server did not stop\n");
+		_exit(2);
+	}
+}
+
+/* Keeps a controller's thread from polling its admin queue, which waits for xnvme_lock() */
+static void
+busy_work(void *XNVME_UNUSED(arg), struct xnvme_dev *XNVME_UNUSED(dev))
+{
+	usleep(3000 * 1000);
+}
+
+/*
+ * The server of xnvme_cplane_serve() is asked to stop while the removal of controller 0 waits in
+ * nvme_controller_close(), as no thread plays the controller to answer its shutdown and disable.
+ * The controllers' threads run work that sleeps meanwhile, so the stop reaches
+ * upcie_server_term() before the removal ends. The stop waits for the removal, so the client is
+ * told of it before the server ends the connection.
+ */
+static void
+stop_during_gone(void)
+{
+	struct upcie_ipc_conn c = {0};
+	struct timespec deadline;
+	pthread_t srv, gone;
+	int alive = 0;
+
+	serve_up(&srv);
+	sock_open(&c);
+	c.notice = on_notice;
+	attach_to(&c, 0);
+
+	g_fake.stop = 1;
+	pthread_join(g_fake.thread, NULL);
+	/* Enabled and ready, with no thread to follow a shutdown or a disable */
+	*(volatile uint32_t *)(g_fake.bar0 + 0x14) = 0x1;
+	*(volatile uint32_t *)(g_fake.bar0 + 0x1C) = 0x1;
+	g_fake.ctrl.shutdown_timeout_ms = 1000;
+	g_fake.ctrl.base.timeout_ms = 1000;
+	memset(&g_events, 0, sizeof(g_events));
+	assert(!xnvme_be_upcie_cplane_serve_post(0, busy_work, NULL));
+	assert(!xnvme_be_upcie_cplane_serve_post(1, busy_work, NULL));
+	usleep(150 * 1000);
+	assert(!pthread_create(&gone, NULL, gone_main, NULL));
+	usleep(50 * 1000);
+	serve_join(srv);
+	clock_gettime(CLOCK_REALTIME, &deadline);
+	deadline.tv_sec += 4;
+	if (pthread_timedjoin_np(gone, NULL, &deadline)) {
+		printf("  the removal did not return\n");
+		_exit(3);
+	}
+	for (int i = 0; !alive && (i < 100); ++i) {
+		alive = upcie_ipc_conn_alive(&c);
+	}
+	if (g_gone_err || (alive != -ENOTCONN) ||
+	    !device_event_is(UPCIE_IPC_DEVICE_EVENT_REMOVED)) {
+		printf("  removal err(%d) connection(%d)\n", g_gone_err, alive);
+		_exit(1);
+	}
+	_exit(0);
+}
+
 /** Run `fn` in a child, which ends with _exit(); returns its exit status, -1 when killed */
 static int
 in_child(void (*fn)(void))
@@ -2172,6 +2257,21 @@ test_reset_answers_the_resetter(void)
 	return 0;
 }
 
+static int
+test_stop_during_gone(void)
+{
+	int status = in_child(stop_during_gone);
+
+	if (status) {
+		printf("FAILED: a stop while a controller is removed; exit(%d)\n", status);
+		return 1;
+	}
+	printf("PASSED: a stop waits for the removal of a controller, whose clients are told "
+	       "before the server ends\n");
+
+	return 0;
+}
+
 int
 main(void)
 {
@@ -2183,6 +2283,7 @@ main(void)
 	/* Before rte_up(), so the child has a heap of its own */
 	failed += test_reset_answers_the_resetter();
 	failed += test_event_without_log();
+	failed += test_stop_during_gone();
 	rte_up();
 	fake_up(&g_fake, URI);
 	fake_up(&g_fake2, URI2);
