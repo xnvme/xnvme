@@ -144,6 +144,15 @@ static struct ipc_conn g_upcie_ipc_conns[UPCIE_SERVER_CONNS_MAX];
 /* Guards g_upcie_ipc_ctrlrs[].qpairs and the release counts */
 static pthread_mutex_t g_upcie_ipc_lock = PTHREAD_MUTEX_INITIALIZER;
 
+/*
+ * Set by xnvme_be_upcie_ipc_serve_stop(), under g_upcie_ipc_lock, before upcie_server_term(); a
+ * removal that starts after it returns -ENODEV and calls nothing of the base
+ */
+static int g_upcie_ipc_stopping;
+/* The calls of xnvme_be_upcie_ipc_serve_ctrlr_gone() running, which the stop waits for */
+static uint32_t g_upcie_ipc_gone_running;
+static pthread_cond_t g_upcie_ipc_gone_cond = PTHREAD_COND_INITIALIZER;
+
 static struct ipc_conn *
 _ipc_conn(const struct upcie_server_conn *conn)
 {
@@ -1571,14 +1580,13 @@ _ctrlrs_free(void)
 	g_upcie_ipc_nctrlrs = 0;
 }
 
-int
-xnvme_be_upcie_ipc_serve_ctrlr_gone(uint32_t dev_index)
+static int
+_ctrlr_gone(uint32_t dev_index)
 {
 	struct ipc_ctrlr *c;
 	int err, removed;
 
-	if (!g_upcie_ipc_alive || (dev_index >= g_upcie_ipc_nctrlrs) ||
-	    !g_upcie_ipc_ctrlrs[dev_index].ctrl) {
+	if ((dev_index >= g_upcie_ipc_nctrlrs) || !g_upcie_ipc_ctrlrs[dev_index].ctrl) {
 		return -ENODEV;
 	}
 	c = &g_upcie_ipc_ctrlrs[dev_index];
@@ -1628,6 +1636,33 @@ xnvme_be_upcie_ipc_serve_ctrlr_gone(uint32_t dev_index)
 	}
 
 	return 0;
+}
+
+int
+xnvme_be_upcie_ipc_serve_ctrlr_gone(uint32_t dev_index)
+{
+	int err;
+
+	/* A removal queued on a controller's thread may run after the stop began, as the threads
+	 * run until the base has ended; the controller's owner then closes the controller */
+	pthread_mutex_lock(&g_upcie_ipc_lock);
+	if (!g_upcie_ipc_alive || g_upcie_ipc_stopping) {
+		pthread_mutex_unlock(&g_upcie_ipc_lock);
+		return -ENODEV;
+	}
+	g_upcie_ipc_gone_running += 1;
+	pthread_mutex_unlock(&g_upcie_ipc_lock);
+
+	err = _ctrlr_gone(dev_index);
+
+	pthread_mutex_lock(&g_upcie_ipc_lock);
+	g_upcie_ipc_gone_running -= 1;
+	if (!g_upcie_ipc_gone_running) {
+		pthread_cond_broadcast(&g_upcie_ipc_gone_cond);
+	}
+	pthread_mutex_unlock(&g_upcie_ipc_lock);
+
+	return err;
 }
 
 static void
@@ -2037,9 +2072,17 @@ xnvme_be_upcie_ipc_serve_poll(void)
 void
 xnvme_be_upcie_ipc_serve_stop(void)
 {
+	pthread_mutex_lock(&g_upcie_ipc_lock);
 	if (!g_upcie_ipc_alive) {
+		pthread_mutex_unlock(&g_upcie_ipc_lock);
 		return;
 	}
+	/* A removal calls into the base, which upcie_server_term() ends */
+	g_upcie_ipc_stopping = 1;
+	while (g_upcie_ipc_gone_running) {
+		pthread_cond_wait(&g_upcie_ipc_gone_cond, &g_upcie_ipc_lock);
+	}
+	pthread_mutex_unlock(&g_upcie_ipc_lock);
 
 	/* Waits for the releases owed to the controllers' threads, which still run */
 	upcie_server_term(&g_upcie_ipc_srv);
@@ -2049,7 +2092,10 @@ xnvme_be_upcie_ipc_serve_stop(void)
 		g_upcie_ipc_desc_alive = 0;
 	}
 	g_upcie_ipc_threadless = 0;
+	pthread_mutex_lock(&g_upcie_ipc_lock);
 	g_upcie_ipc_alive = 0;
+	g_upcie_ipc_stopping = 0;
+	pthread_mutex_unlock(&g_upcie_ipc_lock);
 }
 
 #endif /* XNVME_BE_UPCIE_ENABLED */
