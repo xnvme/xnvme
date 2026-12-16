@@ -295,7 +295,9 @@ xnvme_aisio_sq_write(XNVME_AISIO_GLOBAL struct xnvme_aisio_queue *queue,
 /**
  * Advance the submission queue tail by 'n' and ring its doorbell
  *
- * The entries written with xnvme_aisio_sq_write() reach the controller before the doorbell.
+ * The entries this thread wrote with xnvme_aisio_sq_write() reach the controller before the
+ * doorbell. A thread that wrote an entry for another thread to ring calls XNVME_AISIO_FENCE()
+ * after its write, and before the barrier the two threads share.
  */
 XNVME_AISIO_FUNC void
 xnvme_aisio_sq_ring(XNVME_AISIO_GLOBAL struct xnvme_aisio_queue *queue, uint32_t n)
@@ -413,6 +415,8 @@ xnvme_aisio_io_group(XNVME_AISIO_GLOBAL struct xnvme_aisio_queue *queue,
 	if (tid < n) {
 		xnvme_aisio_sqe_set_cid(sqe, (uint16_t)tid);
 		xnvme_aisio_sq_write(queue, sqe, tid);
+		// The fence of thread 0 in xnvme_aisio_sq_ring() orders only thread 0's writes
+		XNVME_AISIO_FENCE();
 	}
 	XNVME_AISIO_BARRIER();
 	if (!tid && n) {
