@@ -101,6 +101,7 @@ struct ipc_ctrlr {
 	size_t sync_cq_offset;
 	uint32_t generation; ///< The resets since the controller was added
 	int gone;            ///< xnvme_be_upcie_ipc_serve_ctrlr_gone() has run for it
+	int busy;            ///< Gone while it may still DMA, so closed once the base has ended
 };
 
 /*
@@ -1584,7 +1585,7 @@ static int
 _ctrlr_gone(uint32_t dev_index)
 {
 	struct ipc_ctrlr *c;
-	int err, removed;
+	int err, removed, failed;
 
 	if ((dev_index >= g_upcie_ipc_nctrlrs) || !g_upcie_ipc_ctrlrs[dev_index].ctrl) {
 		return -ENODEV;
@@ -1607,6 +1608,21 @@ _ctrlr_gone(uint32_t dev_index)
 		XNVME_DEBUG("INFO: nvme_controller_close(%u); err(%d)", dev_index, err);
 	}
 
+	/* -EBUSY: Bus Master Enable could not be cleared, so the controller may still DMA. It
+	 * stays a device of the base, failed, so that the base keeps the memory of its clients.
+	 * The device stays open until the base has ended, since the base disables the device's
+	 * interrupts through it, and the base's lock cannot be held from a removal through the
+	 * close, as xnvme_lock() is not taken under it. */
+	if (err == -EBUSY) {
+		c->busy = 1;
+		failed = upcie_server_dev_fail(&g_upcie_ipc_srv, dev_index);
+		if (failed) {
+			XNVME_DEBUG("FAILED: upcie_server_dev_fail(%u); err(%d)", dev_index,
+				    failed);
+		}
+		return 0;
+	}
+
 	/* The base disables the device's interrupts, so the device is closed after it */
 	removed = upcie_server_dev_remove(&g_upcie_ipc_srv, dev_index);
 	if (removed) {
@@ -1617,10 +1633,6 @@ _ctrlr_gone(uint32_t dev_index)
 	upcie_aspace_device_close(&g_upcie_rte.aspace, &c->ctrl->dev);
 	_aq_unlock();
 
-	/* -EBUSY: Bus Master Enable could not be cleared, so the controller may still DMA */
-	if (err == -EBUSY) {
-		return 0;
-	}
 	/* An attached client may write to its queues until it takes the notice, so its entries are
 	 * freed when it detaches or goes */
 	pthread_mutex_lock(&g_upcie_ipc_lock);
@@ -1815,6 +1827,10 @@ xnvme_be_upcie_ipc_serve_ctrlr_remove(uint32_t dev_index)
 		return -ENODEV;
 	}
 	c = &g_upcie_ipc_ctrlrs[dev_index];
+	/* The base holds a controller that may still DMA until xnvme_be_upcie_ipc_serve_stop() */
+	if (c->busy) {
+		return -EBUSY;
+	}
 
 	pthread_mutex_lock(&g_upcie_ipc_lock);
 	for (uint32_t qid = 1; qid < c->nqpairs; ++qid) {
@@ -2086,6 +2102,14 @@ xnvme_be_upcie_ipc_serve_stop(void)
 
 	/* Waits for the releases owed to the controllers' threads, which still run */
 	upcie_server_term(&g_upcie_ipc_srv);
+	for (uint32_t i = 0; i < g_upcie_ipc_nctrlrs; ++i) {
+		if (g_upcie_ipc_ctrlrs[i].busy) {
+			_aq_lock();
+			upcie_aspace_device_close(&g_upcie_rte.aspace,
+						  &g_upcie_ipc_ctrlrs[i].ctrl->dev);
+			_aq_unlock();
+		}
+	}
 	_ctrlrs_free();
 	if (g_upcie_ipc_desc_alive) {
 		xnvme_be_upcie_heap_free(g_upcie_ipc_desc_offset);

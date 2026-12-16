@@ -50,7 +50,9 @@
  *   detach, a client of libxnvme reads all ones from BAR0 after it, and removing it from the
  *   server afterwards succeeds; one whose Bus Master Enable cannot be cleared keeps them;
  * - with the server of xnvme_cplane_serve(), in a child, a stop that comes while a controller is
- *   being removed waits for the removal, whose notice reaches the client.
+ *   being removed waits for the removal, whose notice reaches the client; and a controller whose
+ *   Bus Master Enable cannot be cleared stays a failed device of the server, which refuses to stop
+ *   serving it, and stays open until the server stops.
  *
  * No device is needed.
  */
@@ -2197,6 +2199,55 @@ stop_during_gone(void)
 	_exit(0);
 }
 
+/*
+ * The server of xnvme_cplane_serve(), in the child: the kernel asks back controller 1, whose Bus
+ * Master Enable cannot be cleared, as its configuration space is read-only. The controller may
+ * still DMA, so the server marks it failed rather than removed, which keeps the memory of its
+ * clients, refuses to stop serving it, and leaves it open until the server stops.
+ */
+static void
+gone_busy_kept_until_stop(void)
+{
+	struct upcie_ipc_conn c = {0};
+	char path[64];
+	pthread_t srv;
+	int ro, err, removed, detach, kept, closed;
+
+	serve_up(&srv);
+	sock_open(&c);
+	c.notice = on_notice;
+	attach_to(&c, 1);
+
+	g_fake2.stop = 1;
+	pthread_join(g_fake2.thread, NULL);
+	snprintf(path, sizeof(path), "/proc/self/fd/%d", g_fake2.cfg);
+	ro = open(path, O_RDONLY);
+	assert((ro >= 0) && (dup2(ro, g_fake2.ctrl.dev.config_fd) >= 0));
+	close(ro);
+	/* Enabled and ready, with no thread to follow a disable */
+	*(volatile uint32_t *)(g_fake2.bar0 + 0x14) = 0x1;
+	*(volatile uint32_t *)(g_fake2.bar0 + 0x1C) = 0x1;
+	g_fake2.ctrl.shutdown_timeout_ms = 0;
+	g_fake2.ctrl.base.timeout_ms = 100;
+	memset(&g_events, 0, sizeof(g_events));
+	err = xnvme_be_upcie_ipc_serve_ctrlr_gone(1);
+	upcie_ipc_conn_alive(&c);
+	kept = g_fake2.ctrl.dev.func.bars[0].region != NULL;
+	detach = upcie_ipc_conn_detach(&c, 1);
+	removed = xnvme_be_upcie_ipc_serve_ctrlr_remove(1);
+	upcie_ipc_conn_close(&c);
+	serve_join(srv);
+	closed = g_fake2.ctrl.dev.func.bars[0].region == NULL;
+	if (err || !kept || detach || (removed != -EBUSY) || !closed ||
+	    !device_event_is(UPCIE_IPC_DEVICE_EVENT_FAILED)) {
+		printf("  err(%d) open after the removal(%d) detach(%d) remove(%d) closed at the "
+		       "stop(%d)\n",
+		       err, kept, detach, removed, closed);
+		_exit(1);
+	}
+	_exit(0);
+}
+
 /** Run `fn` in a child, which ends with _exit(); returns its exit status, -1 when killed */
 static int
 in_child(void (*fn)(void))
@@ -2272,6 +2323,23 @@ test_stop_during_gone(void)
 	return 0;
 }
 
+static int
+test_gone_busy_kept_until_stop(void)
+{
+	int status = in_child(gone_busy_kept_until_stop);
+
+	if (status) {
+		printf("FAILED: a removed controller whose Bus Master Enable cannot be cleared; "
+		       "exit(%d)\n",
+		       status);
+		return 1;
+	}
+	printf("PASSED: a removed controller whose Bus Master Enable cannot be cleared stays a "
+	       "failed device of the server, and is closed when the server stops\n");
+
+	return 0;
+}
+
 int
 main(void)
 {
@@ -2284,6 +2352,7 @@ main(void)
 	failed += test_reset_answers_the_resetter();
 	failed += test_event_without_log();
 	failed += test_stop_during_gone();
+	failed += test_gone_busy_kept_until_stop();
 	rte_up();
 	fake_up(&g_fake, URI);
 	fake_up(&g_fake2, URI2);

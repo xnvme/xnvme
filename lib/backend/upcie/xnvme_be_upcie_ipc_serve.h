@@ -66,8 +66,9 @@ xnvme_be_upcie_ipc_serve_ctrlr_add(struct nvme_controller *ctrl, const char *uri
 /**
  * Stop serving the controller at `dev_index`; the caller shuts it down first and closes it after
  *
- * @return 0 on success, -EBUSY while a client holds queue pairs on it, -ENODEV for an index
- *         without a controller
+ * @return 0 on success, -EBUSY while a client holds queue pairs on it or for a controller that
+ *         xnvme_be_upcie_ipc_serve_ctrlr_gone() left open as it may still DMA, -ENODEV for an
+ *         index without a controller
  */
 int
 xnvme_be_upcie_ipc_serve_ctrlr_remove(uint32_t dev_index);
@@ -105,9 +106,11 @@ xnvme_be_upcie_ipc_serve_poll(void);
  *
  * The controller is shut down first, and nvme_controller.removed is set, for its owner to free
  * only its memory. The base then refuses what names the controller and sends the clients
- * UPCIE_IPC_DEVICE_EVENT_REMOVED, and the device is closed. Unless Bus Master Enable could not be
- * cleared, the queue pairs of clients that are gone are freed, and those of an attached client
- * when it detaches or goes, since it may write to them until it takes the notice. On the
+ * UPCIE_IPC_DEVICE_EVENT_REMOVED, and the device is closed. The queue pairs of clients that are
+ * gone are freed, and those of an attached client when it detaches or goes, since it may write to
+ * them until it takes the notice. When Bus Master Enable could not be cleared, the controller may
+ * still DMA: the base marks it failed instead, and keeps it and the memory of its clients, and
+ * xnvme_be_upcie_ipc_serve_stop() closes the device after the base has ended. On the
  * controller's thread, or with the base's lock for the server of
  * xnvme_be_upcie_ipc_serve_local_start().
  *
