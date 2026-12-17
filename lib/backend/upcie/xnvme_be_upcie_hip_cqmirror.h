@@ -65,6 +65,10 @@ xnvme_be_upcie_hip_cqmirror_detach(int slot);
 /** Every queue must have been detached */
 void
 xnvme_be_upcie_hip_cqmirror_term(void);
+
+/** The number of queues attached, so whether the wavefront is resident */
+int
+xnvme_be_upcie_hip_cqmirror_nactive(void);
 #endif /* __HIPCC__ */
 
 #endif /* __INTERNAL_XNVME_BE_UPCIE_HIP_CQMIRROR_H */

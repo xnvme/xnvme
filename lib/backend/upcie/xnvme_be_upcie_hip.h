@@ -9,12 +9,24 @@
 
 #include <xnvme_be_upcie.h>
 #include <upcie/upcie_hip.h>
+#include <upcie/nvme/nvme_qpair_cuda.h>
 
 struct xnvme_be_upcie_ctrlr;
 
 struct xnvme_be_upcie_hip_ctrlr {
 	struct xnvme_be_upcie_ctrlr *ctrlr; ///< NULL when the slot is free
 	uint64_t reg_offset;
+	void *db_bar0;     ///< BAR0 as the host maps it; NULL until a GPU-issued queue needs it
+	void *db_dev;      ///< The doorbell page of BAR0 as a HIP kernel addresses it
+	int db_registered; ///< Whether the doorbell page is ours to hipHostUnregister()
+};
+
+/**
+ * GPU-resident NVMe queue pair, host definition; lives in device memory, so do not
+ * dereference it here. Mirrored for hipcc in `libxnvme_hip.h`.
+ */
+struct xnvme_hip_queue {
+	struct nvme_qpair_cuda qpair;
 };
 
 /**
@@ -27,11 +39,28 @@ struct xnvme_be_upcie_hip_rte {
 	int dmem_is_shared;
 	int dmem_in_range;
 	struct xnvme_be_upcie_hip_ctrlr ctrlrs[XNVME_BE_CREF_MAX_ENTRIES];
+	int gpu_id; ///< The GPU the heap and the GPU-issued queues are on
 
 	int is_initialized;
 };
 
 extern struct xnvme_be_upcie_hip_rte g_upcie_hip_rte;
+
+/** The number of GPU-issued queues open; changed under xnvme_lock() */
+int
+xnvme_be_upcie_hip_gpu_nqueues(void);
+
+static inline struct xnvme_be_upcie_hip_ctrlr *
+_hip_ctrlr_slot_of(struct xnvme_be_upcie_ctrlr *ctrlr)
+{
+	for (int i = 0; i < XNVME_BE_CREF_MAX_ENTRIES; ++i) {
+		if (g_upcie_hip_rte.ctrlrs[i].ctrlr == ctrlr) {
+			return &g_upcie_hip_rte.ctrlrs[i];
+		}
+	}
+
+	return NULL;
+}
 
 extern struct xnvme_be_mem g_xnvme_be_upcie_mem_hip;
 extern struct xnvme_be_dev g_xnvme_be_upcie_dev_hip;
