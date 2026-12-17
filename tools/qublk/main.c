@@ -6,12 +6,14 @@
 #define _GNU_SOURCE
 #endif
 #include <errno.h>
+#include <fcntl.h>
 #include <signal.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <libxnvme.h>
@@ -28,6 +30,20 @@
 #define QUBLK_DEFAULT_DEV_ID (-1) ///< Let the kernel assign the ublk device identifier
 #define QUBLK_DEFAULT_MAX_IO_CAP (1u << 20)
 #define QUBLK_NSLIST_LEN 1024 ///< Entries of one Identify active namespace list
+
+// Finding and deleting a leftover device; each bound counts from the start, over all devices
+#define QUBLK_LEFTOVER_POLL_US 50000
+#define QUBLK_LEFTOVER_RECHECK_US 150000
+#define QUBLK_LEFTOVER_BOUND_MS 3000
+#define QUBLK_LEFTOVER_LIVE_MARGIN_MS 5000   ///< Added to the device's io_timeout
+#define QUBLK_LEFTOVER_LIVE_DEFAULT_MS 35000 ///< When io_timeout cannot be read
+#define QUBLK_ENOTSUPP 524 ///< The kernel's ENOTSUPP, for an unknown command on older kernels
+
+enum {
+	QUBLK_LEFTOVER_NONE,  ///< No device with the identifier
+	QUBLK_LEFTOVER_FOUND, ///< A leftover to delete
+	QUBLK_LEFTOVER_GOING, ///< Deleted already, and kept until /dev/ublkb<N> is closed
+};
 
 static void
 sigusr1_noop(int XNVME_UNUSED(sig))
@@ -579,6 +595,264 @@ uris_check_nsid(char **uris, struct xnvme_dev **xdevs, uint32_t n)
 	return 0;
 }
 
+static uint64_t
+now_ms(void)
+{
+	struct timespec ts;
+
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000;
+}
+
+// Opened read-write as the server does; the descriptor, else the negated errno
+static int
+ublkc_probe(int dev_id)
+{
+	char path[32];
+	int fd;
+
+	snprintf(path, sizeof(path), "/dev/ublkc%d", dev_id);
+	fd = open(path, O_RDWR | O_CLOEXEC);
+
+	return fd < 0 ? -errno : fd;
+}
+
+// How long the kernel may take to end the requests of a server that is gone
+static uint64_t
+leftover_live_bound_ms(int dev_id)
+{
+	unsigned long long ms;
+	char path[64];
+	FILE *fp;
+	int n;
+
+	snprintf(path, sizeof(path), "/sys/block/ublkb%d/queue/io_timeout", dev_id);
+	fp = fopen(path, "re");
+	if (!fp) {
+		return QUBLK_LEFTOVER_LIVE_DEFAULT_MS;
+	}
+	n = fscanf(fp, "%llu", &ms);
+	fclose(fp);
+
+	return n == 1 ? ms + QUBLK_LEFTOVER_LIVE_MARGIN_MS : QUBLK_LEFTOVER_LIVE_DEFAULT_MS;
+}
+
+/*
+ * Classify the ublk device with the identifier of 'ctl' from samples of
+ * GET_DEV_INFO and an open of /dev/ublkc<N>; no descriptor is held between
+ * samples. The open fails with EBUSY while a server has it. DEAD and open
+ * twice, QUBLK_LEFTOVER_RECHECK_US apart, is a leftover: a live server opens
+ * it right after ADD_DEV. '*fd' then keeps the second open, so no other
+ * server takes the device before it is deleted. Any other state that opens
+ * has lost its server, but the kernel has yet to end its requests (before
+ * 6.15); it is waited for, and never deleted.
+ */
+static int
+leftover_classify(struct qublk_dev *ctl, uint64_t start, int *fd)
+{
+	struct ublksrv_ctrl_dev_info info;
+	uint64_t live_bound = 0;
+	bool dead_once = false;
+	int id = ctl->dev_id;
+	int rc;
+
+	*fd = -1;
+	for (;;) {
+		rc = qublk_ctrl_get_dev_info(ctl, &info);
+		if (rc == -ENODEV) {
+			return QUBLK_LEFTOVER_NONE;
+		}
+		if (rc < 0) {
+			fprintf(stderr, "qublk: dev id=%d: GET_DEV_INFO: %s\n", id, strerror(-rc));
+			return rc;
+		}
+
+		// Before the open: closing it may act on a quiesced device
+		if (info.flags & UBLK_F_USER_RECOVERY) {
+			fprintf(stderr,
+				"qublk: dev id=%d: created with user recovery, not deleted; "
+				"remove it with 'xnvme qublk del --dev-id %d'\n",
+				id, id);
+			return -EEXIST;
+		}
+
+		rc = ublkc_probe(id);
+		if (rc == -ENOENT) {
+			return QUBLK_LEFTOVER_GOING;
+		}
+		if (rc == -EBUSY) {
+			if (now_ms() - start >= QUBLK_LEFTOVER_BOUND_MS) {
+				fprintf(stderr,
+					"qublk: dev id=%d: in use by another ublk server\n", id);
+				return -EEXIST;
+			}
+			dead_once = false;
+			usleep(QUBLK_LEFTOVER_POLL_US);
+			continue;
+		}
+		if (rc < 0) {
+			fprintf(stderr, "qublk: dev id=%d: open(/dev/ublkc%d): %s\n", id, id,
+				strerror(-rc));
+			return rc;
+		}
+
+		if (info.state == UBLK_S_DEV_DEAD) {
+			if (dead_once) {
+				*fd = rc;
+				return QUBLK_LEFTOVER_FOUND;
+			}
+			close(rc);
+			dead_once = true;
+			usleep(QUBLK_LEFTOVER_RECHECK_US);
+			continue;
+		}
+
+		close(rc);
+		dead_once = false;
+		if (!live_bound) {
+			live_bound = leftover_live_bound_ms(id);
+		}
+		if (now_ms() - start >= live_bound) {
+			fprintf(stderr,
+				"qublk: dev id=%d: the requests of the previous server did not "
+				"time out within %llu s\n",
+				id, (unsigned long long)(live_bound + 999) / 1000);
+			return -EBUSY;
+		}
+		usleep(QUBLK_LEFTOVER_POLL_US);
+	}
+}
+
+/*
+ * DEL_DEV_ASYNC while holding the open of the classification, then wait for
+ * the device to go. It goes once nothing has it open; a holder of
+ * /dev/ublkb<N>, such as a mount, keeps it. A device classified as going
+ * (fd < 0) is only waited for. GET_DEV_INFO fails with ENODEV slightly
+ * before the kernel frees the identifier, so ADD_DEV retries EEXIST.
+ */
+static int
+leftover_delete(struct qublk_dev *ctl, int fd, uint64_t start)
+{
+	struct ublksrv_ctrl_dev_info info;
+	int id = ctl->dev_id;
+	int rc;
+
+	if (fd >= 0) {
+		rc = qublk_ctrl_del_dev_async(ctl);
+		close(fd);
+		if (rc == -EOPNOTSUPP || rc == -QUBLK_ENOTSUPP) {
+			fprintf(stderr,
+				"qublk: dev id=%d: a leftover device exists and the kernel lacks "
+				"DEL_DEV_ASYNC; remove it with 'xnvme qublk del --dev-id %d'\n",
+				id, id);
+			return -EEXIST;
+		}
+		if (rc < 0) {
+			fprintf(stderr, "qublk: dev id=%d: DEL_DEV_ASYNC: %s\n", id,
+				strerror(-rc));
+			return rc;
+		}
+	}
+
+	for (;;) {
+		rc = qublk_ctrl_get_dev_info(ctl, &info);
+		if (rc == -ENODEV) {
+			break;
+		}
+		if (rc < 0) {
+			fprintf(stderr, "qublk: dev id=%d: GET_DEV_INFO: %s\n", id, strerror(-rc));
+			return rc;
+		}
+		if (now_ms() - start >= QUBLK_LEFTOVER_BOUND_MS) {
+			fprintf(stderr,
+				"qublk: dev id=%d: the leftover device is still open, for example "
+				"by a mount; close or unmount it and retry\n",
+				id);
+			return -EBUSY;
+		}
+		usleep(QUBLK_LEFTOVER_POLL_US);
+	}
+
+	if (fd >= 0) {
+		fprintf(stderr,
+			"qublk: dev id=%d: deleted a leftover ublk device whose server is gone\n",
+			id);
+	}
+
+	return 0;
+}
+
+/*
+ * A server that is killed leaves its ublk device behind, and ADD_DEV of the
+ * same identifier fails with EEXIST until it is deleted. Classify every
+ * device before deleting any, so a failure changes nothing; a failure while
+ * deleting may follow deleted devices. A device created with user recovery,
+ * possibly by another ublk server, is left alone.
+ */
+static int
+devs_clear_leftovers(struct qublk_dev *devs, uint32_t ndevs)
+{
+	struct qublk_dev ctl = {
+		.ctrl_fd = -1,
+	};
+	struct leftover {
+		int kind;
+		int fd;
+	} *lo;
+	uint64_t start;
+	int err;
+
+	lo = calloc(ndevs, sizeof(*lo));
+	if (!lo) {
+		return -ENOMEM;
+	}
+	for (uint32_t d = 0; d < ndevs; d++) {
+		lo[d].fd = -1;
+	}
+
+	err = qublk_ctrl_open(&ctl);
+	if (err) {
+		free(lo);
+		return err;
+	}
+
+	start = now_ms();
+	for (uint32_t d = 0; d < ndevs; d++) {
+		ctl.dev_id = devs[d].dev_id;
+		err = leftover_classify(&ctl, start, &lo[d].fd);
+		if (err < 0) {
+			goto out;
+		}
+		lo[d].kind = err;
+	}
+
+	err = 0;
+	start = now_ms();
+	for (uint32_t d = 0; d < ndevs; d++) {
+		if (lo[d].kind == QUBLK_LEFTOVER_NONE) {
+			continue;
+		}
+		ctl.dev_id = devs[d].dev_id;
+		err = leftover_delete(&ctl, lo[d].fd, start);
+		lo[d].fd = -1;
+		if (err) {
+			goto out;
+		}
+		devs[d].add_retry = 1;
+	}
+
+out:
+	for (uint32_t d = 0; d < ndevs; d++) {
+		if (lo[d].fd >= 0) {
+			close(lo[d].fd);
+		}
+	}
+	qublk_ctrl_close(&ctl);
+	free(lo);
+
+	return err;
+}
+
 static int
 sub_serve(struct xnvme_cli *cli)
 {
@@ -732,6 +1006,14 @@ sub_serve(struct xnvme_cli *cli)
 		sigaction(SIGUSR1, &sa, NULL);
 	}
 
+	// Before SIGINT and SIGTERM are blocked, so they still end its bounded waits
+	if (cli->given[XNVME_CLI_OPT_DEV_ID]) {
+		err = devs_clear_leftovers(devs, ndevs);
+		if (err) {
+			goto teardown;
+		}
+	}
+
 	sigemptyset(&blk);
 	sigaddset(&blk, SIGINT);
 	sigaddset(&blk, SIGTERM);
@@ -811,9 +1093,9 @@ sub_del(struct xnvme_cli *cli)
 		return rc;
 	}
 
-	// A device left behind by a killed server is usually still live; STOP_DEV
-	// makes the kernel abort its pending requests so DEL_DEV can proceed. On a
-	// device that is already stopped it fails, which is fine to ignore.
+	// serve --dev-id deletes a leftover device itself; this is for the ones it
+	// refuses. STOP_DEV ends the requests of a device still live so DEL_DEV can
+	// proceed; on a device already stopped it does nothing.
 	qublk_ctrl_stop_dev(&dev);
 	rc = qublk_ctrl_del_dev(&dev);
 	qublk_ctrl_close(&dev);

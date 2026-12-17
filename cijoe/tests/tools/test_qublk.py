@@ -85,7 +85,12 @@ def test_run_user_copy(cijoe, device, be_opts, cli_args):
 
 @xnvme_parametrize(labels=["nvm"], opts=["be"])
 def test_del_leftover(cijoe, device, be_opts, cli_args):
-    """SIGKILL the server, then recover the leftover device with 'xnvme qublk del'"""
+    """
+    SIGKILL the server, then delete the leftover device with 'xnvme qublk del'
+
+    A 'serve' with the same --dev-id would delete it as well; see
+    test_serve_leftover. This covers 'del' itself.
+    """
 
     script = "\n".join(
         [
@@ -126,6 +131,144 @@ def test_del_leftover(cijoe, device, be_opts, cli_args):
     )
     err, state = cijoe.run(f"bash -c '{script}'")
     assert not err, state.output()
+
+
+CLEANUP_LINE = "deleted a leftover ublk device whose server is gone"
+
+
+def _serve_killed(uri, be):
+    """
+    Shell lines serving --dev-id 0 from 'uri' and SIGKILLing the server once
+    the device is up, leaving the device behind; the log is in $log
+
+    The readiness steps are those of test_del_leftover, for the same reason:
+    a server killed while the kernel still scans the new disk hangs.
+    """
+
+    return [
+        "set -u",
+        "modprobe ublk_drv || echo MODPROBE-FAILED",
+        f"if [ -b {UBLK_NODE} ]; then echo PREEXISTING-DEVICE; exit 1; fi",
+        "log=$(mktemp)",
+        f"xnvme qublk serve {uri} --be {be} --dev-id 0 > $log 2>&1 &",
+        "pid=$!",
+        f"for i in $(seq 1 50); do [ -b {UBLK_NODE} ] && break; sleep 0.2; done",
+        f"if [ ! -b {UBLK_NODE} ]; then echo MISSING-DEVICE; cat $log; "
+        "kill -INT $pid 2>/dev/null; exit 1; fi",
+        "udevadm settle --timeout=10 || true",
+        f"blockdev --getsize64 {UBLK_NODE} > /dev/null",
+        "kill -KILL $pid",
+        "wait $pid 2>/dev/null",
+    ]
+
+
+def _serve_again(uri, be, log, rc="rc"):
+    """
+    Shell lines serving --dev-id 0 again into 'log', reading the device, and
+    stopping it with SIGINT; a failure sets '$rc' to 1
+    """
+
+    ready = f"[ -b {UBLK_NODE} ] && grep -q ' ready (Ctrl-C' {log}"
+
+    return [
+        f"xnvme qublk serve {uri} --be {be} --dev-id 0 > {log} 2>&1 &",
+        "pid=$!",
+        f"for i in $(seq 1 50); do {ready} && break; sleep 0.2; done",
+        f"if {ready}; then "
+        f"dd if={UBLK_NODE} of=/dev/null bs=1M count=32 iflag=direct status=none "
+        f"|| {{ echo DD-FAILED; {rc}=1; }}; "
+        f"else echo MISSING-DEVICE-AFTER-RESTART; {rc}=1; fi",
+        "kill -INT $pid 2>/dev/null",
+        "wait $pid",
+        "for i in $(seq 1 25); do [ -c /dev/ublkc0 ] || break; sleep 0.2; done",
+        f"if [ -c /dev/ublkc0 ]; then echo LEFTOVER-DEVICE; {rc}=1; fi",
+    ]
+
+
+def _run_script(cijoe, lines):
+    escaped = "\n".join(lines).replace("'", "'\\''")
+    err, state = cijoe.run(f"bash -c '{escaped}'")
+    assert not err, state.output()
+
+
+@xnvme_parametrize(labels=["nvm"], opts=["be"])
+def test_serve_leftover(cijoe, device, be_opts, cli_args):
+    """SIGKILL the server; serving the same --dev-id again deletes the leftover device"""
+
+    uri, be = device["uri"], be_opts["be"]
+    lines = _serve_killed(uri, be) + [
+        "rc=0",
+        "log2=$(mktemp)",
+        *_serve_again(uri, be, "$log2"),
+        f'grep -q "{CLEANUP_LINE}" $log2 || {{ echo MISSING-CLEANUP; rc=1; }}',
+        "cat $log $log2",
+        "rm -f $log $log2",
+        "exit $rc",
+    ]
+    _run_script(cijoe, lines)
+
+
+@xnvme_parametrize(labels=["nvm"], opts=["be"])
+def test_serve_live_device_kept(cijoe, device, be_opts, cli_args):
+    """A second 'serve' of a --dev-id in use fails and leaves the served device alone"""
+
+    # The second server runs on a ramdisk, so it needs nothing of the device
+    # the first one holds; it fails at the classification, before ADD_DEV
+    payload = [
+        "out=$(mktemp)",
+        "rc2=0",
+        "timeout -s INT 10 xnvme qublk serve 1GB --be ramdisk --dev-id 0 "
+        "> $out 2>&1 || rc2=$?",
+        "cat $out",
+        "echo second serve exit $rc2",
+        # Not '!' or '&&': 'set -e' ignores a failure in either
+        "if [ $rc2 -eq 0 ] || [ $rc2 -eq 124 ]; then echo SECOND-SERVE-NOT-REFUSED; exit 1; fi",
+        'grep -q "dev id=0: in use by another ublk server" $out',
+        f'if grep -q "{CLEANUP_LINE}" $out; then echo LIVE-DEVICE-DELETED; exit 1; fi',
+        "rm -f $out",
+        f"dd if={UBLK_NODE} of=/dev/null bs=1M count=32 iflag=direct",
+    ]
+    err, state = qublk_session(cijoe, device["uri"], be_opts["be"], payload)
+    assert not err, state.output()
+
+
+@xnvme_parametrize(labels=["nvm"], opts=["be"])
+def test_serve_leftover_held(cijoe, device, be_opts, cli_args):
+    """
+    A leftover device still open, as by a mount, is not deleted: 'serve' fails
+    within its bound, and succeeds once the holder is gone, without 'del'
+    """
+
+    uri, be = device["uri"], be_opts["be"]
+    lines = _serve_killed(uri, be)
+    # The holder opens the node before the kill, as a mount would
+    lines[-2:-2] = [
+        f"sleep 300 < {UBLK_NODE} &",
+        "holder=$!",
+        'trap "kill $holder 2>/dev/null" EXIT',
+        # The redirection opens in the child; wait for it before the kill
+        "for i in $(seq 1 50); do"
+        f' [ "$(readlink /proc/$holder/fd/0)" = "{UBLK_NODE}" ] && break; sleep 0.1; done',
+    ]
+    lines += [
+        "rc=0",
+        "log2=$(mktemp)",
+        "log3=$(mktemp)",
+        "start=$SECONDS",
+        f"timeout -s INT 20 xnvme qublk serve {uri} --be {be} --dev-id 0 > $log2 2>&1",
+        "rc2=$?",
+        "echo held serve exit $rc2 after $((SECONDS - start)) s",
+        "if [ $rc2 -eq 0 ] || [ $rc2 -eq 124 ]; then echo HELD-SERVE-NOT-REFUSED; rc=1; fi",
+        'grep -q "dev id=0: the leftover device is still open" $log2 '
+        "|| { echo MISSING-STILL-OPEN; rc=1; }",
+        "kill $holder",
+        "wait $holder 2>/dev/null",
+        *_serve_again(uri, be, "$log3"),
+        "cat $log $log2 $log3",
+        "rm -f $log $log2 $log3",
+        "exit $rc",
+    ]
+    _run_script(cijoe, lines)
 
 
 def _reject_at_setup(cijoe, device, be_opts, phrase, uri=None, args=""):

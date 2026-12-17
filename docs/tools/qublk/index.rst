@@ -51,7 +51,12 @@ until ``SIGINT`` / ``SIGTERM``, upon which it performs a clean teardown
 (``STOP_DEV`` followed by ``DEL_DEV``).
 
 When ``--dev-id`` is not given, the kernel assigns the device identifiers;
-when given, the devices are numbered consecutively from it.
+when given, the devices are numbered consecutively from it, and a ublk
+device that a killed server left behind with one of those identifiers is
+deleted first, so a restarted ``serve`` (or the systemd unit) comes back on
+its own. A device still in use by a running server is never touched: that
+``serve`` fails with ``in use by another ublk server``. See
+:ref:`sec-tools-qublk-del` for when a leftover device is not deleted.
 When ``--max-io-bytes`` is not given, the per-IO buffer size defaults to the
 smaller of 1MiB and the controller ``MDTS``.
 
@@ -190,13 +195,48 @@ Example — ZNS namespace via the NVMe character device::
    blkzone report /dev/ublkb0
    mkfs.btrfs -O zoned /dev/ublkb0
 
+.. _sec-tools-qublk-del:
+
 ``del`` — Delete a leftover device
 ==================================
 
 An ``xnvme qublk serve`` that is killed rather than signalled cleanly leaves its ublk
-device behind. ``del`` stops and deletes such a device by identifier::
+device behind: ``/dev/ublkb<N>`` goes away, but the identifier and
+``/dev/ublkc<N>`` remain, and adding a device with that identifier fails with
+``EEXIST``. ``del`` stops and deletes such a device by identifier::
 
    xnvme qublk del --dev-id 0
+
+A ``serve`` given ``--dev-id`` deletes a leftover device with one of its
+identifiers by itself, printing ``deleted a leftover ublk device whose server
+is gone``. The kernel frees the identifier slightly after it reports the
+device gone, so ``serve`` retries adding a device with that identifier for up
+to 3 s while that fails with ``EEXIST``. It first checks every identifier and
+deletes nothing if any of them fails the check; a failure while deleting may
+follow devices already deleted. It waits, or fails, in these cases:
+
+* Before kernel 6.15, a server killed with requests in flight leaves the
+  device live until the kernel times those requests out
+  (``/sys/block/ublkb<N>/queue/io_timeout``, 30 s by default). ``serve``
+  waits for that, up to the timeout plus 5 s.
+* A leftover device that is still open, for example by a mount of
+  ``/dev/ublkb<N>``, cannot go away. ``serve`` fails within a few seconds
+  with ``the leftover device is still open``; close or unmount it and
+  start ``serve`` again. ``del`` is not needed, and would wait for the same
+  holder.
+
+``del`` is still needed for a device created with user recovery
+(``UBLK_F_USER_RECOVERY``), which ``serve`` refuses to delete; on kernels
+before 6.9, which lack ``DEL_DEV_ASYNC``; and for a device served without
+``--dev-id``, since a new ``serve`` then gets another identifier.
+
+A ublk device does not record which server or namespace it served, so
+``serve`` also deletes a leftover device of another ublk server, such as
+``ublksrv``, when it has the same identifier and no user recovery. Starting
+two ``serve`` with the same ``--dev-id`` at once is not fully guarded
+against: one of them may fail with ``in use`` or ``still open``, and a
+``serve`` stopping while another starts on its identifier can delete the
+device the other one just added.
 
 .. literalinclude:: qublk_del_usage.out
    :language: bash
