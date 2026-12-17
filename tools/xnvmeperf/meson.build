@@ -18,6 +18,28 @@ if thread_dep.found()
   # with both runtimes gets one set of definitions, the CUDA one.
   if conf_data.get('XNVME_BE_UPCIE_HIP_ENABLED') and not conf_data.get('XNVME_BE_UPCIE_CUDA_ENABLED')
     xnvmeperf_sources += files('xnvmeperf_hip.c')
+    # meson has no HIP language, so hipcc builds the GPU-issued kernels' object
+    xnvmeperf_sources += custom_target(
+      'xnvmeperf_hip_kernels.o',
+      input: 'xnvmeperf_hip.hip',
+      output: 'xnvmeperf_hip_kernels.o',
+      depend_files: files(
+        'xnvmeperf.h',
+        '../../include/libxnvme.h',
+        '../../include/libxnvme_hip.h',
+        '../../include/libxnvme_spec.h',
+      ),
+      command: [
+        hipcc,
+        '-c', '-fPIC', '-O2', '-std=c++17',
+        '--offload-arch=' + get_option('hip_offload_arch'),
+        '-include', 'xnvme_config.h',
+        '-I', meson.project_build_root(),
+        '-I', meson.project_source_root() / 'include',
+        '-I', meson.current_source_dir(),
+        '@INPUT@', '-o', '@OUTPUT@',
+      ],
+    )
     xnvmeperf_deps += [hip_dep]
   endif
 

@@ -811,7 +811,7 @@ thread_fn(void *arg)
 }
 
 static void
-print_run_args(struct xnvmeperf_args *args, const char *pattern)
+print_run_args(struct xnvmeperf_args *args, const char *pattern, bool hip)
 {
 	printf("Running xnvme perf with arguments:\n");
 	printf("- Devices: [");
@@ -825,15 +825,20 @@ print_run_args(struct xnvmeperf_args *args, const char *pattern)
 	printf("- io pattern: %s\n", pattern);
 	printf("- queues per device: %u\n", args->nqueues);
 	printf("- queue depth: %u\n", args->qdepth);
-	printf("- gpu-issued batches per queue: %u\n", args->nbatches);
-	printf("- cq in gpu memory: %s\n",
-	       (args->queue_opts & XNVME_QUEUE_P2P_CQ_MIRROR) ? "yes" : "no");
-	printf("- sq in host memory: %s\n",
-	       (args->queue_opts & XNVME_QUEUE_SQ_HOSTMEM) ? "yes" : "no");
-	printf("- buf host bounce (read to host, copy to GPU): %s\n",
-	       args->buf_host_bounce ? "yes" : "no");
-	printf("- completion: %s\n",
-	       args->completion == XNVMEPERF_COMPLETION_REAP ? "reap" : "cb");
+	if (hip) {
+		// hip-run has fixed queue placement and none of the options below
+		printf("- sq/cq: VRAM\n");
+	} else {
+		printf("- gpu-issued batches per queue: %u\n", args->nbatches);
+		printf("- cq in gpu memory: %s\n",
+		       (args->queue_opts & XNVME_QUEUE_P2P_CQ_MIRROR) ? "yes" : "no");
+		printf("- sq in host memory: %s\n",
+		       (args->queue_opts & XNVME_QUEUE_SQ_HOSTMEM) ? "yes" : "no");
+		printf("- buf host bounce (read to host, copy to GPU): %s\n",
+		       args->buf_host_bounce ? "yes" : "no");
+		printf("- completion: %s\n",
+		       args->completion == XNVMEPERF_COMPLETION_REAP ? "reap" : "cb");
+	}
 	if (args->opts.homi_id) {
 		printf("- served by homi: %u\n", args->opts.homi_id);
 	}
@@ -1662,6 +1667,60 @@ destroy_ctx:
 	return err;
 }
 
+static int
+xnvmeperf_hip_run(struct xnvmeperf_args *args)
+{
+	struct xnvme_dev **devs;
+	uint64_t *rounds_per_dev, *failed_per_dev;
+	double elapsed_s;
+	float elapsed_ms = 0;
+	int err;
+
+	err = xnvmeperf_open_devs(args, &devs);
+	if (err) {
+		return err;
+	}
+
+	rounds_per_dev = calloc(args->ndevs, sizeof(*rounds_per_dev));
+	failed_per_dev = calloc(args->ndevs, sizeof(*failed_per_dev));
+
+	if (!rounds_per_dev || !failed_per_dev) {
+		err = -ENOMEM;
+		xnvme_cli_perr("Failed: calloc()", err);
+		free(rounds_per_dev);
+		free(failed_per_dev);
+		goto close_devs;
+	}
+
+	err = xnvmeperf_hip_run_io(devs, args, rounds_per_dev, failed_per_dev, &elapsed_ms);
+	if (err) {
+		xnvme_cli_perr("Failed: xnvmeperf_hip_run_io()", err);
+		free(rounds_per_dev);
+		free(failed_per_dev);
+		goto close_devs;
+	}
+
+	elapsed_s = elapsed_ms / 1000.0;
+	{
+		double iops[args->ndevs], mibps[args->ndevs];
+
+		for (int i = 0; i < args->ndevs; i++) {
+			double total_ios = (double)rounds_per_dev[i] * args->qdepth;
+			iops[i] = total_ios / elapsed_s;
+			mibps[i] = (total_ios * args->iosize) / (elapsed_s * 1024.0 * 1024.0);
+		}
+		print_perf_results("xnvmeperf hip-run", elapsed_s, args->dev_uris, args->ndevs,
+				   iops, mibps, failed_per_dev, NULL);
+	}
+
+	free(rounds_per_dev);
+	free(failed_per_dev);
+
+close_devs:
+	xnvme_cli_dev_close_multi(devs, args->ndevs);
+	return err;
+}
+
 static enum iopattern
 str_to_iopattern(const char *name)
 {
@@ -1812,7 +1871,7 @@ parse_run_args(struct xnvme_cli *cli, struct xnvmeperf_args *args)
  * Derive uPCIe host/device heap sizes from the workload and write them into
  * args->opts. Deliberately overshoots to keep the estimate simple: every queue
  * gets a fixed control-structure slab, and data buffers land on the host heap
- * for the host backends or on the device heap for the CUDA backend (qdepth
+ * for the host backends or on the device heap for the GPU backends (qdepth
  * buffers per queue vs one reused host buffer).
  */
 static void
@@ -1862,7 +1921,7 @@ sub_run(struct xnvme_cli *cli)
 		return err;
 	}
 
-	print_run_args(&args, cli->args.iopattern);
+	print_run_args(&args, cli->args.iopattern, false);
 	derive_heap_sizes(&args);
 
 	err = xnvmeperf_run(&args);
@@ -1915,7 +1974,7 @@ sub_cuda_run(struct xnvme_cli *cli)
 		return err;
 	}
 
-	print_run_args(&args, cli->args.iopattern);
+	print_run_args(&args, cli->args.iopattern, false);
 	derive_heap_sizes(&args);
 
 	return xnvmeperf_cuda_run(&args);
@@ -1986,6 +2045,32 @@ sub_htod_roofline(struct xnvme_cli *cli)
 
 	printf("\nhost-to-device copy: %.2f GB/s\n", gbps);
 	return 0;
+}
+
+static int
+sub_hip_run(struct xnvme_cli *cli)
+{
+	struct xnvmeperf_args args = {0};
+	int err;
+
+	err = parse_run_args(cli, &args);
+	if (err) {
+		return err;
+	}
+
+	if (!args.opts.be) {
+		args.opts.be = "upcie-hip";
+	} else if (strcmp(args.opts.be, "upcie-hip") != 0) {
+		err = -EINVAL;
+		fprintf(stderr, "Error: hip-run requires --be upcie-hip, got '%s': err(%d)\n",
+			args.opts.be, err);
+		return err;
+	}
+
+	print_run_args(&args, cli->args.iopattern, true);
+	derive_heap_sizes(&args);
+
+	return xnvmeperf_hip_run(&args);
 }
 
 static struct xnvme_cli_sub g_subs[] = {
@@ -2102,6 +2187,27 @@ static struct xnvme_cli_sub g_subs[] = {
 			{XNVME_CLI_OPT_IOSIZE, XNVME_CLI_LREQ},
 			{XNVME_CLI_OPT_QDEPTH, XNVME_CLI_LREQ},
 			{XNVME_CLI_OPT_RUNTIME, XNVME_CLI_LREQ},
+			{XNVME_CLI_OPT_GPU_ID, XNVME_CLI_LOPT},
+		},
+	},
+	{
+		"hip-run",
+		"Run a GPU benchmark against the given devices (requires upcie-hip backend)",
+		"Run a time-bounded GPU NVMe I/O benchmark against one or more devices.\n"
+		"All devices run in parallel: one HIP block per queue, all queues launched\n"
+		"in a single kernel. All devices must use the same LBA size.",
+		sub_hip_run,
+		{
+			{XNVME_CLI_OPT_POSA_TITLE, XNVME_CLI_SKIP},
+			{XNVME_CLI_OPT_URI, XNVME_CLI_POSN},
+			{XNVME_CLI_OPT_NON_POSA_TITLE, XNVME_CLI_SKIP},
+			{XNVME_CLI_OPT_IOPATTERN, XNVME_CLI_LREQ},
+			{XNVME_CLI_OPT_NQUEUES, XNVME_CLI_LOPT},
+			{XNVME_CLI_OPT_QDEPTH, XNVME_CLI_LREQ},
+			{XNVME_CLI_OPT_IOSIZE, XNVME_CLI_LREQ},
+			{XNVME_CLI_OPT_RUNTIME, XNVME_CLI_LREQ},
+			{XNVME_CLI_OPT_ORCH_TITLE, XNVME_CLI_SKIP},
+			{XNVME_CLI_OPT_BE, XNVME_CLI_LOPT},
 			{XNVME_CLI_OPT_GPU_ID, XNVME_CLI_LOPT},
 		},
 	},
