@@ -103,7 +103,8 @@ xnvmeperf_cuda_ctx_destroy(void *XNVME_UNUSED(ctx))
 }
 #endif
 
-#ifdef XNVME_BE_UPCIE_HIP_ENABLED
+// meson builds the hip-run kernels only when CUDA is off, as it does xnvmeperf_hip.c
+#if defined(XNVME_BE_UPCIE_HIP_ENABLED) && !defined(XNVME_BE_UPCIE_CUDA_ENABLED)
 int
 xnvmeperf_hip_run_io(struct xnvme_dev **devs, const struct xnvmeperf_args *args,
 		     uint64_t *rounds_per_dev, uint64_t *failed_per_dev, float *elapsed_ms);
