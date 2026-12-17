@@ -40,6 +40,23 @@ _idfy_ctrlr(struct xnvme_dev *dev, void *dbuf)
 	return 0;
 }
 
+/**
+ * sysfs holds the number of zones, or 0 for no limit; MOR and MAR hold the number minus one, or
+ * 0xFFFFFFFF for no limit
+ */
+static uint32_t
+_zone_limit(struct xnvme_dev *dev, const char *attr)
+{
+	uint64_t val = 0;
+
+	if (xnvme_be_linux_sysfs_dev_attr_to_num(dev, attr, &val)) {
+		XNVME_DEBUG("INFO: no '%s' in sysfs; assuming no limit", attr);
+		return UINT32_MAX;
+	}
+
+	return (val && val <= UINT32_MAX) ? (uint32_t)(val - 1) : UINT32_MAX;
+}
+
 static int
 _idfy_ns_iocs(struct xnvme_dev *dev, void *dbuf)
 {
@@ -70,8 +87,8 @@ _idfy_ns_iocs(struct xnvme_dev *dev, void *dbuf)
 	nsect = tbytes / (nr_zones * nbytes);
 
 	zns->lbafe[0].zsze = nsect;
-	zns->mar = 0; ///< This means "no limit" but we have no of knowing
-	zns->mor = 0; ///< This means "no limit" but we have no of knowing
+	zns->mar = _zone_limit(dev, "queue/max_active_zones");
+	zns->mor = _zone_limit(dev, "queue/max_open_zones");
 	zns->lbafe[0].zdes = 0;
 
 	return 0;
