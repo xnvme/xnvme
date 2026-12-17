@@ -361,6 +361,18 @@ xnvme_be_upcie_hip_cqmirror_detach(int slot_idx)
 	pthread_mutex_unlock(&g_cqmirror.lock);
 }
 
+int
+xnvme_be_upcie_hip_cqmirror_nactive(void)
+{
+	int nactive;
+
+	pthread_mutex_lock(&g_cqmirror.lock);
+	nactive = g_cqmirror.nactive;
+	pthread_mutex_unlock(&g_cqmirror.lock);
+
+	return nactive;
+}
+
 void
 xnvme_be_upcie_hip_cqmirror_term(void)
 {

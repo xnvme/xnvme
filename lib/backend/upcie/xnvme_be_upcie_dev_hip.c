@@ -23,6 +23,9 @@ _hip_ctrlr_term(struct xnvme_be_upcie_hip_ctrlr *slot)
 	if (!slot->ctrlr) {
 		return;
 	}
+	if (slot->db_registered) {
+		hipHostUnregister((char *)slot->db_bar0 + XNVME_BE_UPCIE_DOORBELL_OFFSET);
+	}
 	if (slot->reg_offset) {
 		/* Unchecked: a server that has gone reclaims on the socket closing */
 		xnvme_be_upcie_cplane_unregister_client_mem(slot->ctrlr, slot->reg_offset);
@@ -130,6 +133,7 @@ _hip_rte_init(size_t heap_size, uint32_t gpu_id, struct xnvme_be_upcie_ctrlr *ct
 		XNVME_DEBUG("FAILED: hipSetDevice(); err(%d)", err);
 		return -ENODEV;
 	}
+	g_upcie_hip_rte.gpu_id = (int)gpu_id;
 
 	err = hipmem_config_init(&g_upcie_hip_rte.hip_config, gpu_id);
 	if (err) {
