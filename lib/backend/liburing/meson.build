@@ -9,5 +9,6 @@ xnvmelib_source += files(
   'xnvme_be_liburing_dev_dmabuf.c',
   'xnvme_be_liburing_dmabuf.c',
   'xnvme_be_liburing_mem_dmabuf.c',
+  'xnvme_be_liburing_sync_dmabuf.c',
 )
 xnvmelib_inc += include_directories('.')

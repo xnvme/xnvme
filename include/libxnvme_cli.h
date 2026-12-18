@@ -103,6 +103,7 @@ struct xnvme_cli_args {
 	bool p2p_cq_mirror;
 	bool sq_hostmem;
 	bool buf_host_bounce;
+	bool doorbell_relay;
 	uint32_t limit;
 
 	uint64_t count;
@@ -410,7 +411,9 @@ enum xnvme_cli_opt {
 
 	XNVME_CLI_OPT_ALL_NAMESPACES = 146, ///< XNVME_CLI_OPT_ALL_NAMESPACES
 
-	XNVME_CLI_OPT_END = 147, ///< XNVME_CLI_OPT_END
+	XNVME_CLI_OPT_DOORBELL_RELAY = 147, ///< XNVME_CLI_OPT_DOORBELL_RELAY
+
+	XNVME_CLI_OPT_END = 148, ///< XNVME_CLI_OPT_END
 };
 
 /**
