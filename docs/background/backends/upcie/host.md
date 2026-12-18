@@ -49,6 +49,44 @@ reserved regions.
 
 `uio_pci_generic` is unaffected, as its DMA addresses are physical.
 
+(sec-backends-upcie-host-placed)=
+
+## Queues in memory the caller provides
+
+`xnvme_queue_create()` creates an I/O queue pair whose submission queue, at
+`sq`, or completion queue, at `cq`, lies in memory of the caller's: the heap,
+from `xnvme_buf_alloc()`, memory registered with `xnvme_buf_register()`, or a
+dma-buf registered with `xnvme_buf_register_dmabuf()`. Each queue starts on a
+4096-byte boundary and occupies contiguous device addresses; anything else
+returns `EINVAL`. The controller is given the device address of each placed
+queue, and xNVMe submits and reaps through it as through a queue of its own.
+The heap still holds a submission and a completion queue for the pair, which
+xNVMe does not use.
+
+With `cq_mirror`, the controller writes completions to `cq` and the CPU reads
+them at `cq_mirror`. The caller keeps `cq_mirror` a copy of `cq`, as a kernel
+on a GPU does for a completion queue in GPU memory.
+
+A client of a server (`--homi-id`) has the server create the queue pair. The
+server places a completion queue in a dma-buf that the client registered with
+`xnvme_buf_register_dmabuf()` on that controller, and keeps the submission
+queue in its heap. A placed submission queue, and a completion queue in the
+heap or in registered host memory, return `ENOTSUP`.
+
+With `external`, xNVMe creates the queue pair at `sq` and `cq` and submits and
+reaps nothing on it; another device, such as a GPU, drives it with what
+`xnvme_queue_get_info()` describes: the queue identifier, depth and doorbell
+offsets, the controller's CAP, VS and CSTS, and the memory of the two queues
+and of the page of doorbells. The page of doorbells is given as this process's
+mapping of BAR0, and, where vfio-pci exports it (Linux 6.19 and later), as a
+dma-buf in `doorbells.dmabuf_fd`, otherwise -1. Queue memory in a registered
+dma-buf is described by its offset in the dma-buf and, from the name of the
+exporter, as host memory for `udmabuf` and device memory otherwise;
+`dmabuf_fd` is -1, as xNVMe keeps no descriptor of a registered dma-buf. A
+client of a server has the server create an external pair, with both queues in
+one dma-buf registered through that server; the doorbells are then given as
+the client's mapping of BAR0 alone.
+
 (sec-backends-upcie-host-limitations)=
 
 ## Limitations
@@ -84,6 +122,9 @@ reserved regions.
     device goes on using the page the child now has. A process that forks
     while memory is registered should map it `MAP_SHARED`, or mark it
     `MADV_DONTFORK`.
+  - A dma-buf is registered with `xnvme_buf_register_dmabuf()` and
+    unregistered with `xnvme_buf_unregister()`. Host memory and a dma-buf
+    registered at overlapping addresses fail with `EBUSY`.
 
   `xnvme_buf_get_alignment()` reports the alignment for the case at hand, and
   `ENOSYS` where registering is not possible.

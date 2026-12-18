@@ -35,6 +35,7 @@ extern "C" {
 #include "libxnvme_opts.h"
 #include "libxnvme_dev.h"
 #include "libxnvme_be.h"
+#include "libxnvme_queue_info.h"
 #include "libxnvme_buf.h"
 #include "libxnvme_geo.h"
 #include "libxnvme_ident.h"
@@ -58,6 +59,7 @@ extern "C" {
 #include "libxnvme_cli.h"
 #include "libxnvme_pi.h"
 #include "libxnvme_cuda.h"
+#include "libxnvme_hip.h"
 #include "libxnvme_compat.h"
 
 #ifdef __cplusplus

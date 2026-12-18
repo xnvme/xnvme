@@ -6,7 +6,9 @@ GPU-Resident Queue API
 The :ref:`sec-backends-upcie-cuda` backend supports GPU-resident NVMe queue pairs via this API.
 A GPU-resident queue pair lives entirely in CUDA device memory and can be
 passed as a kernel argument so that CUDA threads submit and reap NVMe commands
-without any host involvement after launch.
+without any host involvement after launch. The :ref:`sec-backends-upcie-hip`
+backend supports them for HIP kernels with the ``xnvme_hip_`` counterparts in
+``libxnvme_hip.h``, see :ref:`sec-api-c-gpu-hip`.
 
 .. note::
   This API is experimental and may change without notice.
@@ -59,7 +61,9 @@ Device-Side Dispatch
 
 Inside a CUDA kernel, use ``xnvme_cuda_cmd_io()`` to submit one NVMe command
 per active thread. The commands are fully prepared on the host, so the kernel
-only needs to index into the command array and call the helper.
+only needs to index into the command array and call the helper. The example
+kernel submits the batch ``rounds`` times, and a thread reports ``-EIO`` when
+its command completes differently in one round than in the first.
 
 .. literalinclude:: ../../../../examples/xnvme_cuda.cu
    :language: cuda
@@ -71,6 +75,27 @@ block dimension. The ``batch_size`` argument to ``xnvme_cuda_cmd_io()`` controls
 how many threads actively submit commands and can be anything up to the queue
 depth. Threads with ``tid >= batch_size`` participate in the required barriers
 but do not submit or reap a command.
+
+
+.. _sec-api-c-gpu-hip:
+
+HIP
+---
+
+``xnvme_hip_queue_create()``, ``xnvme_hip_queue_destroy()`` and
+``xnvme_hip_cmd_io()`` work as their CUDA counterparts above, on a device opened
+on the ``upcie-hip`` backend. A HIP source includes ``hip/hip_runtime.h`` before
+``libxnvme.h``. ``xnvme_hip_cmd_io()`` finds each thread's completion by its
+command identifier, so the controller may complete the commands of a batch in
+any order. The queue option ``XNVME_QUEUE_DOORBELL_RELAY`` has a host thread
+write the controller's doorbells, where the GPU cannot write them or its writes
+do not reach the controller, see
+:ref:`sec-backends-upcie-hip-gpu`.
+
+.. literalinclude:: ../../../../examples/xnvme_hip.hip
+   :language: cpp
+   :start-after: // [kernel]
+   :end-before: // [kernel]
 
 
 .. toctree::

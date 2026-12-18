@@ -103,6 +103,7 @@ struct xnvme_cli_args {
 	bool p2p_cq_mirror;
 	bool sq_hostmem;
 	bool buf_host_bounce;
+	bool doorbell_relay;
 	uint32_t limit;
 
 	uint64_t count;
@@ -138,6 +139,7 @@ struct xnvme_cli_args {
 	const char *iova_mode;
 
 	uint32_t gpu_id; ///< upcie-cuda/upcie-hip: GPU ordinal to use
+	int dmabuf_fd;   ///< A dma-buf the process inherited, for the payloads; see given[]
 
 	struct xnvme_opts_css css; ///< SPDK controller-setup: do command-set-selection
 
@@ -410,7 +412,11 @@ enum xnvme_cli_opt {
 
 	XNVME_CLI_OPT_ALL_NAMESPACES = 146, ///< XNVME_CLI_OPT_ALL_NAMESPACES
 
-	XNVME_CLI_OPT_END = 147, ///< XNVME_CLI_OPT_END
+	XNVME_CLI_OPT_DOORBELL_RELAY = 147, ///< XNVME_CLI_OPT_DOORBELL_RELAY
+
+	XNVME_CLI_OPT_DMABUF_FD = 148, ///< XNVME_CLI_OPT_DMABUF_FD
+
+	XNVME_CLI_OPT_END = 149, ///< XNVME_CLI_OPT_END
 };
 
 /**
