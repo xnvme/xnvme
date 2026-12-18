@@ -127,6 +127,15 @@ conf_data.set('XNVME_BE_UPCIE_ENABLED', be_upcie)
 if be_upcie
   # uPCIe headers (dmabuf.h: memfd_create + file sealing) need _GNU_SOURCE
   add_project_arguments('-D_GNU_SOURCE', language: 'c')
+  # The device server protocol of the backend and of HOMI; its own wrap names
+  # uPCIe too, and the subproject above provides it
+  upcie_ipc_dep = subproject(
+    'upcie-ipc',
+    version: '>=0.1.0',
+    default_options: ['skip-install=true'],
+  ).get_variable('upcie_ipc_dep')
+else
+  upcie_ipc_dep = dependency('', required: false)
 endif
 
 cuda_dep = dependency(
@@ -136,21 +145,6 @@ cuda_dep = dependency(
   required: get_option('with-cuda'),
 )
 conf_data.set('XNVME_CUDA_ENABLED', is_linux and cuda_dep.found() and get_option('with-cuda').allowed())
-be_upcie_cuda = be_upcie and conf_data.get('XNVME_CUDA_ENABLED')
-if be_upcie_cuda
-  be_upcie_cuda = add_languages('cuda', required: get_option('with-cuda').enabled(), native: false)
-endif
-conf_data.set('XNVME_BE_UPCIE_CUDA_ENABLED', be_upcie_cuda)
-cuda_arch_args = []
-if be_upcie_cuda
-  # libxnvme is linked by g++, not nvcc: nvcc moves the SPDK archives out of
-  # their --whole-archive, dropping SPDK's transports, which only register
-  # themselves, and the .cu object needs the libstdc++ that g++ links. This
-  # holds while the .cu sources are compiled whole, without -rdc; relocatable
-  # device code would need a device-link step of its own before this link
-  add_languages('cpp', required: true, native: false)
-  cuda_arch_args = ['-arch=native']
-endif
 
 # NVMe over RDMA backend support, linked against libibverbs and librdmacm.
 ibverbs_dep = cc.find_library(
@@ -166,8 +160,6 @@ rdmacm_dep = cc.find_library(
 
 conf_data.set('XNVME_BE_RDMA_ENABLED', is_linux and ibverbs_dep.found() and rdmacm_dep.found())
 
-# uPCIe HIP/ROCm backend, linked against libamdhip64; hipcc builds only the
-# CQ mirror kernel's object (lib/backend/upcie). Mirrors the CUDA backend above.
 hip_dep = cc.find_library(
   'amdhip64',
   has_headers: ['hip/hip_runtime.h'],
@@ -189,7 +181,6 @@ conf_data.set(
   'XNVME_HIP_ENABLED',
   is_linux and hip_dep.found() and hsa_dep.found() and get_option('with-hip').allowed(),
 )
-conf_data.set('XNVME_BE_UPCIE_HIP_ENABLED', be_upcie and conf_data.get('XNVME_HIP_ENABLED'))
 if conf_data.get('XNVME_HIP_ENABLED')
   add_project_arguments('-D__HIP_PLATFORM_AMD__', language: 'c')
 endif
@@ -342,8 +333,9 @@ conf = configure_file(
   output : 'xnvme_config.h',
 )
 conf_inc = [ include_directories('.') ]
-if is_windows
-  conf_inc += [ include_directories('toolbox' / 'third-party' / 'windows') ]
+# The C libraries of Windows and musl have no sys/queue.h
+if not cc.has_header('sys/queue.h')
+  conf_inc += [ include_directories('toolbox' / 'third-party' / 'bsd') ]
 endif
 if is_darwin
   conf_inc += [ include_directories('toolbox' / 'third-party' / 'macos') ]
@@ -371,9 +363,6 @@ meson.add_dist_script(python3, vcs_tag_py, '--dist', meson.project_version())
 
 # Provide configuration via header-file 'xnvme_config.h'
 add_project_arguments(['-include', 'xnvme_config.h'], language: 'c')
-if cuda_dep.found()
-  add_project_arguments(['-include', 'xnvme_config.h'], language: 'cuda')
-endif
 
 bash_completion_dep = dependency(
   'bash-completion',
@@ -412,6 +401,9 @@ subdir('include')
 
 # Library source
 subdir('lib')
+
+# GPU-support libraries
+subdir('gpu')
 
 # Tests, tools, and code examples
 # NOTE: to update the man-pages, run the Makefile target 'make gen-man-pages'

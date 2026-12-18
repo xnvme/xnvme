@@ -74,6 +74,8 @@ xnvme_opts_yaml(FILE *stream, const struct xnvme_opts *opts, int indent, const c
 			sep);
 	wrtn += fprintf(stream, "%*sshm_id: 0x%" PRIx32 "%s", indent, "", opts->shm_id, sep);
 	wrtn += fprintf(stream, "%*shomi_id: 0x%" PRIx32 "%s", indent, "", opts->homi_id, sep);
+	wrtn += fprintf(stream, "%*shomi_owner: %" PRIu8 "%s", indent, "", opts->homi_owner, sep);
+	wrtn += fprintf(stream, "%*sdmabuf_map: '%s'%s", indent, "", opts->dmabuf_map, sep);
 	wrtn += fprintf(stream, "%*smain_core: 0x%" PRIx32 "%s", indent, "", opts->main_core, sep);
 
 	wrtn += fprintf(stream, "%*score_mask: '%s'%s", indent, "", opts->core_mask, sep);
@@ -83,9 +85,6 @@ xnvme_opts_yaml(FILE *stream, const struct xnvme_opts *opts, int indent, const c
 			sep);
 
 	wrtn += fprintf(stream, "%*shost_heap_size: %zu%s", indent, "", opts->host_heap_size, sep);
-	wrtn += fprintf(stream, "%*sdevice_heap_size: %zu%s", indent, "", opts->device_heap_size,
-			sep);
-	wrtn += fprintf(stream, "%*sgpu_id: %" PRIu32 "%s", indent, "", opts->gpu_id, sep);
 
 	return wrtn;
 }

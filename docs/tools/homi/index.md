@@ -19,13 +19,13 @@ clients can come and go freely. A client may be another process or an
 accelerator.
 
 Controller sharing is a backend capability. The {ref}`sec-backends-upcie`
-backend and its GPU variants provide it through their control plane, see
+backend provides it through its control plane, see
 {ref}`sec-backends-upcie-cplane`, and the {ref}`sec-backends-spdk` backend
 through SPDK's multi-process mode. **homi** is therefore useful where one of
-those is built: `upcie`, `upcie-cuda` and `upcie-hip` on Linux, and `spdk` on
-Linux and FreeBSD. On Windows it exits with `-ENOTSUP`, since no
-backend that can share a controller is available there. On other platforms it
-runs, but opening a device with a non-zero `homi_id` fails with `-ENOTSUP`.
+those is built: `upcie` on Linux, and `spdk` on Linux and FreeBSD. On Windows
+it exits with `-ENOTSUP`, since no backend that can share a controller is
+available there. On other platforms it runs, but opening a device with a
+non-zero `homi_id` fails with `-ENOTSUP`.
 
 ```{literalinclude} homi_usage.out
 :language: bash
@@ -101,6 +101,17 @@ mimic itself is Linux-only, and needs Linux 6.6 or later, at build time and at
 runtime; {ref}`sec-tools-qublk` lists what the build requires. On another
 platform, or in a build without the mimic, **homi** still runs, quietly
 skipping the character device for every controller.
+
+A client registers a dma-buf with the server, which makes it reachable by the
+controllers. Behind an iommufd, `--dmabuf-map` sets how: `auto`, the default,
+maps it with `IOMMU_IOAS_MAP_FILE` and otherwise from its physical addresses
+with the `dmabuf_import` and `iommu_map_pa` modules, while `map_file` and
+`map_pa` use one of the two only, so a dma-buf that path does not accept fails
+to register. The server prints the value as `dmabuf_map` once it serves, and
+does not start with `map_file` or `map_pa` for controllers that are not on
+vfio-pci behind an iommufd. Nor does it start with `map_pa` when xNVMe was
+built without `<linux/dmabuf_import.h>` or `<linux/iommu_map_pa.h>`, the
+headers that the DKMS package of the two modules installs.
 
 While it runs, clients connect by passing the same
 `--homi-id`:
@@ -258,20 +269,11 @@ could actually connect, which it establishes with `xnvme homi status`.
 
 ## Backends
 
-**homi** works with any backend that can share a controller, which is `spdk`,
-`upcie`, `upcie-cuda` and `upcie-hip`:
+**homi** works with any backend that can share a controller, which is `spdk`
+and `upcie`:
 
 ```bash
 xnvme homi serve 0000:03:00.0 --be spdk --homi-id 1
-```
-
-With `upcie-cuda` and `upcie-hip`, **homi** additionally caps the GPU device
-heap at 2 MiB rather than the backend default of 1 GiB. It never allocates
-data buffers, which is all the device heap is used for, so claiming the
-default would take VRAM away from the clients:
-
-```bash
-xnvme homi serve 0000:03:00.0 --be upcie-cuda --homi-id 1
 ```
 
 `xnvme homi status` is the exception: it asks over the socket uPCIe serves, so a

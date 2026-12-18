@@ -100,8 +100,6 @@ struct xnvme_cli_args {
 	uint32_t dev_id;
 	uint32_t max_io_bytes;
 	bool direct;
-	bool p2p_cq_mirror;
-	bool sq_hostmem;
 	bool buf_host_bounce;
 	uint32_t limit;
 
@@ -132,12 +130,17 @@ struct xnvme_cli_args {
 	uint64_t shm_id;
 	uint64_t homi_id;
 	uint64_t host_heap_size;
-	uint64_t device_heap_size;
 	uint32_t main_core;
 	const char *core_mask;
 	const char *iova_mode;
+	const char *dmabuf_map; ///< How a server maps a client's dma-buf behind an iommufd
 
-	uint32_t gpu_id; ///< upcie-cuda/upcie-hip: GPU ordinal to use
+	uint32_t gpu_id; ///< GPU ordinal for the tools that use a GPU runtime
+	int dmabuf_fd;   ///< A dma-buf the process inherited, for the payloads; see given[]
+	const char *dmabuf_kind;  ///< What --dmabuf-fd holds: host or device memory
+	const char *dmabuf_owner; ///< The PCI address of the device whose memory it holds
+	const char *mib;          ///< Sizes in MiB, separated by commas
+	const char *huge;         ///< Size of the hugetlb pages of host memory: 2M or 1G
 
 	struct xnvme_opts_css css; ///< SPDK controller-setup: do command-set-selection
 
@@ -187,6 +190,7 @@ struct xnvme_cli_args {
 	uint64_t sdlba;
 
 	uint32_t runtime;
+	uint64_t pace_ns; ///< Nanoseconds a polling thread waits after a pass that did work
 	double report_freq;
 	const char *iopattern;
 	const char *completion;
@@ -383,8 +387,7 @@ enum xnvme_cli_opt {
 
 	XNVME_CLI_OPT_CPULIST = 132, ///< XNVME_CLI_OPT_CPULIST
 
-	XNVME_CLI_OPT_HOST_HEAP_SIZE   = 133, ///< XNVME_CLI_OPT_HOST_HEAP_SIZE
-	XNVME_CLI_OPT_DEVICE_HEAP_SIZE = 134, ///< XNVME_CLI_OPT_DEVICE_HEAP_SIZE
+	XNVME_CLI_OPT_HOST_HEAP_SIZE = 133, ///< XNVME_CLI_OPT_HOST_HEAP_SIZE
 
 	XNVME_CLI_OPT_DEV_ID = 135, ///< XNVME_CLI_OPT_DEV_ID
 
@@ -398,10 +401,6 @@ enum xnvme_cli_opt {
 
 	XNVME_CLI_OPT_ALT_URI = 140, ///< XNVME_CLI_OPT_ALT_URI
 
-	XNVME_CLI_OPT_P2P_CQ_MIRROR = 141, ///< XNVME_CLI_OPT_P2P_CQ_MIRROR
-
-	XNVME_CLI_OPT_SQ_HOSTMEM = 142, ///< XNVME_CLI_OPT_SQ_HOSTMEM
-
 	XNVME_CLI_OPT_BUF_HOST_BOUNCE = 143, ///< XNVME_CLI_OPT_BUF_HOST_BOUNCE
 
 	XNVME_CLI_OPT_USER_COPY = 144, ///< XNVME_CLI_OPT_USER_COPY
@@ -410,7 +409,21 @@ enum xnvme_cli_opt {
 
 	XNVME_CLI_OPT_ALL_NAMESPACES = 146, ///< XNVME_CLI_OPT_ALL_NAMESPACES
 
-	XNVME_CLI_OPT_END = 147, ///< XNVME_CLI_OPT_END
+	XNVME_CLI_OPT_MIB = 147, ///< XNVME_CLI_OPT_MIB
+
+	XNVME_CLI_OPT_DMABUF_FD = 148, ///< XNVME_CLI_OPT_DMABUF_FD
+
+	XNVME_CLI_OPT_HUGE = 149, ///< XNVME_CLI_OPT_HUGE
+
+	XNVME_CLI_OPT_DMABUF_KIND = 150, ///< XNVME_CLI_OPT_DMABUF_KIND
+
+	XNVME_CLI_OPT_DMABUF_OWNER = 151, ///< XNVME_CLI_OPT_DMABUF_OWNER
+
+	XNVME_CLI_OPT_DMABUF_MAP = 152, ///< XNVME_CLI_OPT_DMABUF_MAP
+
+	XNVME_CLI_OPT_PACE_NS = 153, ///< XNVME_CLI_OPT_PACE_NS
+
+	XNVME_CLI_OPT_END = 154, ///< XNVME_CLI_OPT_END
 };
 
 /**
@@ -609,7 +622,8 @@ xnvme_cli_run(struct xnvme_cli *cli, int argc, char **argv, int opts);
  * @param cli The command-line-interface to parse arguments for
  * @param opts The device-options to fill
  *
- * @return On success, 0 is returned.
+ * @return On success, 0 is returned. On error, negative `errno` is returned: -EINVAL when a
+ * string option does not fit its field of ::xnvme_opts, or --homi-id and --shm_id disagree.
  */
 int
 xnvme_cli_to_opts(const struct xnvme_cli *cli, struct xnvme_opts *opts);
@@ -620,7 +634,7 @@ xnvme_cli_to_opts(const struct xnvme_cli *cli, struct xnvme_opts *opts);
  * A device argument is a URI, optionally followed by a query naming the namespace:
  * "<uri>/?nsid=<nsid>" or "<uri>?nsid=<nsid>", the identifier in decimal or hex. The
  * device-open helpers of xnvme_cli use this, so every tool takes such arguments. It is a
- * convention of the command line only: ::xnvme_dev_open takes the URI without a query.
+ * convention of the command line only: xnvme_dev_open_uri() takes the URI without a query.
  *
  * @param arg The device argument
  * @param uri Set to the URI without the query
