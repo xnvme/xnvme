@@ -21,8 +21,11 @@
  * --rounds, each kernel submits its batch that many times, which wraps the queues. With
  * --fail-at <k>, the command of thread k lies past the end of the namespace, and the example
  * checks that thread k, and no other, gets the error, which the controller may post out of order.
+ * With --fail-with compare, the read of thread k is instead a Compare with data that differs
+ * from the block, which fails with a Status Code Type other than zero.
  *
  * Usage: xnvme-example-hip <pci-id> [homi-id] [--write] [--rounds <n>] [--fail-at <k>]
+ *                          [--fail-with range|compare]
  *   e.g: xnvme-example-hip 0000:01:00.0
  */
 
@@ -118,18 +121,32 @@ exit:
 	return err;
 }
 
-/* Submits 'opcode' for every command of the batch, 'rounds' times, from one HIP kernel */
+/* The status of a Compare Failure: Status Code Type 2h, Status Code 85h */
+#define STATUS_COMPARE_FAILURE ((0x2 << 8) | 0x85)
+
+/* Submits 'opcode' for every command of the batch, 'rounds' times, from one HIP kernel; with
+ * 'compare', thread 'fail_at' submits a Compare in place of a read */
 static int
 run_kernel(struct xnvme_hip_queue *gpu_queue, union xnvme_spec_sqe *h_cmds,
 	   union xnvme_spec_sqe *d_cmds, size_t qdepth, uint8_t opcode, unsigned rounds,
-	   long fail_at, int *d_errors)
+	   long fail_at, int compare, int *d_errors)
 {
+	int fail_status = XNVME_STATUS_CODE_LBA_RANGE;
+
 	int h_errors[64] = {0};
 	hipError_t herr;
 	int err = 0;
 
 	for (size_t i = 0; i < qdepth; i++) {
 		h_cmds[i].common.opcode = opcode;
+	}
+	if (compare && (fail_at >= 0)) {
+		if (opcode != XNVME_SPEC_NVM_OPC_READ) {
+			fail_status = 0;
+		} else {
+			h_cmds[fail_at].common.opcode = XNVME_SPEC_NVM_OPC_COMPARE;
+			fail_status = STATUS_COMPARE_FAILURE;
+		}
 	}
 	if (hipMemcpy(d_cmds, h_cmds, qdepth * sizeof(*d_cmds), hipMemcpyHostToDevice) !=
 		    hipSuccess ||
@@ -155,7 +172,7 @@ run_kernel(struct xnvme_hip_queue *gpu_queue, union xnvme_spec_sqe *h_cmds,
 		return -EIO;
 	}
 	for (size_t i = 0; i < qdepth; i++) {
-		int expected = ((long)i == fail_at) ? XNVME_STATUS_CODE_LBA_RANGE : 0;
+		int expected = ((long)i == fail_at) ? fail_status : 0;
 
 		if (h_errors[i] != expected) {
 			fprintf(stderr, "thread %zu: status %d, expected %d\n", i, h_errors[i],
@@ -185,6 +202,7 @@ main(int argc, char **argv)
 	int nargs = 0, write = 0;
 	unsigned rounds = 1;
 	long fail_at = -1;
+	int compare = 0, invalid = 0;
 	int err = 0;
 
 	xnvme_opts_set_defaults(&opts);
@@ -196,20 +214,24 @@ main(int argc, char **argv)
 			rounds = (unsigned)strtoul(argv[++i], NULL, 0);
 		} else if (!strcmp(argv[i], "--fail-at") && (i + 1 < argc)) {
 			fail_at = strtol(argv[++i], NULL, 0);
+		} else if (!strcmp(argv[i], "--fail-with") && (i + 1 < argc)) {
+			compare = !strcmp(argv[++i], "compare");
+			invalid |= !compare && strcmp(argv[i], "range");
 		} else if (nargs < 2) {
 			args[nargs++] = argv[i];
 		}
 	}
-	if (!nargs || !strcmp(args[0], "--help") || !rounds) {
+	if (!nargs || !strcmp(args[0], "--help") || !rounds || invalid) {
 		printf("Usage: %s <pci-id> [<homi-id>] [--write] [--rounds <n>] "
-		       "[--fail-at <k>]\n\n"
+		       "[--fail-at <k>] [--fail-with range|compare]\n\n"
 		       "Read with commands a HIP kernel submits on a GPU-resident queue, as a "
 		       "client of the homi server <homi-id> when given, after writing a "
 		       "pattern to the blocks with --write, submitting each batch <n> times "
 		       "with --rounds, and with the command of thread <k> past the end of the "
-		       "namespace with --fail-at\n",
+		       "namespace with --fail-at, or a Compare with data that differs from the "
+		       "block with --fail-with compare\n",
 		       argv[0]);
-		return !nargs || !rounds;
+		return !nargs || !rounds || invalid;
 	}
 
 	opts.be = "upcie-hip";
@@ -275,7 +297,8 @@ main(int argc, char **argv)
 		}
 
 		/* An LBA past the end of the namespace, which the controller fails */
-		h_cmds[i].nvm.slba = ((long)i == fail_at) ? xnvme_dev_get_ns(dev)->nsze : i;
+		h_cmds[i].nvm.slba =
+			(((long)i == fail_at) && !compare) ? xnvme_dev_get_ns(dev)->nsze : i;
 		h_cmds[i].common.nsid = nsid;
 		h_cmds[i].common.dptr.prp.prp1 = phys;
 		h_cmds[i].nvm.nlb = 0; /* nlb is zero-based; 0 means 1 LBA */
@@ -311,7 +334,7 @@ main(int argc, char **argv)
 			goto exit;
 		}
 		err = run_kernel(gpu_queue, h_cmds, d_cmds, qdepth, XNVME_SPEC_NVM_OPC_WRITE,
-				 rounds, fail_at, d_errors);
+				 rounds, fail_at, compare, d_errors);
 		if (err) {
 			goto exit;
 		}
@@ -324,7 +347,7 @@ main(int argc, char **argv)
 		goto exit;
 	}
 	err = run_kernel(gpu_queue, h_cmds, d_cmds, qdepth, XNVME_SPEC_NVM_OPC_READ, rounds,
-			 fail_at, d_errors);
+			 fail_at, compare, d_errors);
 	if (err) {
 		goto exit;
 	}

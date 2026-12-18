@@ -40,3 +40,22 @@ def test_hip_gpu_queue_error_reaches_its_thread(cijoe, device, be_opts, cli_args
     skip_if_gpu_doorbells_unsupported(err, state)
     assert not err, state.output()
     assert "OK: 4 round(s)" in state.output()
+
+
+@xnvme_parametrize(labels=["pcie"], opts=["be"])
+def test_hip_gpu_queue_status_carries_its_type(cijoe, device, be_opts, cli_args):
+    """The command of thread 5 is a Compare with data that differs from the
+    block, and thread 5 gets the Status Code Type of the Compare Failure along
+    with its Status Code"""
+
+    if be_opts["be"] != "upcie-hip":
+        pytest.skip(reason="The example opens the device with --be upcie-hip")
+
+    homi_id = get_homi_id()
+    err, state = cijoe.run(
+        f"xnvme example hip {device['uri']} {homi_id if homi_id else ''}"
+        " --fail-at 5 --fail-with compare"
+    )
+    skip_if_gpu_doorbells_unsupported(err, state)
+    assert not err, state.output()
+    assert "OK: 1 round(s)" in state.output()
