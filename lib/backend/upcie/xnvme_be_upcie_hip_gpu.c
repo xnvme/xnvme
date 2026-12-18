@@ -238,6 +238,12 @@ _xnvme_hip_queue_create(struct xnvme_dev *dev, uint16_t depth, struct xnvme_hip_
 		XNVME_DEBUG("FAILED: reading hipDeviceAttributeWallClockRate");
 		return -EIO;
 	}
+	if (wall_clock_khz <= 0) {
+		/* Seen on an emulated GPU; a guessed rate would give wrong timeouts */
+		XNVME_DEBUG(
+			"INFO: the GPU reports no wall clock rate; kernels wait without timeout");
+		wall_clock_khz = 0;
+	}
 	dstrd = nvme_reg_cap_get_dstrd(nvme_mmio_cap_read(slot->db_bar0));
 
 	rec = _hip_gpu_queue_find(NULL);

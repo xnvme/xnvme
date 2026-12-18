@@ -38,7 +38,7 @@ struct xnvme_hip_queue {
 	uint8_t phase;    ///< Expected CQ phase bit; flips each time the CQ head wraps to 0
 	uint8_t _rsvd[3]; ///< Padding to align timeout_ms to a 4-byte boundary
 	uint32_t timeout_ms;    ///< Command timeout in milliseconds (derived from cap.to)
-	uint64_t clocks_per_ms; ///< Cycles per ms of wall_clock64() (WallClockRate)
+	uint64_t clocks_per_ms; ///< Cycles per ms of wall_clock64(); 0 waits without timeout
 };
 #else
 struct xnvme_hip_queue;
@@ -120,7 +120,8 @@ xnvme_hip_sq_update(struct xnvme_hip_queue *qp, uint16_t increment)
 /**
  * Reap the CQE at `offset` from the head, waiting up to `timeout_ms`
  *
- * Does **not** advance the head or ring the doorbell. Returns 0 or -EAGAIN on timeout.
+ * Does **not** advance the head or ring the doorbell. Returns 0 or -EAGAIN on timeout. Waits
+ * without timeout on a GPU that reports no wall clock rate.
  */
 static inline __device__ int
 xnvme_hip_reap_at_i(struct xnvme_hip_queue *qp, int timeout_ms, struct xnvme_spec_cqe *cpl,
@@ -152,7 +153,7 @@ xnvme_hip_reap_at_i(struct xnvme_hip_queue *qp, int timeout_ms, struct xnvme_spe
 			*cpl = *(struct xnvme_spec_cqe *)cqe;
 			return 0;
 		}
-	} while ((int64_t)wall_clock64() < deadline);
+	} while (!qp->clocks_per_ms || ((int64_t)wall_clock64() < deadline));
 
 	return -EAGAIN;
 }
@@ -163,8 +164,9 @@ xnvme_hip_reap_at_i(struct xnvme_hip_queue *qp, int timeout_ms, struct xnvme_spe
  *
  * Waits for each of the `n` entries in turn to be posted, since the controller posts them in the
  * order it completes the commands and not in the order of submission, and copies the one
- * completing `cid` to `cpl`. The wait for all of them together is bounded by `timeout_ms`. Does
- * **not** advance the head or ring the doorbell.
+ * completing `cid` to `cpl`. The wait for all of them together is bounded by `timeout_ms`, and
+ * unbounded on a GPU that reports no wall clock rate. Does **not** advance the head or ring the
+ * doorbell.
  *
  * Returns 0, -EAGAIN on timeout, or -ENOENT when none of the `n` entries completes `cid`.
  */
@@ -192,7 +194,7 @@ xnvme_hip_reap_cid(struct xnvme_hip_queue *qp, int timeout_ms, struct xnvme_spec
 			if (((dw >> 16) & 0x1) == expected_phase) {
 				break;
 			}
-			if ((int64_t)wall_clock64() >= deadline) {
+			if (qp->clocks_per_ms && ((int64_t)wall_clock64() >= deadline)) {
 				return -EAGAIN;
 			}
 		}
