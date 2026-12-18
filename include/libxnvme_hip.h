@@ -228,8 +228,9 @@ xnvme_hip_cq_update(struct xnvme_hip_queue *qp, uint16_t increment)
  * All threads of the block must call it (it contains barriers); threads with
  * tid >= batch_size only join them. Each thread finds the completion of its own command with
  * xnvme_hip_reap_cid(). Returns 0, -EAGAIN on timeout, -ENOENT when the completion is not among
- * the batch's, or the NVMe status. After -EAGAIN or -ENOENT on any thread, the head no longer
- * matches the controller's completions, and the queue must be destroyed.
+ * the batch's, or the NVMe status: the Status Code Type in bits 10:8 and the Status Code in bits
+ * 7:0. After -EAGAIN or -ENOENT on any thread, the head no longer matches the controller's
+ * completions, and the queue must be destroyed.
  */
 static inline __device__ int
 xnvme_hip_cmd_io(struct xnvme_hip_queue *qp, union xnvme_spec_sqe *cmd, size_t tid,
@@ -263,7 +264,7 @@ xnvme_hip_cmd_io(struct xnvme_hip_queue *qp, union xnvme_spec_sqe *cmd, size_t t
 		return err;
 	}
 
-	return (cpl.status & XNVME_SPEC_CQE_STATUS_SC) >> 1;
+	return (cpl.status & (XNVME_SPEC_CQE_STATUS_SCT | XNVME_SPEC_CQE_STATUS_SC)) >> 1;
 }
 
 #endif /* __HIPCC__ */
