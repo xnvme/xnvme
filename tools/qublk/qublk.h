@@ -10,6 +10,7 @@
 #include <signal.h>
 #include <stdint.h>
 
+#include <linux/ioctl.h>
 #include <linux/ublk_cmd.h>
 #include <liburing.h>
 #include <libxnvme.h>
@@ -33,6 +34,11 @@
 #define UBLK_TAG_OFF     UBLK_IO_BUF_BITS
 #define UBLK_TAG_BITS    16
 #define UBLK_QID_OFF     (UBLK_TAG_OFF + UBLK_TAG_BITS)
+#endif
+
+// DEL_DEV_ASYNC (kernel 6.9) for older headers; an older kernel fails the command
+#ifndef UBLK_U_CMD_DEL_DEV_ASYNC
+#define UBLK_U_CMD_DEL_DEV_ASYNC _IOR('u', 0x14, struct ublksrv_ctrl_cmd)
 #endif
 
 struct qublk_dev;
@@ -102,6 +108,7 @@ struct qublk_dev {
 	uint8_t user_copy; ///< UBLK_F_USER_COPY: data moves via pread()/pwrite() on ublkc_fd
 	uint8_t added;
 	uint8_t started;
+	uint8_t add_retry; ///< ADD_DEV retries EEXIST: serve just deleted the device with this id
 
 	// Zoned serving (zoned.c); the geometry is in 512 B sectors and valid when 'zoned'
 	uint8_t zoned;

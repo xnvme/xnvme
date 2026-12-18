@@ -12,14 +12,20 @@
 #include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <liburing.h>
 
 #define CTRL_DEV "/dev/ublk-control"
 
+// ADD_DEV of an identifier serve has just deleted; see qublk_ctrl_add_dev()
+#define CTRL_ADD_RETRY_US 20000
+#define CTRL_ADD_RETRY_MS 3000
+
+// Returns an io_uring failure, printed; the command's own result is in '*res'
 static int
-ctrl_uring_cmd(int ctrl_fd, uint32_t cmd_op, const struct ublksrv_ctrl_cmd *cmd)
+ctrl_uring_cmd_res(int ctrl_fd, uint32_t cmd_op, const struct ublksrv_ctrl_cmd *cmd, int *res)
 {
 	struct io_uring ring;
 	struct io_uring_params p = {
@@ -27,7 +33,7 @@ ctrl_uring_cmd(int ctrl_fd, uint32_t cmd_op, const struct ublksrv_ctrl_cmd *cmd)
 	};
 	struct io_uring_sqe *sqe;
 	struct io_uring_cqe *cqe;
-	int rc, res;
+	int rc;
 
 	rc = io_uring_queue_init_params(2, &ring, &p);
 	if (rc < 0) {
@@ -61,9 +67,22 @@ ctrl_uring_cmd(int ctrl_fd, uint32_t cmd_op, const struct ublksrv_ctrl_cmd *cmd)
 		return rc;
 	}
 
-	res = cqe->res;
+	*res = cqe->res;
 	io_uring_cqe_seen(&ring, cqe);
 	io_uring_queue_exit(&ring);
+
+	return 0;
+}
+
+static int
+ctrl_uring_cmd(int ctrl_fd, uint32_t cmd_op, const struct ublksrv_ctrl_cmd *cmd)
+{
+	int rc, res;
+
+	rc = ctrl_uring_cmd_res(ctrl_fd, cmd_op, cmd, &res);
+	if (rc < 0) {
+		return rc;
+	}
 
 	if (res < 0) {
 		fprintf(stderr, "ublk ctrl cmd 0x%x failed: %s\n", cmd_op, strerror(-res));
@@ -71,6 +90,17 @@ ctrl_uring_cmd(int ctrl_fd, uint32_t cmd_op, const struct ublksrv_ctrl_cmd *cmd)
 	}
 
 	return 0;
+}
+
+// For the commands whose failures the caller expects and reports itself
+static int
+ctrl_uring_cmd_quiet(int ctrl_fd, uint32_t cmd_op, const struct ublksrv_ctrl_cmd *cmd)
+{
+	int rc, res;
+
+	rc = ctrl_uring_cmd_res(ctrl_fd, cmd_op, cmd, &res);
+
+	return rc < 0 ? rc : res;
 }
 
 int
@@ -131,10 +161,43 @@ qublk_ctrl_add_dev(struct qublk_dev *dev)
 		.addr = (uint64_t)(uintptr_t)&info,
 		.len = sizeof(info),
 	};
-	int rc;
+	struct timespec t0, t;
+	int rc, res;
 
-	rc = ctrl_uring_cmd(dev->ctrl_fd, UBLK_U_CMD_ADD_DEV, &cmd);
+	if (!dev->add_retry) {
+		rc = ctrl_uring_cmd(dev->ctrl_fd, UBLK_U_CMD_ADD_DEV, &cmd);
+		if (rc < 0) {
+			return rc;
+		}
+
+		dev->dev_id = (int)info.dev_id;
+		return 0;
+	}
+
+	// GET_DEV_INFO reports a deleted device gone once its last reference is
+	// dropped, but the kernel frees the identifier a little later, after the
+	// queues; until then ADD_DEV of it fails with EEXIST. Only ADD_DEV shows
+	// when that has happened, so retry it quietly for a bounded time.
+	clock_gettime(CLOCK_MONOTONIC, &t0);
+	for (;;) {
+		rc = ctrl_uring_cmd_res(dev->ctrl_fd, UBLK_U_CMD_ADD_DEV, &cmd, &res);
+		if (rc < 0) {
+			return rc;
+		}
+		rc = res;
+		if (rc != -EEXIST) {
+			break;
+		}
+		clock_gettime(CLOCK_MONOTONIC, &t);
+		if ((t.tv_sec - t0.tv_sec) * 1000 + (t.tv_nsec - t0.tv_nsec) / 1000000 >=
+		    CTRL_ADD_RETRY_MS) {
+			break;
+		}
+		usleep(CTRL_ADD_RETRY_US);
+	}
 	if (rc < 0) {
+		fprintf(stderr, "ublk ctrl cmd 0x%x failed: %s\n",
+			(unsigned int)UBLK_U_CMD_ADD_DEV, strerror(-rc));
 		return rc;
 	}
 
@@ -215,4 +278,28 @@ qublk_ctrl_del_dev(struct qublk_dev *dev)
 		.queue_id = (uint16_t)-1,
 	};
 	return ctrl_uring_cmd(dev->ctrl_fd, UBLK_U_CMD_DEL_DEV, &cmd);
+}
+
+int
+qublk_ctrl_get_dev_info(struct qublk_dev *dev, struct ublksrv_ctrl_dev_info *info)
+{
+	struct ublksrv_ctrl_cmd cmd = {
+		.dev_id = (uint32_t)dev->dev_id,
+		.queue_id = (uint16_t)-1,
+		.addr = (uint64_t)(uintptr_t)info,
+		.len = sizeof(*info),
+	};
+
+	return ctrl_uring_cmd_quiet(dev->ctrl_fd, UBLK_U_CMD_GET_DEV_INFO, &cmd);
+}
+
+int
+qublk_ctrl_del_dev_async(struct qublk_dev *dev)
+{
+	struct ublksrv_ctrl_cmd cmd = {
+		.dev_id = (uint32_t)dev->dev_id,
+		.queue_id = (uint16_t)-1,
+	};
+
+	return ctrl_uring_cmd_quiet(dev->ctrl_fd, UBLK_U_CMD_DEL_DEV_ASYNC, &cmd);
 }

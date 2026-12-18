@@ -232,3 +232,6 @@ def qublk_teardown(cijoe, mountpoint=None, node=UBLK_NODE):
 
     cijoe.run("pkill -INT -x xnvme-qublk || true")
     cijoe.run(f"for i in $(seq 1 25); do [ -b {node} ] || break; sleep 0.2; done")
+    # A device left by a killed server would make the next case's serve
+    # delete it or fail; the timeout bounds a DEL waiting on a remaining opener
+    cijoe.run("timeout 10 xnvme qublk del --dev-id 0 2>/dev/null || true")

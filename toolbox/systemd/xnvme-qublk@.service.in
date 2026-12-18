@@ -9,8 +9,9 @@
 [Unit]
 Description=xNVMe qublk server (dev-id %i)
 # The burst has to be counted over an interval wide enough to contain it: each
-# failed cycle costs RestartSec plus up to ten seconds of readiness polling, so
-# with the default the limit never trips on three ordinary starts.
+# failed cycle costs RestartSec plus the seconds serve takes to fail, as the
+# readiness polling ends with the process, so with the default the limit never
+# trips on three ordinary starts.
 StartLimitIntervalSec=180
 StartLimitBurst=3
 Documentation=https://xnvme.io/tools/qublk/
@@ -39,8 +40,11 @@ ExecStart=@libexecdir@/xnvme-qublk serve $QUBLK_URI --dev-id %i $QUBLK_OPTS
 # Type=exec reports started as soon as the process execs, which is before the
 # ublk device exists. Wait for /dev/ublkb%i so systemctl start returns at the
 # point I/O could actually reach the device rather than at the point the
-# process exists.
-ExecStartPost=/bin/sh -c 'for i in $(seq 1 100); do [ -b /dev/ublkb%i ] && exit 0; sleep 0.1; done; echo "ublk device did not appear"; exit 1'
+# process exists. Stop polling as soon as the process is gone, so a serve that
+# fails is not waited on. After a crash under load before kernel 6.15, the node
+# of the dead server stays until its requests time out, so the check passes on
+# it while serve still waits to delete the device.
+ExecStartPost=/bin/sh -c 'for i in $(seq 1 100); do [ -b /dev/ublkb%i ] && exit 0; kill -0 $$MAINPID 2>/dev/null || exit 1; sleep 0.1; done; echo "ublk device did not appear"; exit 1'
 
 # Users of the block device lose it if this dies, so come back, but do not
 # spin: a server that cannot start usually cannot start on the next attempt

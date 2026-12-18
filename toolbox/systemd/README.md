@@ -12,7 +12,13 @@ checking what a given build installs.
 instance per ublk device id, with `qublk.conf.example` naming the backing
 device: `systemctl start xnvme-qublk@1` serves `/dev/ublkb1`. It reports
 started once the block device node appears, so a client can do I/O the moment
-`systemctl start` returns.
+`systemctl start` returns. After a crash, the automatic restart deletes the
+ublk device the dead server left behind, except while something such as a
+mount still holds it, in which case the restarts fail until it is unmounted
+and `systemctl reset-failed` and `systemctl start` bring the unit back. After a
+crash under load on a kernel before 6.15, the node of the dead server stays
+until its requests time out (30 s by default), so the unit reports started
+before the new server is ready.
 
 The build installs both files by default where systemd is present, which
 `-Dsystemd=disabled` turns off and `-Dsystemd_unitdir=` relocates. Setup,
