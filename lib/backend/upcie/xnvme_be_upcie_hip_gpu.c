@@ -37,6 +37,10 @@ _hip_doorbells_init(struct xnvme_be_upcie_hip_ctrlr *slot)
 	}
 	page = (char *)bar0 + XNVME_BE_UPCIE_DOORBELL_OFFSET;
 
+	/* hipHostRegister() fails on a page of the mapping that was never accessed; the value
+	 * read from a doorbell is vendor specific, and discarded */
+	(void)*(volatile uint32_t *)page;
+
 	herr = hipHostRegister(page, getpagesize(),
 			       hipHostRegisterMapped | hipHostRegisterIoMemory);
 	if ((herr != hipSuccess) && (herr != hipErrorHostMemoryAlreadyRegistered)) {
