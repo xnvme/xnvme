@@ -38,6 +38,7 @@
 		xnvme_buf_phys_realloc;
 		xnvme_buf_vtophys;
 		xnvme_buf_register;
+		xnvme_buf_register_dmabuf;
 		xnvme_buf_unregister;
 		xnvme_buf_get_alignment;
 		xnvme_buf_virt_alloc;
@@ -265,7 +266,10 @@
 
 		# libxnvme_queue.h
 		xnvme_queue;
+		xnvme_queue_flags;
 		xnvme_queue_opts;
+		xnvme_queue_create;
+		xnvme_queue_delete;
 		xnvme_queue_init;
 		xnvme_queue_get_capacity;
 		xnvme_queue_get_outstanding;
@@ -278,6 +282,11 @@
 		xnvme_queue_cb;
 		xnvme_queue_set_cb;
 		xnvme_queue_get_completion_fd;
+		xnvme_queue_get_info;
+		xnvme_queue_iface;
+		xnvme_queue_info;
+		xnvme_mem_info;
+		xnvme_mem_kind;
 
 		# libxnvme_cuda.h
 		xnvme_cuda_queue_create;
