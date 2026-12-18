@@ -49,6 +49,37 @@ def test_init_io_term(cijoe, device, be_opts, cli_args):
 
 
 @xnvme_parametrize(["dev"], opts=["be", "admin", "async"])
+def test_create_io_delete(cijoe, device, be_opts, cli_args):
+    """As test_init_io_term, with xnvme_queue_create() and xnvme_queue_delete()"""
+
+    for qdepth in [8, 64]:
+        err, _ = cijoe.run(
+            f"xnvme test async-intf create_io_delete {cli_args} "
+            f"--count 4 --qdepth {qdepth}"
+        )
+        assert not err
+
+
+@xnvme_parametrize(["dev"], opts=["be", "admin", "async"])
+def test_info(cijoe, device, be_opts, cli_args):
+    """A queue of every backend describes its interface, capacity and options"""
+
+    err, _ = cijoe.run(f"xnvme test async-intf info {cli_args}")
+    assert not err
+
+
+@xnvme_parametrize(["dev"], opts=["be", "admin", "async"])
+def test_create_placed_enotsup(cijoe, device, be_opts, cli_args):
+    """A backend other than upcie returns -ENOTSUP for a placed queue"""
+
+    if be_opts["be"] == "upcie":
+        pytest.skip(reason="upcie places queues, see test_xnvme_tests_queue_info")
+
+    err, _ = cijoe.run(f"xnvme test async-intf create_placed_enotsup {cli_args}")
+    assert not err
+
+
+@xnvme_parametrize(["dev"], opts=["be", "admin", "async"])
 def test_reap(cijoe, device, be_opts, cli_args):
     """What xnvme_queue_reap() hands back: each command once, with its data"""
 

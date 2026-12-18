@@ -82,19 +82,22 @@ C: API
   I/O is not covered
 
   - ``xnvme_dev_open()``, ``xnvme_dev_close()``, ``xnvme_enumerate()``,
+    ``xnvme_hip_queue_create()``, ``xnvme_hip_queue_destroy()``,
     ``xnvme_queue_init()``, ``xnvme_queue_term()``, ``xnvme_buf_alloc()``,
     ``xnvme_buf_realloc()``, ``xnvme_buf_free()``, their ``xnvme_buf_phys_*()``
     variants, ``xnvme_buf_vtophys()``, ``xnvme_buf_register()``,
-    ``xnvme_buf_unregister()``, ``xnvme_cuda_queue_create()`` and
-    ``xnvme_cuda_queue_destroy()``; one process-wide lock serialises them
-    (``lib/util/xnvme_lock.c``)
+    ``xnvme_buf_register_dmabuf()``, ``xnvme_buf_unregister()``,
+    ``xnvme_cuda_queue_create()`` and ``xnvme_cuda_queue_destroy()``; one
+    process-wide lock serialises them (``lib/util/xnvme_lock.c``)
   - A queue, and the command contexts drawn from it, belongs to one thread at a
     time, and so do a device's synchronous and admin command paths
   - The device getters that identify the device on first use, such as
     ``xnvme_dev_get_geo()`` and ``xnvme_dev_get_ident()``, must not make that
     first call from several threads at once
   - Backend code that reaches the same process-wide state from threads of its
-    own takes the same lock, ``xnvme_lock()``
+    own takes the same lock, ``xnvme_lock()``. A thread that a holder of the
+    lock stops and joins, such as the doorbell relay of ``upcie-hip``, cannot
+    take it; it reads only what the holder publishes through atomics
 
 * Be minimal with definitions in the public API
 
@@ -353,3 +356,27 @@ Where new code goes
    ``xnvme_platform_<os>_configs.c``, listed in ``.backends`` of the
    platform's ``struct xnvme_platform`` in ``xnvme_platform_<os>.c`` and
    declared in ``xnvme_be_registry.h``
+
+C: Unit tests
+-------------
+
+A unit test checks code that ``libxnvme`` does not export: a backend's
+implementation, the private headers of ``lib/``, or a driver a backend
+includes. It needs no device and runs in ``meson test``, in the suite
+``unit``, which the Linux builds of CI run.
+
+* A unit test is one file, ``tests/unit/<topic>.c``, named by what it
+  checks, and listed in ``unit_tests`` in ``tests/unit/meson.build``
+* It is linked against the static ``libxnvme``, not the shared one, whose
+  version script hides every symbol ``libxnvme.map`` does not list. It
+  includes the private headers by their basename, as ``lib/`` does
+* It checks with ``XNVME_UNIT_CHECK()`` of ``tests/unit/xnvme_unit.h`` and
+  returns ``xnvme_unit_result()`` from ``main()``, or ``XNVME_UNIT_SKIP``
+  when the host lacks what it needs
+* A test of a backend directory is listed under the condition that builds
+  the directory, ``XNVME_BE_<DIR>_ENABLED``, so a platform without it still
+  configures
+* A device is replaced by host memory: a BAR in an anonymous mapping, a
+  configuration space in a memfd, and, where a register must change while
+  the code under test waits on it, a thread that plays the device
+* What needs a device, an IOMMU or a kernel driver stays in the cijoe tests

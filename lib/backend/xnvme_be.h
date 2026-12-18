@@ -12,11 +12,11 @@
 
 #define XNVME_BE_QUEUE_STATE_NBYTES 256
 
-#define XNVME_BE_ASYNC_NBYTES 72
+#define XNVME_BE_ASYNC_NBYTES 88
 #define XNVME_BE_SYNC_NBYTES  24
 #define XNVME_BE_ADMIN_NBYTES 24
 #define XNVME_BE_DEV_NBYTES   40
-#define XNVME_BE_MEM_NBYTES   64
+#define XNVME_BE_MEM_NBYTES   72
 #define XNVME_BE_ATTR_NBYTES  24
 #define XNVME_BE_STATE_NBYTES 128
 
@@ -58,11 +58,19 @@ struct xnvme_be_async {
 	// Do initialization of the underlying backend's io path
 	int (*init)(struct xnvme_queue *, int);
 
+	// As init, for a queue whose submission or completion queue the caller placed, see
+	// struct xnvme_queue_opts; NULL where the backend cannot place a queue
+	int (*init_placed)(struct xnvme_queue *, const struct xnvme_queue_opts *);
+
 	// Close resources allocated for the underlying backend's io path
 	int (*term)(struct xnvme_queue *);
 
 	// Provide the completion event FD for the queue
 	int (*get_completion_fd)(struct xnvme_queue *);
+
+	// Add the backend's part to a description that xnvme_queue_get_info() has filled with what
+	// every backend gives; NULL where the backend adds nothing
+	int (*get_info)(struct xnvme_queue *, struct xnvme_queue_info *);
 
 	// Check if the backend is supported in the current environment
 	const char *id;
@@ -160,7 +168,12 @@ struct xnvme_be_mem {
 	int (*buf_register)(const struct xnvme_dev *, void *, size_t);
 
 	/**
-	 * Unregister memory registered with buf_register
+	 * Register a dma-buf for use as command payload; NULL where the interface does not
+	 */
+	int (*buf_register_dmabuf)(const struct xnvme_dev *, int, void *);
+
+	/**
+	 * Unregister memory registered with buf_register or buf_register_dmabuf
 	 */
 	int (*buf_unregister)(const struct xnvme_dev *, void *);
 

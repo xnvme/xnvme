@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 #include <errno.h>
+#include <string.h>
 #include <libxnvme.h>
 
 #define XNVME_TESTS_QDEPTH_MAX 512
@@ -113,8 +114,9 @@ cb_count(struct xnvme_cmd_ctx *ctx, void *cb_arg)
 	xnvme_queue_put_cmd_ctx(ctx->async.queue, ctx);
 }
 
+/* With 'create', the queues come from xnvme_queue_create() and go with xnvme_queue_delete() */
 static int
-test_init_io_term(struct xnvme_cli *cli)
+_init_io_term(struct xnvme_cli *cli, int create)
 {
 	struct xnvme_dev *dev = cli->args.dev;
 	const struct xnvme_geo *geo = xnvme_dev_get_geo(dev);
@@ -146,9 +148,16 @@ test_init_io_term(struct xnvme_cli *cli)
 		struct xnvme_queue *queue = NULL;
 		uint64_t completed = 0;
 
-		err = xnvme_queue_init(dev, qd, opts, &queue);
+		if (create) {
+			struct xnvme_queue_opts qopts = {.capacity = (uint32_t)qd};
+
+			err = xnvme_queue_create(dev, &qopts, &queue);
+		} else {
+			err = xnvme_queue_init(dev, qd, opts, &queue);
+		}
 		if (err) {
-			xnvme_cli_perr("xnvme_queue_init()", err);
+			xnvme_cli_perr(create ? "xnvme_queue_create()" : "xnvme_queue_init()",
+				       err);
 			goto exit;
 		}
 		xnvme_queue_set_cb(queue, cb_count, &completed);
@@ -179,8 +188,8 @@ test_init_io_term(struct xnvme_cli *cli)
 				    round, completed, qd);
 			err = -EIO;
 		}
-		if (xnvme_queue_term(queue)) {
-			XNVME_DEBUG("FAILED: xnvme_queue_term, round(%" PRIu64 ")", round);
+		if (create ? xnvme_queue_delete(queue) : xnvme_queue_term(queue)) {
+			XNVME_DEBUG("FAILED: deleting the queue, round(%" PRIu64 ")", round);
 			err = err ? err : -EIO;
 		}
 		if (err) {
@@ -190,6 +199,111 @@ test_init_io_term(struct xnvme_cli *cli)
 
 exit:
 	xnvme_buf_free(dev, buf);
+
+	return err;
+}
+
+static int
+test_init_io_term(struct xnvme_cli *cli)
+{
+	return _init_io_term(cli, 0);
+}
+
+static int
+test_create_io_delete(struct xnvme_cli *cli)
+{
+	return _init_io_term(cli, 1);
+}
+
+/* The description of a queue that every backend gives: interface, capacity and options */
+static int
+test_info(struct xnvme_cli *cli)
+{
+	struct xnvme_dev *dev = cli->args.dev;
+	int err = 0;
+
+	for (int reap = 0; reap < 2 && !err; ++reap) {
+		struct xnvme_queue_opts opts = {.capacity = 16, .reap = reap};
+		struct xnvme_queue_info info;
+		struct xnvme_queue *queue = NULL;
+
+		err = xnvme_queue_create(dev, &opts, &queue);
+		if (err) {
+			xnvme_cli_perr("xnvme_queue_create()", err);
+			return err;
+		}
+		memset(&info, 0xff, sizeof(info));
+		err = xnvme_queue_get_info(queue, &info);
+		if (err) {
+			xnvme_cli_perr("xnvme_queue_get_info()", err);
+		} else if ((info.capacity != 16) || (info.reap != reap) || info.iopoll ||
+			   info.sqpoll || info.external || (info.iface > XNVME_QUEUE_IFACE_NIL) ||
+			   info.sq.kind || info.cq.kind || info.doorbells.kind ||
+			   (info.sq.dmabuf_fd != -1) || (info.cq.dmabuf_fd != -1) ||
+			   (info.doorbells.dmabuf_fd != -1)) {
+			xnvme_cli_pinf("FAILED: iface(%u) capacity(%u) reap(%u) iopoll(%u) "
+				       "sqpoll(%u) external(%u)",
+				       info.iface, info.capacity, info.reap, info.iopoll,
+				       info.sqpoll, info.external);
+			err = -EIO;
+		} else if ((info.iface != XNVME_QUEUE_IFACE_NVME_PCIE) &&
+			   (info.nvme.qid || info.nvme.depth || info.regs.cap)) {
+			xnvme_cli_pinf("FAILED: iface(%u) describes an NVMe queue pair",
+				       info.iface);
+			err = -EIO;
+		} else {
+			xnvme_cli_pinf("iface: %u, capacity: %u, reap: %u", info.iface,
+				       info.capacity, info.reap);
+		}
+		if (xnvme_queue_delete(queue)) {
+			xnvme_cli_pinf("FAILED: xnvme_queue_delete()");
+			err = err ? err : -EIO;
+		}
+	}
+
+	return err;
+}
+
+/*
+ * A backend that places no queue returns -ENOTSUP for each placement and for an external queue,
+ * and creates no queue
+ */
+static int
+test_create_placed_enotsup(struct xnvme_cli *cli)
+{
+	struct xnvme_dev *dev = cli->args.dev;
+	struct xnvme_queue *queue = NULL;
+	void *mem;
+	int err = 0;
+
+	mem = xnvme_buf_alloc(dev, 3 * 4096);
+	if (!mem) {
+		err = -errno;
+		xnvme_cli_perr("xnvme_buf_alloc()", err);
+		return err;
+	}
+
+	for (int i = 0; i < 4 && !err; ++i) {
+		struct xnvme_queue_opts opts = {.capacity = 8};
+		int ret;
+
+		opts.sq = (i == 0) || (i == 3) ? mem : NULL;
+		opts.cq = i > 0 ? (char *)mem + 4096 : NULL;
+		opts.cq_mirror = i == 2 ? (char *)mem + 8192 : NULL;
+		opts.external = i == 3;
+
+		ret = xnvme_queue_create(dev, &opts, &queue);
+		if (ret != -ENOTSUP) {
+			xnvme_cli_pinf("FAILED: placement %d returned %d, expected %d", i, ret,
+				       -ENOTSUP);
+			if (!ret) {
+				xnvme_queue_delete(queue);
+			}
+			err = -EIO;
+		}
+	}
+
+	xnvme_buf_free(dev, mem);
 
 	return err;
 }
@@ -1135,6 +1249,50 @@ static struct xnvme_cli_sub g_subs[] = {
 			{XNVME_CLI_OPT_COUNT, XNVME_CLI_LREQ},
 			{XNVME_CLI_OPT_QDEPTH, XNVME_CLI_LREQ},
 			{XNVME_CLI_OPT_P2P_CQ_MIRROR, XNVME_CLI_LFLG},
+
+			XNVME_CLI_ASYNC_OPTS,
+		},
+	},
+	{
+		"create_io_delete",
+		"As init_io_term, with xnvme_queue_create() and xnvme_queue_delete()",
+		"As init_io_term, with the queues from xnvme_queue_create() and deleted with "
+		"xnvme_queue_delete()",
+		test_create_io_delete,
+		{
+			{XNVME_CLI_OPT_POSA_TITLE, XNVME_CLI_SKIP},
+			{XNVME_CLI_OPT_URI, XNVME_CLI_POSA},
+
+			{XNVME_CLI_OPT_NON_POSA_TITLE, XNVME_CLI_SKIP},
+			{XNVME_CLI_OPT_COUNT, XNVME_CLI_LREQ},
+			{XNVME_CLI_OPT_QDEPTH, XNVME_CLI_LREQ},
+
+			XNVME_CLI_ASYNC_OPTS,
+		},
+	},
+	{
+		"info",
+		"Describe a queue with xnvme_queue_get_info()",
+		"Describe a queue with xnvme_queue_get_info(), with and without 'reap', and check "
+		"the interface, the capacity and the options",
+		test_info,
+		{
+			{XNVME_CLI_OPT_POSA_TITLE, XNVME_CLI_SKIP},
+			{XNVME_CLI_OPT_URI, XNVME_CLI_POSA},
+
+			XNVME_CLI_ASYNC_OPTS,
+		},
+	},
+	{
+		"create_placed_enotsup",
+		"Check that a backend that places no queue returns -ENOTSUP for a placed queue",
+		"Check that xnvme_queue_create() returns -ENOTSUP for a placed 'sq', a placed "
+		"'cq', a placed 'cq' with 'cq_mirror' and an external queue, on a backend that "
+		"places no queue",
+		test_create_placed_enotsup,
+		{
+			{XNVME_CLI_OPT_POSA_TITLE, XNVME_CLI_SKIP},
+			{XNVME_CLI_OPT_URI, XNVME_CLI_POSA},
 
 			XNVME_CLI_ASYNC_OPTS,
 		},
