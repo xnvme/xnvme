@@ -62,6 +62,7 @@ NAMESPACES: dict[str, set[str]] = {
     },
     "gpu": {
         "xnvme_cuda",
+        "xnvme_hip",
     },
 }
 
