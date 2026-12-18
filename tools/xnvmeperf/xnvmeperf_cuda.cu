@@ -101,7 +101,9 @@ xnvmeperf_cuda_kernel_run(struct xnvme_cuda_queue **qps, union xnvme_spec_sqe *c
 		if (group == turn) {
 			err = xnvme_cuda_reap_at_i(qp, qp->timeout_ms, &cpl, lane);
 			if (!err) {
-				err = xnvme_cuda_bits_get(cpl.status, XNVME_SPEC_CQE_STATUS_SC);
+				err = xnvme_cuda_bits_get(cpl.status,
+							  XNVME_SPEC_CQE_STATUS_SCT |
+								  XNVME_SPEC_CQE_STATUS_SC);
 			}
 			if (err) {
 				failed++;
@@ -137,7 +139,9 @@ xnvmeperf_cuda_kernel_run(struct xnvme_cuda_queue **qps, union xnvme_spec_sqe *c
 		if (group == turn) {
 			err = xnvme_cuda_reap_at_i(qp, qp->timeout_ms, &cpl, lane);
 			if (!err) {
-				err = xnvme_cuda_bits_get(cpl.status, XNVME_SPEC_CQE_STATUS_SC);
+				err = xnvme_cuda_bits_get(cpl.status,
+							  XNVME_SPEC_CQE_STATUS_SCT |
+								  XNVME_SPEC_CQE_STATUS_SC);
 			}
 			if (err) {
 				failed++;
@@ -148,6 +152,8 @@ xnvmeperf_cuda_kernel_run(struct xnvme_cuda_queue **qps, union xnvme_spec_sqe *c
 			xnvme_cuda_cq_update(qp, batch);
 			completed += batch;
 		}
+		/* The next group reaps from the head thread 0 just moved */
+		__syncthreads();
 		turn = (turn + 1) % nbatches;
 	}
 
@@ -978,9 +984,18 @@ xnvmeperf_cuda_verify_io(struct xnvme_dev **devs, const struct xnvmeperf_args *a
 		goto cleanup;
 	}
 
-	/* Read back through the same GPU queue path */
-	for (uint32_t idx = 0; idx < total_threads; idx++)
+	/* Read back through the same GPU queue path, into buffers overwritten with a byte the
+	 * pattern does not fill a buffer with, so a read that transfers nothing mismatches */
+	for (uint32_t idx = 0; idx < total_threads; idx++) {
 		h_cmds[idx].common.opcode = XNVME_SPEC_NVM_OPC_READ;
+		cerr = cudaMemset(bufs[idx / args->qdepth][idx % args->qdepth], 0xA5,
+				  args->iosize);
+		if (cerr) {
+			err = -EIO;
+			fprintf(stderr, "Failed: cudaMemset(): %s\n", cudaGetErrorString(cerr));
+			goto cleanup;
+		}
+	}
 
 	err = verify_dispatch(d_qps, h_cmds, d_cmds, d_errs, h_errs, total_queues, args->qdepth,
 			      "read");

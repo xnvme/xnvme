@@ -278,7 +278,7 @@ main(int argc, char **argv)
 	for (size_t i = 0; i < qdepth; i++) {
 		if (h_errors[i]) {
 			fprintf(stderr, "thread %zu failed: %d\n", i, h_errors[i]);
-			err = h_errors[i];
+			err = -EIO;
 		}
 	}
 	if (!err) {
