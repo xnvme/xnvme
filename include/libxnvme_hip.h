@@ -38,7 +38,7 @@ struct xnvme_hip_queue {
 	uint8_t phase;    ///< Expected CQ phase bit; flips each time the CQ head wraps to 0
 	uint8_t _rsvd[3]; ///< Padding to align timeout_ms to a 4-byte boundary
 	uint32_t timeout_ms;    ///< Command timeout in milliseconds (derived from cap.to)
-	uint64_t clocks_per_ms; ///< Cycles per ms of xnvme_hip_gpu_clock() (WallClockRate)
+	uint64_t clocks_per_ms; ///< Cycles per ms of wall_clock64() (WallClockRate)
 };
 #else
 struct xnvme_hip_queue;
@@ -86,17 +86,6 @@ xnvme_hip_queue_destroy(struct xnvme_dev *dev, struct xnvme_hip_queue *queue);
 #ifdef __HIPCC__
 
 /**
- * Fixed-frequency counter for the reap deadline, in `clocks_per_ms` units
- *
- * Not clock64(): on amdgcn that is the shader clock, which moves with the DPM state.
- */
-static inline __device__ uint64_t
-xnvme_hip_gpu_clock(void)
-{
-	return wall_clock64();
-}
-
-/**
  * Write a command into the SQ at `offset` from the tail
  */
 static inline __device__ void
@@ -129,19 +118,6 @@ xnvme_hip_sq_update(struct xnvme_hip_queue *qp, uint16_t increment)
 }
 
 /**
- * Load one 32-bit CQ word written by the controller
- *
- * The CQ is in VRAM: acquire at system scope is what emits the L2 invalidate on gfx90a.
- * Do not weaken to relaxed; the poll would spin on a stale line until timeout.
- */
-static inline __device__ uint32_t
-xnvme_hip_load_dev32(const volatile uint32_t *addr)
-{
-	return __hip_atomic_load((const uint32_t *)addr, __ATOMIC_ACQUIRE,
-				 __HIP_MEMORY_SCOPE_SYSTEM);
-}
-
-/**
  * Reap the CQE at `offset` from the head, waiting up to `timeout_ms`
  *
  * Does **not** advance the head or ring the doorbell. Returns 0 or -EAGAIN on timeout.
@@ -160,11 +136,15 @@ xnvme_hip_reap_at_i(struct xnvme_hip_queue *qp, int timeout_ms, struct xnvme_spe
 	// Dword 3 holds cid (low) and status (high, phase in bit 0): one read, no tearing
 	const volatile uint32_t *dw3 = &((const volatile uint32_t *)cqe)[3];
 
+	// Not clock64(): on amdgcn that is the shader clock, which moves with the DPM state
 	int64_t deadline =
-		(int64_t)xnvme_hip_gpu_clock() + (int64_t)timeout_ms * (int64_t)qp->clocks_per_ms;
+		(int64_t)wall_clock64() + (int64_t)timeout_ms * (int64_t)qp->clocks_per_ms;
 
 	do {
-		uint32_t dw     = xnvme_hip_load_dev32(dw3);
+		// Acquire at system scope emits the L2 invalidate on gfx90a; relaxed would spin on
+		// a stale line until timeout
+		uint32_t dw     = __hip_atomic_load((const uint32_t *)dw3, __ATOMIC_ACQUIRE,
+						    __HIP_MEMORY_SCOPE_SYSTEM);
 		uint16_t cid    = (uint16_t)(dw & 0xFFFF);
 		uint16_t status = (uint16_t)(dw >> 16);
 
@@ -172,7 +152,7 @@ xnvme_hip_reap_at_i(struct xnvme_hip_queue *qp, int timeout_ms, struct xnvme_spe
 			*cpl = *(struct xnvme_spec_cqe *)cqe;
 			return 0;
 		}
-	} while ((int64_t)xnvme_hip_gpu_clock() < deadline);
+	} while ((int64_t)wall_clock64() < deadline);
 
 	return -EAGAIN;
 }
