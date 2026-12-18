@@ -378,7 +378,7 @@ xnvmeperf_hip_setup(struct xnvme_dev **devs, int ndevs, uint32_t iosize, uint32_
 				h_nblocks[qi] = nblocks;
 			}
 
-			err = xnvme_hip_queue_create(dev, (uint16_t)qdepth, &h_qps[qi]);
+			err = xnvme_hip_queue_create(dev, (uint16_t)qdepth, 0, &h_qps[qi]);
 			if (err) {
 				xnvme_cli_perr("Failed: xnvme_hip_queue_create()", err);
 				return err;

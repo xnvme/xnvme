@@ -262,9 +262,15 @@ _hip_device_leave(int prev)
 }
 
 int
-xnvme_hip_queue_create(struct xnvme_dev *dev, uint16_t depth, struct xnvme_hip_queue **queue)
+xnvme_hip_queue_create(struct xnvme_dev *dev, uint16_t depth, int opts,
+		       struct xnvme_hip_queue **queue)
 {
 	int err, prev;
+
+	if (opts & XNVME_QUEUE_SQ_HOSTMEM) {
+		XNVME_DEBUG("FAILED: XNVME_QUEUE_SQ_HOSTMEM is not supported");
+		return -ENOTSUP;
+	}
 
 	xnvme_lock();
 	if (!g_upcie_hip_rte.is_initialized) {
@@ -333,7 +339,7 @@ xnvme_hip_queue_destroy(struct xnvme_dev *dev, struct xnvme_hip_queue *queue)
 
 int
 xnvme_hip_queue_create(struct xnvme_dev *XNVME_UNUSED(dev), uint16_t XNVME_UNUSED(depth),
-		       struct xnvme_hip_queue **XNVME_UNUSED(queue))
+		       int XNVME_UNUSED(opts), struct xnvme_hip_queue **XNVME_UNUSED(queue))
 {
 	return -ENOSYS;
 }
