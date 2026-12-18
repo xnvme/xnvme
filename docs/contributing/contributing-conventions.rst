@@ -353,3 +353,27 @@ Where new code goes
    ``xnvme_platform_<os>_configs.c``, listed in ``.backends`` of the
    platform's ``struct xnvme_platform`` in ``xnvme_platform_<os>.c`` and
    declared in ``xnvme_be_registry.h``
+
+C: Unit tests
+-------------
+
+A unit test checks code that ``libxnvme`` does not export: a backend's
+implementation, the private headers of ``lib/``, or a driver a backend
+includes. It needs no device and runs in ``meson test``, in the suite
+``unit``, which the Linux builds of CI run.
+
+* A unit test is one file, ``tests/unit/<topic>.c``, named by what it
+  checks, and listed in ``unit_tests`` in ``tests/unit/meson.build``
+* It is linked against the static ``libxnvme``, not the shared one, whose
+  version script hides every symbol ``libxnvme.map`` does not list. It
+  includes the private headers by their basename, as ``lib/`` does
+* It checks with ``XNVME_UNIT_CHECK()`` of ``tests/unit/xnvme_unit.h`` and
+  returns ``xnvme_unit_result()`` from ``main()``, or ``XNVME_UNIT_SKIP``
+  when the host lacks what it needs
+* A test of a backend directory is listed under the condition that builds
+  the directory, ``XNVME_BE_<DIR>_ENABLED``, so a platform without it still
+  configures
+* A device is replaced by host memory: a BAR in an anonymous mapping, a
+  configuration space in a memfd, and, where a register must change while
+  the code under test waits on it, a thread that plays the device
+* What needs a device, an IOMMU or a kernel driver stays in the cijoe tests
