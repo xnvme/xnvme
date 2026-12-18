@@ -49,14 +49,19 @@ extern "C" {
 /**
  * Create a GPU-resident NVMe IO queue; the result can be passed as a kernel argument
  *
+ * With ``XNVME_QUEUE_SQ_HOSTMEM`` in ``opts`` it fails with -ENOTSUP; the other queue options
+ * are ignored.
+ *
  * @param dev   An xnvme_dev opened on an ``upcie-hip`` device
  * @param depth Number of IO slots in the queue
+ * @param opts  Queue options, see ::xnvme_queue_opts; 0 for the defaults
  * @param queue On success, set to a device pointer to the GPU queue
  *
  * @return 0 on success, negative error code on failure
  */
 int
-xnvme_hip_queue_create(struct xnvme_dev *dev, uint16_t depth, struct xnvme_hip_queue **queue);
+xnvme_hip_queue_create(struct xnvme_dev *dev, uint16_t depth, int opts,
+		       struct xnvme_hip_queue **queue);
 
 /**
  * Delete a GPU-resident NVMe IO queue from the controller and free it
