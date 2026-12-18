@@ -8,7 +8,9 @@
  * HIP counterpart of `libxnvme_cuda.h`: host-side queue management and device-side
  * helpers for submitting NVMe commands from HIP kernels.
  *
- * @headerfile libxnvme_hip.h
+ * @note This API is experimental and may change without notice.
+ *
+ * @file libxnvme_hip.h
  */
 
 #ifndef __LIBXNVME_HIP_H
@@ -52,12 +54,16 @@ extern "C" {
  * With ``XNVME_QUEUE_SQ_HOSTMEM`` in ``opts`` it fails with -ENOTSUP; the other queue options
  * are ignored.
  *
+ * @note Control plane: serialised with the other control-plane calls, not with I/O on the
+ * same device, queue or buffer; see Thread Safety in the API documentation
+ *
  * @param dev   An xnvme_dev opened on an ``upcie-hip`` device
  * @param depth Number of IO slots in the queue
  * @param opts  Queue options, see ::xnvme_queue_opts; 0 for the defaults
  * @param queue On success, set to a device pointer to the GPU queue
  *
- * @return 0 on success, negative error code on failure
+ * @return 0 on success, -ENOTCONN when no ``upcie-hip`` device is open, another
+ * negative error code on failure
  */
 int
 xnvme_hip_queue_create(struct xnvme_dev *dev, uint16_t depth, int opts,
@@ -65,6 +71,11 @@ xnvme_hip_queue_create(struct xnvme_dev *dev, uint16_t depth, int opts,
 
 /**
  * Delete a GPU-resident NVMe IO queue from the controller and free it
+ *
+ * Destroy it before closing the device that created it.
+ *
+ * @note Control plane: serialised with the other control-plane calls, not with I/O on the
+ * same device, queue or buffer; see Thread Safety in the API documentation
  *
  * @param dev   The xnvme_dev used to create the queue
  * @param queue GPU queue pointer returned by xnvme_hip_queue_create()
