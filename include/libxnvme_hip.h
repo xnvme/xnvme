@@ -65,7 +65,11 @@ extern "C" {
  * @param opts  Queue options, see ::xnvme_queue_opts; 0 for the defaults
  * @param queue On success, set to a device pointer to the GPU queue
  *
- * @return 0 on success, -ENOTCONN when no ``upcie-hip`` device is open, another
+ * @return 0 on success, -ENOTCONN when no ``upcie-hip`` device is open, -ENOTSUP where the GPU
+ * driver does not register the doorbell page of BAR0, -EBUSY while a queue with
+ * ``XNVME_QUEUE_P2P_CQ_MIRROR`` is open, -ENOSPC when the process holds 64 queues, -EINVAL for
+ * a depth of 0 or above 2047, -ERANGE for a depth above the limit of a client of a HOMI server
+ * or, without a HOMI server, for a queue whose memory is not contiguous in IOVA space, another
  * negative error code on failure
  */
 int
