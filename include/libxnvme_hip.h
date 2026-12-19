@@ -58,7 +58,8 @@ extern "C" {
  * same device, queue or buffer; see Thread Safety in the API documentation
  *
  * @param dev   An xnvme_dev opened on an ``upcie-hip`` device
- * @param depth Number of IO slots in the queue
+ * @param depth Number of IO slots in the queue, at most 2047; for a client of a HOMI server,
+ *              at most 63, as each queue must fit a GPU page of 4 KiB, else -ERANGE
  * @param opts  Queue options, see ::xnvme_queue_opts; 0 for the defaults
  * @param queue On success, set to a device pointer to the GPU queue
  *
