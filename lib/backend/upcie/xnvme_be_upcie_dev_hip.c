@@ -33,6 +33,9 @@ _hip_ctrlr_term(struct xnvme_be_upcie_hip_ctrlr *slot)
 	if (slot->qpool_reg_offset) {
 		xnvme_be_upcie_cplane_unregister_client_mem(slot->ctrlr, slot->qpool_reg_offset);
 	}
+	if (slot->cqpool_reg_offset) {
+		xnvme_be_upcie_cplane_unregister_client_mem(slot->ctrlr, slot->cqpool_reg_offset);
+	}
 
 	memset(slot, 0, sizeof(*slot));
 }
@@ -53,6 +56,7 @@ _hip_rte_term(void)
 		xnvme_buf_reg_remove(reg);
 	}
 	dmamem_destroy(&g_upcie_hip_rte.dmem);
+	g_upcie_hip_rte.cqpool_dmem = 0;
 	for (int i = 0; i < XNVME_BE_CREF_MAX_ENTRIES; ++i) {
 		_hip_ctrlr_term(&g_upcie_hip_rte.ctrlrs[i]);
 	}
