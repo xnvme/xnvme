@@ -11,6 +11,7 @@
 #include <xnvme_hip_buf.h>
 #include <xnvme_dev.h>
 #include <xnvme_be_state.h>
+#include <xnvme_be_upcie_ipc_client.h>
 #include <xnvme_buf.h>
 
 static void *
@@ -78,9 +79,8 @@ _served_map(const struct xnvme_be_upcie_state *state, void *vaddr, size_t nbytes
 	}
 	object = (char *)vaddr - *offset;
 
-	if (!xnvme_be_upcie_served_mem_reaches(state->ctrlr, object)) {
-		err = xnvme_be_upcie_served_mem_map(state->dmem, state->ctrlr, dmabuf_fd, object,
-						    object_nbytes, page_size);
+	if (!dmamem_registry_contains(&state->dmem->registry, object, object_nbytes)) {
+		err = xnvme_be_upcie_ipc_client_register(object, object_nbytes, dmabuf_fd);
 	}
 	close(dmabuf_fd);
 
@@ -99,7 +99,7 @@ _served_unmap(const struct xnvme_be_upcie_state *state, void *object,
 		}
 	}
 
-	return xnvme_be_upcie_served_mem_unmap(state->dmem, object);
+	return xnvme_be_upcie_ipc_client_unregister(object);
 }
 
 static int
@@ -125,29 +125,6 @@ _unmap(const struct xnvme_dev *dev, void *vaddr, uint64_t offset, const struct x
 	}
 
 	return xnvme_be_upcie_dmamem_unmap(state->dmem, vaddr);
-}
-
-/* Served, an object is installed for the controllers a range in it was registered through only */
-static int
-_reach(const struct xnvme_dev *dev, void *vaddr, size_t nbytes)
-{
-	const struct xnvme_be_upcie_state *state = &xnvme_be_state(dev)->upcie_state;
-	struct xnvme_buf_reg *reg;
-	uint64_t offset;
-	int err;
-
-	if (!g_upcie_rte.connection.alive ||
-	    xnvme_buf_reg_find(state->dmem, vaddr, nbytes, &reg) ||
-	    xnvme_be_upcie_served_mem_reaches(state->ctrlr, (char *)reg->vaddr - reg->priv)) {
-		return 0;
-	}
-
-	err = _map(dev, reg->vaddr, reg->nbytes, &offset);
-	if (err) {
-		reg->refs -= 1;
-	}
-
-	return err;
 }
 
 static int
@@ -189,23 +166,12 @@ xnvme_be_upcie_hip_buf_register_dmabuf(const struct xnvme_dev *dev, int fd, void
 
 	err = xnvme_be_upcie_dmabuf_check_base(state->dmem, fd, vaddr, nbytes);
 	err = err ? err : xnvme_be_upcie_buf_reg_ref(state->dmem, 0, 0, vaddr, nbytes);
+	/* The server maps a registration for every controller it serves */
 	if (err != -ENOENT) {
-		struct xnvme_buf_reg *reg;
-
-		if (err || xnvme_be_upcie_served_mem_reaches(state->ctrlr, vaddr)) {
-			return err;
-		}
-		err = xnvme_be_upcie_served_mem_map(
-			state->dmem, state->ctrlr, fd, vaddr, nbytes,
-			(uint32_t)g_upcie_hip_rte.hip_config.device_pagesize);
-		if (err && !xnvme_buf_reg_find(state->dmem, vaddr, nbytes, &reg)) {
-			reg->refs -= 1;
-		}
 		return err;
 	}
 
-	err = xnvme_be_upcie_served_mem_map(state->dmem, state->ctrlr, fd, vaddr, nbytes,
-					    (uint32_t)g_upcie_hip_rte.hip_config.device_pagesize);
+	err = xnvme_be_upcie_ipc_client_register(vaddr, nbytes, fd);
 	if (err) {
 		return err;
 	}
@@ -228,7 +194,12 @@ xnvme_be_upcie_hip_buf_register(const struct xnvme_dev *dev, void *vaddr, size_t
 	err = xnvme_be_upcie_buf_reg_ref(state->dmem, g_upcie_hip_rte.hip_heap.vaddr,
 					 g_upcie_hip_rte.hip_heap.size, vaddr, nbytes);
 	if (err != -ENOENT) {
-		return err ? err : _reach(dev, vaddr, nbytes);
+		return err;
+	}
+
+	/* Served, the device translates through upcie's dmamem, so host memory registers there */
+	if (g_upcie_rte.connection.alive && (XNVME_BUF_XFER_CPU == xnvme_buf_xfer_probe(vaddr))) {
+		return g_xnvme_be_upcie_mem.buf_register(dev, vaddr, nbytes);
 	}
 
 	err = _map(dev, vaddr, nbytes, &offset);
@@ -245,6 +216,10 @@ xnvme_be_upcie_hip_buf_unregister(const struct xnvme_dev *dev, void *vaddr)
 	const struct xnvme_be_upcie_state *state = &xnvme_be_state(dev)->upcie_state;
 	struct xnvme_buf_reg *last;
 	int err;
+
+	if (g_upcie_rte.connection.alive && (XNVME_BUF_XFER_CPU == xnvme_buf_xfer_probe(vaddr))) {
+		return g_xnvme_be_upcie_mem.buf_unregister(dev, vaddr);
+	}
 
 	err = xnvme_be_upcie_buf_reg_unref(state->dmem, g_upcie_hip_rte.hip_heap.vaddr,
 					   g_upcie_hip_rte.hip_heap.size, vaddr, &last);

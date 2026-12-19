@@ -10,6 +10,7 @@
 #ifdef XNVME_BE_UPCIE_HIP_ENABLED
 #include <xnvme_dev.h>
 #include <xnvme_be_upcie_cplane_client.h>
+#include <xnvme_be_upcie_ipc_client.h>
 #include <xnvme_be_upcie_hip.h>
 #include <xnvme_be_upcie_hip_cqmirror.h>
 #include <xnvme_be_state.h>
@@ -17,10 +18,8 @@
 
 /*
  * The queues lie in one uncached allocation, the pool: the GPU caches memory from hipMalloc(), and
- * the controller reads and writes the queues behind those caches. The pool is one buffer object,
- * as a buffer object registered after another one is not reached at the addresses the GPU uses.
- * It is mapped once in the HIP dmem, or, for a client of a HOMI server, registered with the
- * server once for each controller.
+ * the controller reads and writes the queues behind those caches. The pool is registered once, as
+ * a buffer object registered after another one is not reached at the addresses the GPU uses.
  *
  * A queue has a region of the pool: the SQ at its start, unless XNVME_QUEUE_SQ_HOSTMEM places the
  * SQ in host memory, the CQ at its middle, and the struct the kernel drives in its last bytes.
@@ -49,8 +48,9 @@ struct _hip_gpu_queue {
 /* Changed under xnvme_lock() */
 static struct {
 	struct _hip_gpu_queue queues[NQUEUES];
-	void *pool;    ///< REGION_NBYTES for each record, at the record's index
-	int pool_dmem; ///< Not served: whether the pool is registered in the HIP dmem
+	void *pool;          ///< REGION_NBYTES for each record, at the record's index
+	int pool_dmem;       ///< Not served: whether the pool is registered in the HIP dmem
+	int pool_registered; ///< Served: whether the pool is registered with the server
 } g_hip_gpu;
 
 static struct _hip_gpu_queue *
@@ -213,14 +213,13 @@ _hip_host_sq_free(struct _hip_gpu_queue *rec)
 }
 
 /*
- * Allocates the pool on first use, and gives it an address the controller reaches: a mapping in
- * the HIP dmem, once, or a registration with the server, once for each controller
+ * Allocates the pool on first use, and gives it an address the controller reaches, once: a mapping
+ * in the HIP dmem, or a registration with the server
  */
 static int
-_hip_pool_attach(struct xnvme_be_upcie_state *state, struct xnvme_be_upcie_hip_ctrlr *slot)
+_hip_pool_attach(struct xnvme_be_upcie_state *state)
 {
 	const size_t page = (size_t)g_upcie_hip_rte.hip_config.device_pagesize;
-	const struct hostmem_shared_desc *desc = NULL;
 	int dmabuf_fd = -1;
 	hipError_t herr;
 	int err;
@@ -250,7 +249,7 @@ _hip_pool_attach(struct xnvme_be_upcie_state *state, struct xnvme_be_upcie_hip_c
 		return 0;
 	}
 
-	if (slot->qpool_reg_offset) {
+	if (g_hip_gpu.pool_registered) {
 		return 0;
 	}
 	/* Served queues must fit a GPU page, which a region of an aligned pool does */
@@ -266,16 +265,15 @@ _hip_pool_attach(struct xnvme_be_upcie_state *state, struct xnvme_be_upcie_hip_c
 		(void)hipGetLastError();
 		return -EIO;
 	}
-	err = xnvme_be_upcie_cplane_register_client_mem(state->ctrlr, dmabuf_fd, POOL_NBYTES,
-							(uint32_t)page, &desc,
-							&slot->qpool_reg_offset);
+	err = xnvme_be_upcie_ipc_client_register(g_hip_gpu.pool, POOL_NBYTES, dmabuf_fd);
 	close(dmabuf_fd);
 	if (err) {
 		XNVME_DEBUG("FAILED: registering the pool with the server; err(%d)", err);
-		slot->qpool_reg_offset = 0;
+		return _hip_not_doorbell_err(err);
 	}
+	g_hip_gpu.pool_registered = 1;
 
-	return _hip_not_doorbell_err(err);
+	return 0;
 }
 
 static void
@@ -376,7 +374,7 @@ _xnvme_hip_queue_create(struct xnvme_dev *dev, uint16_t depth, int opts,
 		XNVME_DEBUG("FAILED: no room to record another GPU-issued queue");
 		return -ENOSPC;
 	}
-	err = _hip_pool_attach(state, slot);
+	err = _hip_pool_attach(state);
 	if (err) {
 		XNVME_DEBUG("FAILED: the queue memory has no address the controller reaches; "
 			    "err(%d)",
@@ -410,9 +408,8 @@ _xnvme_hip_queue_create(struct xnvme_dev *dev, uint16_t depth, int opts,
 	sq_iova = region_iova;
 
 	if (g_upcie_rte.connection.alive && hostmem) {
-		err = xnvme_be_upcie_cplane_alloc_qpair_reg(
-			state->ctrlr, slot->qpool_reg_offset, NVME_CPLANE_QUEUE_IN_HEAP,
-			region_offset + CQ_OFFSET, entries, &served, NULL);
+		err = xnvme_be_upcie_cplane_alloc_qpair_at(state->ctrlr, &served, entries, NULL,
+							   (uint8_t *)rec->region + CQ_OFFSET);
 		if (!err) {
 			rec->qid = served.qid;
 			rec->hsq = served.sq;
@@ -427,9 +424,13 @@ _xnvme_hip_queue_create(struct xnvme_dev *dev, uint16_t depth, int opts,
 			}
 		}
 	} else if (g_upcie_rte.connection.alive) {
-		err = xnvme_be_upcie_cplane_alloc_qpair_reg(
-			state->ctrlr, slot->qpool_reg_offset, region_offset,
-			region_offset + CQ_OFFSET, entries, NULL, &rec->qid);
+		struct nvme_ioqpair allocation;
+
+		/* The GPU drives the queues, so the stand-ins in the heap go unused */
+		err = xnvme_be_upcie_ipc_client_qpair_alloc_at(state->ctrlr, entries, rec->region,
+							       (uint8_t *)rec->region + CQ_OFFSET,
+							       &allocation);
+		rec->qid = err ? 0 : allocation.qid;
 	} else {
 		if (hostmem) {
 			err = _hip_host_sq_alloc(rec, sq_nbytes, &sq_dev, &sq_iova);
@@ -645,6 +646,10 @@ xnvme_be_upcie_hip_gpu_term(void)
 		_hip_host_sq_free(&g_hip_gpu.queues[i]);
 		memset(&g_hip_gpu.queues[i], 0, sizeof(g_hip_gpu.queues[i]));
 	}
+	if (g_hip_gpu.pool_registered) {
+		/* Unchecked: a server that has gone reclaims on the socket closing */
+		xnvme_be_upcie_ipc_client_unregister(g_hip_gpu.pool);
+	}
 	/* Called after the HIP dmem dropped its registrations, or before it does, which keeps the
 	 * buffer object alive behind the dma-buf until then */
 	if (g_hip_gpu.pool) {
@@ -652,6 +657,7 @@ xnvme_be_upcie_hip_gpu_term(void)
 	}
 	g_hip_gpu.pool = NULL;
 	g_hip_gpu.pool_dmem = 0;
+	g_hip_gpu.pool_registered = 0;
 	g_hip_gpu_nqueues = 0;
 }
 

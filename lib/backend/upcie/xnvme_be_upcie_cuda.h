@@ -24,7 +24,6 @@ struct xnvme_be_upcie_ctrlr;
 
 struct xnvme_be_upcie_cuda_ctrlr {
 	struct xnvme_be_upcie_ctrlr *ctrlr; ///< NULL when the slot is free
-	uint64_t reg_offset;
 	void *db_base;
 	void *db_page;
 	void *db_own_map; ///< Non-NULL when db_base is ours to unmap
@@ -46,6 +45,7 @@ struct xnvme_be_upcie_cuda_rte {
 	struct dmamem dmem; ///< Shared translation; unused where each controller needs its own
 	int dmem_is_shared;
 	int dmem_in_range;
+	int heap_registered; ///< Served: whether the heap is registered with the server
 	struct xnvme_be_upcie_cuda_ctrlr ctrlrs[XNVME_BE_CREF_MAX_ENTRIES];
 
 	int is_initialized;

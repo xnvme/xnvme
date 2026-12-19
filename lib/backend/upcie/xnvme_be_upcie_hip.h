@@ -24,13 +24,10 @@ struct xnvme_be_upcie_ctrlr;
 
 struct xnvme_be_upcie_hip_ctrlr {
 	struct xnvme_be_upcie_ctrlr *ctrlr; ///< NULL when the slot is free
-	uint64_t reg_offset;
 	void *db_bar0;     ///< BAR0 as the host maps it; NULL until a GPU-issued queue needs it
 	void *db_dev;      ///< The doorbell page of BAR0 as a HIP kernel addresses it
 	int db_registered; ///< Whether the doorbell page is ours to hipHostUnregister()
-	uint64_t qpool_reg_offset;  ///< Served: the pool of the GPU-issued queues, registered once
-	uint64_t cqpool_reg_offset; ///< Served: the pool of the mirrored CQs, registered once
-	int ndevs;                  ///< The upcie-hip devices open on the controller
+	int ndevs;         ///< The upcie-hip devices open on the controller
 };
 
 /**
@@ -51,8 +48,10 @@ struct xnvme_be_upcie_hip_rte {
 	int dmem_is_shared;
 	int dmem_in_range;
 	struct xnvme_be_upcie_hip_ctrlr ctrlrs[XNVME_BE_CREF_MAX_ENTRIES];
-	int gpu_id;      ///< The GPU the heap and the GPU-issued queues are on
-	int cqpool_dmem; ///< Whether the pool of the mirrored CQs is mapped in dmem
+	int gpu_id;            ///< The GPU the heap and the GPU-issued queues are on
+	int cqpool_dmem;       ///< Whether the pool of the mirrored CQs is mapped in dmem
+	int cqpool_registered; ///< Served: whether the pool of the mirrored CQs is registered
+	int heap_registered;   ///< Served: whether the heap is registered with the server
 
 	int is_initialized;
 };

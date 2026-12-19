@@ -7,6 +7,7 @@
 #ifdef XNVME_BE_UPCIE_CUDA_ENABLED
 #include <xnvme_dev.h>
 #include <xnvme_be_upcie_cplane_client.h>
+#include <xnvme_be_upcie_ipc_client.h>
 #include <xnvme_be_upcie_cuda.h>
 #include <xnvme_be_upcie_cuda_cqmirror.h>
 #include <xnvme_lock.h>
@@ -188,7 +189,6 @@ _xnvme_cuda_queue_create(struct xnvme_dev *dev, uint16_t depth, int opts,
 		struct _cuda_host_sq *host_sq = NULL;
 		struct nvme_qpair served = {0};
 		uint64_t sq_iova = 0;
-		uint64_t heap_base = g_upcie_cuda_rte.cuda_heap.vaddr;
 		int clock_rate_khz = 0;
 		uint32_t qid = 0;
 		CUdevice cu_dev;
@@ -256,14 +256,9 @@ _xnvme_cuda_queue_create(struct xnvme_dev *dev, uint16_t depth, int opts,
 		}
 
 		if (g_upcie_rte.connection.alive) {
-			if (!slot->reg_offset) {
-				XNVME_DEBUG("FAILED: device heap not registered with the server");
-				err = -ENOTCONN;
-			} else if (hostmem) {
-				err = xnvme_be_upcie_cplane_alloc_qpair_reg(
-					state->ctrlr, slot->reg_offset, NVME_CPLANE_QUEUE_IN_HEAP,
-					(uint64_t)(uintptr_t)_qpair.cq - heap_base, depth + 1,
-					&served, NULL);
+			if (hostmem) {
+				err = xnvme_be_upcie_cplane_alloc_qpair_at(
+					state->ctrlr, &served, depth + 1, NULL, _qpair.cq);
 				if (!err) {
 					qid = served.qid;
 					host_sq->rpool = served.rpool;
@@ -277,11 +272,14 @@ _xnvme_cuda_queue_create(struct xnvme_dev *dev, uint16_t depth, int opts,
 					}
 				}
 			} else {
-				err = xnvme_be_upcie_cplane_alloc_qpair_reg(
-					state->ctrlr, slot->reg_offset,
-					(uint64_t)(uintptr_t)_qpair.sq - heap_base,
-					(uint64_t)(uintptr_t)_qpair.cq - heap_base, depth + 1,
-					NULL, &qid);
+				struct nvme_ioqpair allocation;
+
+				/* The GPU drives the queues, so the stand-ins in the heap go
+				 * unused */
+				err = xnvme_be_upcie_ipc_client_qpair_alloc_at(
+					state->ctrlr, depth + 1, _qpair.sq, _qpair.cq,
+					&allocation);
+				qid = err ? 0 : allocation.qid;
 			}
 		} else {
 			if (hostmem) {
