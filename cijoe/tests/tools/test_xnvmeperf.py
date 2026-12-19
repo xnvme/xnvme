@@ -186,6 +186,36 @@ def test_verify_gpu_p2p_cq_mirror(cijoe, device, be_opts, cli_args):
     _verify_gpu(cijoe, device, be_opts, 16384, "--p2p-cq-mirror")
 
 
+@pytest.mark.parametrize("nqueues", [2, 3])
+@xnvme_parametrize(labels=["nvm"], opts=["be"])
+def test_run_p2p_cq_mirror_nqueues(cijoe, device, be_opts, cli_args, nqueues):
+    """run completes every command on 'nqueues' queues of the device, each on a CPU of
+    its own, whose completions land in GPU memory and a GPU kernel mirrors"""
+
+    if be_opts["be"] not in GPU_BACKENDS:
+        pytest.skip(reason="Only the GPU backends complete into GPU memory")
+
+    homi_id = get_homi_id()
+    homi_arg = f"--homi-id {homi_id}" if homi_id else ""
+
+    # A queue whose completions do not reach the kernel waits without end
+    err, state = cijoe.run(
+        f"timeout 120 xnvme perf run --iopattern randread --qdepth 32 --iosize 4096"
+        f" --runtime 2 --cpumask {hex((1 << nqueues) - 1)} --nqueues {nqueues}"
+        f" --p2p-cq-mirror --be {be_opts['be']} {homi_arg} {device['uri']}"
+    )
+    assert not err, state.output()
+
+    rows = [
+        line.split()
+        for line in state.output().splitlines()
+        if line.strip().startswith(device["uri"])
+    ]
+    assert rows, state.output()
+    assert rows[0][-1] == "0", state.output()
+    assert float(rows[0][-3]) > 0, state.output()
+
+
 @xnvme_parametrize(labels=["meta_sep"], opts=["be"])
 def test_verify_gpu_metadata(cijoe, device, be_opts, cli_args):
     """Metadata in a buffer of its own in GPU memory, through the metadata pointer"""

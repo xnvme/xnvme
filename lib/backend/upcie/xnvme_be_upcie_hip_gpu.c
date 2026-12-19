@@ -286,24 +286,6 @@ _hip_gpu_queue_unwind(struct _hip_gpu_queue *rec)
 	memset(rec, 0, sizeof(*rec));
 }
 
-/* The queues are created Physically Contiguous, so check the IOVAs rather than assume */
-static int
-_hip_iova_contiguous(struct dmamem *dmem, void *va, size_t nbytes)
-{
-	uint64_t base = dmamem_va_to_iova(dmem, va);
-
-	if (!base) {
-		return 0;
-	}
-	for (size_t off = 4096; off < nbytes; off += 4096) {
-		if (dmamem_va_to_iova(dmem, (uint8_t *)va + off) != base + off) {
-			return 0;
-		}
-	}
-
-	return 1;
-}
-
 /*
  * Deletes the queue pair at the controller and unwinds the record. A delete that fails leaves the
  * queue memory with the controller, so the record is kept as lost and its region is not reused.
@@ -416,9 +398,10 @@ _xnvme_hip_queue_create(struct xnvme_dev *dev, uint16_t depth, int opts,
 	}
 	if (!g_upcie_rte.connection.alive) {
 		region_iova = dmamem_va_to_iova(state->dmem, rec->region);
-		if ((!hostmem && !_hip_iova_contiguous(state->dmem, rec->region, sq_nbytes)) ||
-		    !_hip_iova_contiguous(state->dmem, (uint8_t *)rec->region + CQ_OFFSET,
-					  cq_nbytes)) {
+		if ((!hostmem &&
+		     !xnvme_be_upcie_hip_iova_contiguous(state->dmem, rec->region, sq_nbytes)) ||
+		    !xnvme_be_upcie_hip_iova_contiguous(
+			    state->dmem, (uint8_t *)rec->region + CQ_OFFSET, cq_nbytes)) {
 			XNVME_DEBUG("FAILED: a queue of depth(%u) is not IOVA-contiguous", depth);
 			_hip_gpu_queue_unwind(rec);
 			return -ERANGE;

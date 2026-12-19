@@ -34,6 +34,7 @@ static struct {
 	void *table;
 	uint32_t gen[XNVME_BE_UPCIE_HIP_CQMIRROR_NSLOTS];
 	struct cqmirror_region regions[CQMIRROR_NREGIONS];
+	void *pool; ///< CQMIRROR_CQ_NBYTES for each of cqs[], at its index
 	struct cqmirror_cq cqs[XNVME_BE_UPCIE_HIP_CQMIRROR_NSLOTS];
 	int nactive;
 	int running;
@@ -204,29 +205,28 @@ xnvme_be_upcie_hip_cqmirror_cq_alloc(void)
 		errno = -err;
 		return NULL;
 	}
+	if (!g_cqmirror.pool) {
+		res = hipExtMallocWithFlags(&g_cqmirror.pool,
+					    XNVME_BE_UPCIE_HIP_CQMIRROR_POOL_NBYTES,
+					    hipDeviceMallocUncached);
+		if (res != hipSuccess) {
+			XNVME_DEBUG("FAILED: hipExtMallocWithFlags(pool); res(%d)", res);
+			(void)hipGetLastError();
+			g_cqmirror.pool = NULL;
+			err = -ENOMEM;
+			goto exit;
+		}
+	}
 	for (int i = 0; i < XNVME_BE_UPCIE_HIP_CQMIRROR_NSLOTS; ++i) {
-		if (g_cqmirror.cqs[i].in_use) {
-			continue;
-		}
-		if (g_cqmirror.cqs[i].mem) {
+		if (!g_cqmirror.cqs[i].in_use) {
 			cq = &g_cqmirror.cqs[i];
+			cq->mem = (uint8_t *)g_cqmirror.pool + (size_t)i * CQMIRROR_CQ_NBYTES;
 			break;
-		}
-		if (!cq) {
-			cq = &g_cqmirror.cqs[i];
 		}
 	}
 	if (!cq) {
 		err = -ENOSPC;
 		goto exit;
-	}
-	if (!cq->mem) {
-		res = hipExtMallocWithFlags(&cq->mem, CQMIRROR_CQ_NBYTES, hipDeviceMallocUncached);
-		if (res != hipSuccess) {
-			XNVME_DEBUG("FAILED: hipExtMallocWithFlags(cq); res(%d)", res);
-			err = -ENOMEM;
-			goto exit;
-		}
 	}
 	/* The wavefront starts at entry zero expecting phase one, so the CQ is zeroed */
 	res = hipMemsetD8((hipDeviceptr_t)cq->mem, 0, CQMIRROR_CQ_NBYTES);
@@ -245,6 +245,18 @@ exit:
 	}
 
 	return cq->mem;
+}
+
+void *
+xnvme_be_upcie_hip_cqmirror_pool(void)
+{
+	void *pool;
+
+	pthread_mutex_lock(&g_cqmirror.lock);
+	pool = g_cqmirror.pool;
+	pthread_mutex_unlock(&g_cqmirror.lock);
+
+	return pool;
 }
 
 void
@@ -390,11 +402,10 @@ xnvme_be_upcie_hip_cqmirror_term(void)
 			g_cqmirror.regions[i].base = NULL;
 		}
 	}
-	for (int i = 0; i < XNVME_BE_UPCIE_HIP_CQMIRROR_NSLOTS; ++i) {
-		if (g_cqmirror.cqs[i].mem) {
-			hipFree(g_cqmirror.cqs[i].mem);
-			g_cqmirror.cqs[i].mem = NULL;
-		}
+	memset(g_cqmirror.cqs, 0, sizeof(g_cqmirror.cqs));
+	if (g_cqmirror.pool) {
+		hipFree(g_cqmirror.pool);
+		g_cqmirror.pool = NULL;
 	}
 	if (g_cqmirror.table) {
 		hipStreamDestroy(g_cqmirror.stream);

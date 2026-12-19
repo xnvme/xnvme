@@ -19,11 +19,15 @@ other, and the rest of **upcie-hip** is C against the HIP runtime.
 
 The completion queue of such a queue is not carved from the heap: the GPU
 caches the heap, and the controller writes behind those caches. It is a
-region of its own that the GPU does not cache, 2 MiB and aligned to that,
-since the dma-buf export it is registered through wants a range of that
-size. It is kept for the next queue of the process rather than freed, since
-freeing device memory waits for the device and the resident kernel never
-lets it idle. The slot table the host and the kernel share is the one
+region of 256 KiB in a pool of 16 MiB that the GPU does not cache, which
+limits the queue to 16384 entries. The pool is one buffer object, since the
+controller's writes to a buffer object registered after another one did not
+reach the GPU. A process that drives the controllers itself maps the pool
+once; a client of a HOMI server registers it with the server once for each
+controller. The pool is allocated with the first such queue and freed when
+the last device closes, rather than with each queue, since freeing device
+memory waits for the device and the resident kernel never lets it idle. The
+slot table the host and the kernel share is the one
 {ref}`sec-backends-upcie-cuda-p2p-cq-mirror` describes.
 
 (sec-backends-upcie-hip-memory-register)=
