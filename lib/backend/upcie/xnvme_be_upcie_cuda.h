@@ -8,7 +8,13 @@
 #include <xnvme_be.h>
 
 #include <xnvme_be_upcie.h>
-#include <upcie/upcie_cuda.h>
+#include <cuda.h>
+#include "gpu/cudamem_config.h"
+#include "gpu/cudamem_heap.h"
+#include "gpu/cudamem_dma.h"
+#include "gpu/cudamem_mapping.h"
+#include "gpu/dmamem_cuda.h"
+#include "nvme/nvme_qpair_cuda.h"
 
 struct xnvme_cuda_queue {
 	struct nvme_qpair_cuda qpair;
