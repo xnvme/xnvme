@@ -269,7 +269,7 @@ def test_run_polled_stop_continue(cijoe, device, be_opts, cli_args, completion):
         pytest.skip(reason="No polled I/O completed; the device has no poll queues")
 
 
-@pytest.mark.parametrize("nqueues,extra", [(1, "")])
+@pytest.mark.parametrize("nqueues,extra", [(1, ""), (2, "")])
 @xnvme_parametrize(labels=["nvm"], opts=["be"])
 def test_hip_run(cijoe, device, be_opts, cli_args, nqueues, extra):
     """hip-run completes every command on 'nqueues' queues of the device, created

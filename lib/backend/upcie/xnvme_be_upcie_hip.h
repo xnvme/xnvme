@@ -19,6 +19,7 @@ struct xnvme_be_upcie_hip_ctrlr {
 	void *db_bar0;     ///< BAR0 as the host maps it; NULL until a GPU-issued queue needs it
 	void *db_dev;      ///< The doorbell page of BAR0 as a HIP kernel addresses it
 	int db_registered; ///< Whether the doorbell page is ours to hipHostUnregister()
+	uint64_t qpool_reg_offset; ///< Served: the pool of the GPU-issued queues, registered once
 };
 
 /**
@@ -49,6 +50,14 @@ extern struct xnvme_be_upcie_hip_rte g_upcie_hip_rte;
 /** The number of GPU-issued queues open; changed under xnvme_lock() */
 int
 xnvme_be_upcie_hip_gpu_nqueues(void);
+
+/** Forget the GPU-issued queues of 'ctrlr' that could not be deleted; its close ends them */
+void
+xnvme_be_upcie_hip_gpu_ctrlr_term(struct xnvme_be_upcie_ctrlr *ctrlr);
+
+/** Forget the GPU-issued queues left open, and free the memory they lie in */
+void
+xnvme_be_upcie_hip_gpu_term(void);
 
 static inline struct xnvme_be_upcie_hip_ctrlr *
 _hip_ctrlr_slot_of(struct xnvme_be_upcie_ctrlr *ctrlr)
