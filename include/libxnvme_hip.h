@@ -51,8 +51,9 @@ extern "C" {
 /**
  * Create a GPU-resident NVMe IO queue; the result can be passed as a kernel argument
  *
- * With ``XNVME_QUEUE_SQ_HOSTMEM`` in ``opts`` it fails with -ENOTSUP; the other queue options
- * are ignored.
+ * The queues are in GPU memory. With ``XNVME_QUEUE_SQ_HOSTMEM`` in ``opts``, the Submission
+ * Queue is in host memory and the GPU writes the commands across PCIe; the Completion Queue
+ * stays in GPU memory. The other queue options are ignored.
  *
  * @note Control plane: serialised with the other control-plane calls, not with I/O on the
  * same device, queue or buffer; see Thread Safety in the API documentation

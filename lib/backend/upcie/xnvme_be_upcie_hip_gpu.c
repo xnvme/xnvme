@@ -4,6 +4,7 @@
 
 #include <libxnvme.h>
 #include <errno.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 #ifdef XNVME_BE_UPCIE_HIP_ENABLED
@@ -34,6 +35,12 @@ struct _hip_gpu_queue {
 	void *region;
 	int lost; ///< Deleting the queue failed: the controller may still use the region
 	uint32_t qid;
+	void *hsq; ///< XNVME_QUEUE_SQ_HOSTMEM: the SQ in host memory, registered with HIP
+	size_t hsq_nbytes;
+	size_t hsq_offset;  ///< Not served: the SQ's offset in the host heap
+	void *hsq_rpool;    ///< Served: allocated with the server's queue pair
+	int hsq_served;     ///< The SQ is in the server's heap
+	int hsq_registered; ///< Whether the SQ is ours to hipHostUnregister()
 };
 
 /* Changed under xnvme_lock() */
@@ -119,6 +126,82 @@ _hip_doorbells_init(struct xnvme_be_upcie_hip_ctrlr *slot)
 	return 0;
 }
 
+/* Gives the GPU the address of a SQ in host memory */
+static int
+_hip_host_sq_register(struct _hip_gpu_queue *rec, void **sq_dev)
+{
+	hipError_t herr;
+
+	/* Already registered where the CQ mirror registered the whole host heap */
+	herr = hipHostRegister(rec->hsq, rec->hsq_nbytes, hipHostRegisterMapped);
+	if ((herr != hipSuccess) && (herr != hipErrorHostMemoryAlreadyRegistered)) {
+		XNVME_DEBUG("FAILED: hipHostRegister(host sq); hipError_t(%d)", herr);
+		(void)hipGetLastError();
+		return -ENOTSUP;
+	}
+	(void)hipGetLastError();
+	rec->hsq_registered = (herr == hipSuccess);
+
+	herr = hipHostGetDevicePointer(sq_dev, rec->hsq, 0);
+	if (herr != hipSuccess) {
+		XNVME_DEBUG("FAILED: hipHostGetDevicePointer(host sq); hipError_t(%d)", herr);
+		(void)hipGetLastError();
+		if (rec->hsq_registered) {
+			hipHostUnregister(rec->hsq);
+		}
+		rec->hsq_registered = 0;
+		return -ENOTSUP;
+	}
+
+	return 0;
+}
+
+/* Allocates the SQ from the host heap, which the controller reaches at 'sq_iova' */
+static int
+_hip_host_sq_alloc(struct _hip_gpu_queue *rec, size_t nbytes, void **sq_dev, uint64_t *sq_iova)
+{
+	const size_t page = 4096;
+	int err;
+
+	rec->hsq_nbytes = (nbytes + page - 1) & ~(page - 1);
+	err = dmamem_heap_alloc_aligned(&g_upcie_rte.mem.heap, rec->hsq_nbytes, page,
+					&rec->hsq_offset);
+	if (err) {
+		XNVME_DEBUG("FAILED: dmamem_heap_alloc_aligned(host sq); err(%d)", err);
+		rec->hsq_nbytes = 0;
+		return err;
+	}
+	rec->hsq = dmamem_heap_at_va(&g_upcie_rte.mem.heap, rec->hsq_offset);
+	memset(rec->hsq, 0, rec->hsq_nbytes);
+
+	err = _hip_host_sq_register(rec, sq_dev);
+	if (err) {
+		dmamem_heap_free(&g_upcie_rte.mem.heap, rec->hsq_offset);
+		rec->hsq = NULL;
+		rec->hsq_nbytes = 0;
+		return err;
+	}
+	*sq_iova = dmamem_heap_at_iova(&g_upcie_rte.mem.heap, rec->hsq_offset);
+
+	return 0;
+}
+
+static void
+_hip_host_sq_free(struct _hip_gpu_queue *rec)
+{
+	if (rec->hsq) {
+		if (rec->hsq_registered) {
+			hipHostUnregister(rec->hsq);
+		}
+		if (!rec->hsq_served) {
+			dmamem_heap_free(&g_upcie_rte.mem.heap, rec->hsq_offset);
+		}
+	}
+	free(rec->hsq_rpool);
+	rec->hsq = NULL;
+	rec->hsq_rpool = NULL;
+}
+
 /*
  * Allocates the pool on first use, and gives it an address the controller reaches: a mapping in
  * the HIP dmem, once, or a registration with the server, once for each controller
@@ -187,6 +270,7 @@ _hip_pool_attach(struct xnvme_be_upcie_state *state, struct xnvme_be_upcie_hip_c
 static void
 _hip_gpu_queue_unwind(struct _hip_gpu_queue *rec)
 {
+	_hip_host_sq_free(rec);
 	memset(rec, 0, sizeof(*rec));
 }
 
@@ -234,7 +318,8 @@ _hip_gpu_queue_release(struct xnvme_dev *dev, struct xnvme_be_upcie_state *state
 }
 
 static int
-_xnvme_hip_queue_create(struct xnvme_dev *dev, uint16_t depth, struct xnvme_hip_queue **queue)
+_xnvme_hip_queue_create(struct xnvme_dev *dev, uint16_t depth, int opts,
+			struct xnvme_hip_queue **queue)
 {
 	struct xnvme_be_upcie_state *state = &xnvme_be_state(dev)->upcie_state;
 	struct xnvme_be_upcie_hip_ctrlr *slot = _hip_ctrlr_slot_of(state->ctrlr);
@@ -244,10 +329,12 @@ _xnvme_hip_queue_create(struct xnvme_dev *dev, uint16_t depth, struct xnvme_hip_
 	size_t cq_nbytes = (size_t)entries * sizeof(struct nvme_completion);
 	size_t device_pagesize = (size_t)g_upcie_hip_rte.hip_config.device_pagesize;
 	struct nvme_qpair_cuda _qpair = {0};
+	struct nvme_qpair served = {0};
 	struct _hip_gpu_queue *rec;
-	uint64_t region_iova = 0;
+	uint64_t region_iova = 0, sq_iova = 0;
 	size_t region_offset;
-	int wall_clock_khz = 0, dstrd;
+	int wall_clock_khz = 0, dstrd, hostmem;
+	void *sq_dev;
 	size_t bar0_nbytes = 0;
 	void *bar0;
 	int err;
@@ -265,6 +352,7 @@ _xnvme_hip_queue_create(struct xnvme_dev *dev, uint16_t depth, struct xnvme_hip_
 		XNVME_DEBUG("FAILED: BAR0 is not mapped in this process");
 		return -ENOTCONN;
 	}
+	hostmem = opts & XNVME_QUEUE_SQ_HOSTMEM;
 	err = _hip_doorbells_init(slot);
 	if (err) {
 		XNVME_DEBUG("FAILED: no doorbell mapping the GPU can reach; err(%d)", err);
@@ -272,7 +360,7 @@ _xnvme_hip_queue_create(struct xnvme_dev *dev, uint16_t depth, struct xnvme_hip_
 	}
 	/* Served: contiguity across GPU pages cannot be checked here */
 	if (g_upcie_rte.connection.alive &&
-	    ((sq_nbytes > device_pagesize) || (cq_nbytes > device_pagesize))) {
+	    ((!hostmem && (sq_nbytes > device_pagesize)) || (cq_nbytes > device_pagesize))) {
 		XNVME_DEBUG("FAILED: a served queue of depth(%u) spans GPU pages", depth);
 		return -ERANGE;
 	}
@@ -316,7 +404,7 @@ _xnvme_hip_queue_create(struct xnvme_dev *dev, uint16_t depth, struct xnvme_hip_
 	}
 	if (!g_upcie_rte.connection.alive) {
 		region_iova = dmamem_va_to_iova(state->dmem, rec->region);
-		if (!_hip_iova_contiguous(state->dmem, rec->region, sq_nbytes) ||
+		if ((!hostmem && !_hip_iova_contiguous(state->dmem, rec->region, sq_nbytes)) ||
 		    !_hip_iova_contiguous(state->dmem, (uint8_t *)rec->region + CQ_OFFSET,
 					  cq_nbytes)) {
 			XNVME_DEBUG("FAILED: a queue of depth(%u) is not IOVA-contiguous", depth);
@@ -324,13 +412,38 @@ _xnvme_hip_queue_create(struct xnvme_dev *dev, uint16_t depth, struct xnvme_hip_
 			return -ERANGE;
 		}
 	}
-	if (g_upcie_rte.connection.alive) {
+	sq_dev = rec->region;
+	sq_iova = region_iova;
+
+	if (g_upcie_rte.connection.alive && hostmem) {
+		err = xnvme_be_upcie_cplane_alloc_qpair_at(
+			state->ctrlr, slot->qpool_reg_offset, NVME_CPLANE_QUEUE_IN_HEAP,
+			region_offset + CQ_OFFSET, entries, &served, NULL);
+		if (!err) {
+			rec->qid = served.qid;
+			rec->hsq = served.sq;
+			rec->hsq_nbytes = (sq_nbytes + 4095) & ~(size_t)4095;
+			rec->hsq_rpool = served.rpool;
+			rec->hsq_served = 1;
+			err = _hip_host_sq_register(rec, &sq_dev);
+			if (err) {
+				rec->hsq = NULL;
+				_hip_gpu_queue_release(dev, state, rec);
+				return err;
+			}
+		}
+	} else if (g_upcie_rte.connection.alive) {
 		err = xnvme_be_upcie_cplane_alloc_qpair_at(
 			state->ctrlr, slot->qpool_reg_offset, region_offset,
 			region_offset + CQ_OFFSET, entries, NULL, &rec->qid);
 	} else {
-		err = xnvme_be_upcie_ctrlr_qpair_create_at(
-			dev, region_iova, region_iova + CQ_OFFSET, entries, &rec->qid);
+		if (hostmem) {
+			err = _hip_host_sq_alloc(rec, sq_nbytes, &sq_dev, &sq_iova);
+		}
+		if (!err) {
+			err = xnvme_be_upcie_ctrlr_qpair_create_at(
+				dev, sq_iova, region_iova + CQ_OFFSET, entries, &rec->qid);
+		}
 	}
 	if (err) {
 		XNVME_DEBUG("FAILED: creating the queue; err(%d)", err);
@@ -347,7 +460,7 @@ _xnvme_hip_queue_create(struct xnvme_dev *dev, uint16_t depth, struct xnvme_hip_
 	}
 	_qpair.sqdb = (uint8_t *)slot->db_dev + ((2 * rec->qid) << (2 + dstrd));
 	_qpair.cqdb = (uint8_t *)slot->db_dev + ((2 * rec->qid + 1) << (2 + dstrd));
-	_qpair.sq = rec->region;
+	_qpair.sq = sq_dev;
 	_qpair.cq = (uint8_t *)rec->region + CQ_OFFSET;
 	_qpair.qid = (uint16_t)rec->qid;
 	_qpair.depth = entries;
@@ -405,11 +518,6 @@ xnvme_hip_queue_create(struct xnvme_dev *dev, uint16_t depth, int opts,
 {
 	int err, prev;
 
-	if (opts & XNVME_QUEUE_SQ_HOSTMEM) {
-		XNVME_DEBUG("FAILED: XNVME_QUEUE_SQ_HOSTMEM is not supported");
-		return -ENOTSUP;
-	}
-
 	xnvme_lock();
 	if (!g_upcie_hip_rte.is_initialized) {
 		XNVME_DEBUG("FAILED: no upcie-hip device is open");
@@ -428,7 +536,7 @@ xnvme_hip_queue_create(struct xnvme_dev *dev, uint16_t depth, int opts,
 		xnvme_unlock();
 		return -EIO;
 	}
-	err = _xnvme_hip_queue_create(dev, depth, queue);
+	err = _xnvme_hip_queue_create(dev, depth, opts, queue);
 	if (!err) {
 		++g_hip_gpu_nqueues;
 	}

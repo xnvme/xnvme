@@ -59,3 +59,22 @@ def test_hip_gpu_queue_status_carries_its_type(cijoe, device, be_opts, cli_args)
     skip_if_gpu_doorbells_unsupported(err, state)
     assert not err, state.output()
     assert "OK: 1 round(s)" in state.output()
+
+
+@xnvme_parametrize(labels=["pcie", "nvm"], opts=["be"])
+@pytest.mark.parametrize("write", [False, True])
+def test_hip_gpu_queue_sq_hostmem(cijoe, device, be_opts, cli_args, write):
+    """With --sq-hostmem, the Submission Queue is in host memory, and the reads
+    match, after writing a pattern with 'write'"""
+
+    if be_opts["be"] != "upcie-hip":
+        pytest.skip(reason="The example opens the device with --be upcie-hip")
+
+    homi_id = get_homi_id()
+    err, state = cijoe.run(
+        f"xnvme example hip {device['uri']} {homi_id if homi_id else ''}"
+        f" --sq-hostmem{' --write' if write else ''} --rounds 8"
+    )
+    skip_if_gpu_doorbells_unsupported(err, state)
+    assert not err, state.output()
+    assert "OK: 8 round(s)" in state.output()
