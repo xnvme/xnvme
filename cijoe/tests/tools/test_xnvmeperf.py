@@ -1,6 +1,11 @@
 import pytest
 
-from ..conftest import cijoe_config_inactive_nsid, get_homi_id, xnvme_parametrize
+from ..conftest import (
+    cijoe_config_inactive_nsid,
+    get_homi_id,
+    skip_if_gpu_doorbells_unsupported,
+    xnvme_parametrize,
+)
 
 
 @xnvme_parametrize(labels=["nvm"], opts=["be"])
@@ -262,3 +267,53 @@ def test_run_polled_stop_continue(cijoe, device, be_opts, cli_args, completion):
     total = [line.split() for line in state.output().splitlines() if "Total:" in line]
     if total and float(total[-1][1]) == 0:
         pytest.skip(reason="No polled I/O completed; the device has no poll queues")
+
+
+@pytest.mark.parametrize("nqueues,extra", [(1, "")])
+@xnvme_parametrize(labels=["nvm"], opts=["be"])
+def test_hip_run(cijoe, device, be_opts, cli_args, nqueues, extra):
+    """hip-run completes every command on 'nqueues' queues of the device, created
+    with the queue options in 'extra', as a client of a HOMI server where one runs"""
+
+    if be_opts["be"] != "upcie-hip":
+        pytest.skip(reason="hip-run needs the upcie-hip backend")
+
+    homi_id = get_homi_id()
+    homi_arg = f"--homi-id {homi_id}" if homi_id else ""
+
+    err, state = cijoe.run(
+        f"xnvme perf hip-run --iopattern randread --qdepth 32 --iosize 4096 --runtime 2"
+        f" --nqueues {nqueues} {extra} --be upcie-hip {homi_arg} {device['uri']}"
+    )
+    skip_if_gpu_doorbells_unsupported(err, state)
+    assert not err, state.output()
+
+    rows = [
+        line.split()
+        for line in state.output().splitlines()
+        if line.strip().startswith(device["uri"])
+    ]
+    assert rows, state.output()
+    assert rows[0][-1] == "0", state.output()
+    assert float(rows[0][-3]) > 0, state.output()
+
+
+@pytest.mark.parametrize("nqueues,extra", [(1, "")])
+@xnvme_parametrize(labels=["nvm"], opts=["be"])
+def test_hip_verify(cijoe, device, be_opts, cli_args, nqueues, extra):
+    """hip-verify writes a pattern through 'nqueues' queues of the device, created
+    with the queue options in 'extra', reads it back and finds it intact, as a
+    client of a HOMI server where one runs"""
+
+    if be_opts["be"] != "upcie-hip":
+        pytest.skip(reason="hip-verify needs the upcie-hip backend")
+
+    homi_id = get_homi_id()
+    homi_arg = f"--homi-id {homi_id}" if homi_id else ""
+
+    err, state = cijoe.run(
+        f"xnvme perf hip-verify --qdepth 32 --iosize 4096 --nqueues {nqueues} {extra}"
+        f" --be upcie-hip {homi_arg} {device['uri']}"
+    )
+    skip_if_gpu_doorbells_unsupported(err, state)
+    assert not err, state.output()
