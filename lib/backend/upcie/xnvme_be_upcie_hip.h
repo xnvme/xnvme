@@ -8,8 +8,17 @@
 #include <xnvme_be.h>
 
 #include <xnvme_be_upcie.h>
-#include <upcie/upcie_hip.h>
-#include <upcie/nvme/nvme_qpair_cuda.h>
+#ifndef __HIP_PLATFORM_AMD__
+#define __HIP_PLATFORM_AMD__
+#endif
+#include <hip/hip_runtime_api.h>
+#include <hsa/hsa_ext_amd.h>
+#include "gpu/hipmem_config.h"
+#include "gpu/hipmem_heap.h"
+#include "gpu/hipmem_dma.h"
+#include "gpu/hipmem_mapping.h"
+#include "gpu/dmamem_hip.h"
+#include "nvme/nvme_qpair_cuda.h"
 
 struct xnvme_be_upcie_ctrlr;
 

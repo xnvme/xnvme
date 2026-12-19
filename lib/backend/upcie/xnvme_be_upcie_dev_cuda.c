@@ -466,7 +466,7 @@ _cuda_rte_init(size_t heap_size, uint32_t gpu_id, struct xnvme_be_upcie_ctrlr *c
 			err = xnvme_be_upcie_dmem_from_desc(
 				&g_upcie_cuda_rte.dmem,
 				(void *)(uintptr_t)g_upcie_cuda_rte.cuda_heap.vaddr, desc,
-				DMAMEM_BACKING_CUDAMEM,
+				DMAMEM_BACKING_DMABUF,
 				(uint32_t)g_upcie_cuda_rte.cuda_config.device_pagesize);
 		}
 		if (err) {

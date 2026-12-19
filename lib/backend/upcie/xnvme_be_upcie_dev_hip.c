@@ -212,7 +212,7 @@ _hip_rte_init(size_t heap_size, uint32_t gpu_id, struct xnvme_be_upcie_ctrlr *ct
 			err = xnvme_be_upcie_dmem_from_desc(
 				&g_upcie_hip_rte.dmem,
 				(void *)(uintptr_t)g_upcie_hip_rte.hip_heap.vaddr, desc,
-				DMAMEM_BACKING_HIPMEM,
+				DMAMEM_BACKING_DMABUF,
 				(uint32_t)g_upcie_hip_rte.hip_config.device_pagesize);
 		}
 		if (err) {
