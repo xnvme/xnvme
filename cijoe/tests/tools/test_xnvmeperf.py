@@ -1,6 +1,11 @@
 import pytest
 
-from ..conftest import cijoe_config_inactive_nsid, get_homi_id, xnvme_parametrize
+from ..conftest import (
+    cijoe_config_inactive_nsid,
+    get_homi_id,
+    skip_if_gpu_doorbells_unsupported,
+    xnvme_parametrize,
+)
 
 
 @xnvme_parametrize(labels=["nvm"], opts=["be"])
@@ -181,6 +186,35 @@ def test_verify_gpu_p2p_cq_mirror(cijoe, device, be_opts, cli_args):
     _verify_gpu(cijoe, device, be_opts, 16384, "--p2p-cq-mirror")
 
 
+@pytest.mark.parametrize("nqueues", [2, 3])
+@xnvme_parametrize(labels=["nvm"], opts=["be"])
+def test_run_p2p_cq_mirror_nqueues(cijoe, device, be_opts, cli_args, nqueues):
+    """run completes every command on 'nqueues' queues of the device, each on a CPU of
+    its own, whose completions land in GPU memory and a GPU kernel mirrors"""
+
+    if be_opts["be"] not in GPU_BACKENDS:
+        pytest.skip(reason="Only the GPU backends complete into GPU memory")
+
+    homi_id = get_homi_id()
+    homi_arg = f"--homi-id {homi_id}" if homi_id else ""
+
+    # A queue whose completions do not reach the kernel waits without end
+    err, state = cijoe.run(
+        f"timeout 120 xnvme perf run --iopattern randread --qdepth 32 --iosize 4096"
+        f" --runtime 2 --cpumask {hex((1 << nqueues) - 1)} --nqueues {nqueues}"
+        f" --p2p-cq-mirror --be {be_opts['be']} {homi_arg} {device['uri']}"
+    )
+    assert not err, state.output()
+
+    rows = [
+        line.split()
+        for line in state.output().splitlines()
+        if line.strip().startswith(device["uri"])
+    ]
+    assert rows, state.output()
+    assert rows[0][-1] == "0", state.output()
+
+
 @xnvme_parametrize(labels=["meta_sep"], opts=["be"])
 def test_verify_gpu_metadata(cijoe, device, be_opts, cli_args):
     """Metadata in a buffer of its own in GPU memory, through the metadata pointer"""
@@ -262,3 +296,31 @@ def test_run_polled_stop_continue(cijoe, device, be_opts, cli_args, completion):
     total = [line.split() for line in state.output().splitlines() if "Total:" in line]
     if total and float(total[-1][1]) == 0:
         pytest.skip(reason="No polled I/O completed; the device has no poll queues")
+
+
+@pytest.mark.parametrize("nqueues,extra", [(1, ""), (2, ""), (1, "--sq-hostmem")])
+@xnvme_parametrize(labels=["nvm"], opts=["be"])
+def test_hip_run(cijoe, device, be_opts, cli_args, nqueues, extra):
+    """hip-run completes every command on 'nqueues' queues of the device, created
+    with the queue options in 'extra', as a client of a HOMI server where one runs"""
+
+    if be_opts["be"] != "upcie-hip":
+        pytest.skip(reason="hip-run needs the upcie-hip backend")
+
+    homi_id = get_homi_id()
+    homi_arg = f"--homi-id {homi_id}" if homi_id else ""
+
+    err, state = cijoe.run(
+        f"xnvme perf hip-run --iopattern randread --qdepth 32 --iosize 4096 --runtime 2"
+        f" --nqueues {nqueues} {extra} --be upcie-hip {homi_arg} {device['uri']}"
+    )
+    skip_if_gpu_doorbells_unsupported(err, state)
+    assert not err, state.output()
+
+    rows = [
+        line.split()
+        for line in state.output().splitlines()
+        if line.strip().startswith(device["uri"])
+    ]
+    assert rows, state.output()
+    assert rows[0][-1] == "0", state.output()

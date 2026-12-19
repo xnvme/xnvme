@@ -9,8 +9,14 @@
 
 #define XNVME_BE_UPCIE_HIP_CQMIRROR_NSLOTS 64
 
-/* The dma-buf export wants a range this size and aligned to it, so a CQ is a region of its own */
-#define XNVME_BE_UPCIE_HIP_CQMIRROR_CQ_NBYTES       (2UL << 20)
+/*
+ * The CQs are regions of one pool, registered once with the controller, as the controller's writes
+ * to a buffer object registered after another one do not reach the addresses the GPU reads; a
+ * region holds a CQ of at most 16384 entries
+ */
+#define XNVME_BE_UPCIE_HIP_CQMIRROR_CQ_NBYTES (256UL << 10)
+#define XNVME_BE_UPCIE_HIP_CQMIRROR_POOL_NBYTES \
+	(XNVME_BE_UPCIE_HIP_CQMIRROR_NSLOTS * XNVME_BE_UPCIE_HIP_CQMIRROR_CQ_NBYTES)
 #define XNVME_BE_UPCIE_HIP_CQMIRROR_WAVES_PER_BLOCK 8
 
 /**
@@ -43,9 +49,18 @@ xnvme_be_upcie_hip_cqmirror_launch(struct xnvme_be_upcie_hip_cqmirror_table *tab
 #endif
 
 #ifndef __HIPCC__
-/** Pooled: freeing device memory waits for the device, and the kernel does not finish */
+/**
+ * A region of the pool, which is allocated with the first CQ and freed by
+ * xnvme_be_upcie_hip_cqmirror_term(): freeing device memory waits for the device, and the kernel
+ * does not finish
+ */
 void *
 xnvme_be_upcie_hip_cqmirror_cq_alloc(void);
+
+/** The pool the CQs are regions of; NULL before the first xnvme_be_upcie_hip_cqmirror_cq_alloc()
+ */
+void *
+xnvme_be_upcie_hip_cqmirror_pool(void);
 
 void
 xnvme_be_upcie_hip_cqmirror_cq_release(void *cq_gpu);

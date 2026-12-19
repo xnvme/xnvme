@@ -12,6 +12,8 @@ When built with CUDA support (``XNVME_BE_UPCIE_CUDA_ENABLED``), two additional
 subcommands are available: ``cuda-run`` and ``cuda-verify``. These run NVMe I/O
 directly from CUDA kernels via the :ref:`sec-backends-upcie-cuda` backend, bypassing
 the host I/O path entirely.
+With HIP support, ``hip-run`` and ``hip-verify`` do the same from HIP kernels
+via the :ref:`sec-backends-upcie-hip` backend.
 
 .. literalinclude:: xnvmeperf_usage.out
    :language: bash
@@ -58,8 +60,8 @@ that matters. Example::
    xnvme perf run --iopattern randread --qdepth 128 --iosize 512 \
        --runtime 10 --cpulist 0 --be upcie-cuda --p2p-cq-mirror 0000:01:00.0
 
-For ``cuda-run`` and ``cuda-verify``, where the GPU issues the I/O, the queue
-pair lives in GPU memory. Adding ``--sq-hostmem`` moves the submission queue
+For ``cuda-run``, ``cuda-verify``, ``hip-run`` and ``hip-verify``, where the
+GPU issues the I/O, the queue pair lives in GPU memory. Adding ``--sq-hostmem`` moves the submission queue
 into host memory, which the controller fetches from faster than from GPU
 memory; see :ref:`sec-backends-upcie-cuda-gpu` for the trade-off.
 
@@ -189,3 +191,29 @@ compares against the expected data. This is intended to confirm that
 Example::
 
    xnvme perf cuda-verify --iosize 4096 --qdepth 32 --be upcie-cuda 0000:01:00.0
+
+``hip-run`` and ``hip-verify``
+==============================
+
+.. seealso::
+
+   :ref:`sec-backends-upcie-hip-gpu`
+      The queues these create, their limits, and what the GPU driver must
+      support.
+
+``hip-run`` and ``hip-verify`` are the counterparts of ``cuda-run`` and
+``cuda-verify``, and require the ``upcie-hip`` backend. A HIP block drives
+each queue, with a thread per queue slot, so ``--qdepth`` is at most the
+number of threads a block can have. Both take ``--sq-hostmem``, and
+``--homi-id`` to run as clients of a HOMI server.
+
+.. literalinclude:: xnvmeperf_hip_run_usage.out
+   :language: bash
+
+.. literalinclude:: xnvmeperf_hip_verify_usage.out
+   :language: bash
+
+Example::
+
+   xnvme perf hip-run --iopattern randread --nqueues 2 --qdepth 32 --iosize 4096 \
+       --runtime 10 --be upcie-hip --sq-hostmem 0000:01:00.0

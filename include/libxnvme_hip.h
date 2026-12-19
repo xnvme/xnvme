@@ -38,7 +38,7 @@ struct xnvme_hip_queue {
 	uint8_t phase;    ///< Expected CQ phase bit; flips each time the CQ head wraps to 0
 	uint8_t _rsvd[3]; ///< Padding to align timeout_ms to a 4-byte boundary
 	uint32_t timeout_ms;    ///< Command timeout in milliseconds (derived from cap.to)
-	uint64_t clocks_per_ms; ///< Cycles per ms of wall_clock64() (WallClockRate)
+	uint64_t clocks_per_ms; ///< Cycles per ms of wall_clock64(); 0 waits without timeout
 };
 #else
 struct xnvme_hip_queue;
@@ -51,14 +51,15 @@ extern "C" {
 /**
  * Create a GPU-resident NVMe IO queue; the result can be passed as a kernel argument
  *
- * With ``XNVME_QUEUE_SQ_HOSTMEM`` in ``opts`` it fails with -ENOTSUP; the other queue options
- * are ignored.
+ * The queues are in GPU memory. With ``XNVME_QUEUE_SQ_HOSTMEM`` in ``opts``, the Submission
+ * Queue is in host memory and the GPU writes the commands across PCIe; the Completion Queue
+ * stays in GPU memory. The other queue options are ignored.
  *
  * @note Control plane: serialised with the other control-plane calls, not with I/O on the
  * same device, queue or buffer; see Thread Safety in the API documentation
  *
  * @param dev   An xnvme_dev opened on an ``upcie-hip`` device
- * @param depth Number of IO slots in the queue
+ * @param depth Number of IO slots in the queue, at most 2047
  * @param opts  Queue options, see ::xnvme_queue_opts; 0 for the defaults
  * @param queue On success, set to a device pointer to the GPU queue
  *
@@ -120,7 +121,8 @@ xnvme_hip_sq_update(struct xnvme_hip_queue *qp, uint16_t increment)
 /**
  * Reap the CQE at `offset` from the head, waiting up to `timeout_ms`
  *
- * Does **not** advance the head or ring the doorbell. Returns 0 or -EAGAIN on timeout.
+ * Does **not** advance the head or ring the doorbell. Returns 0 or -EAGAIN on timeout. Waits
+ * without timeout on a GPU that reports no wall clock rate.
  */
 static inline __device__ int
 xnvme_hip_reap_at_i(struct xnvme_hip_queue *qp, int timeout_ms, struct xnvme_spec_cqe *cpl,
@@ -152,9 +154,59 @@ xnvme_hip_reap_at_i(struct xnvme_hip_queue *qp, int timeout_ms, struct xnvme_spe
 			*cpl = *(struct xnvme_spec_cqe *)cqe;
 			return 0;
 		}
-	} while ((int64_t)wall_clock64() < deadline);
+	} while (!qp->clocks_per_ms || ((int64_t)wall_clock64() < deadline));
 
 	return -EAGAIN;
+}
+
+/**
+ * Find the completion of command `cid` among the `n` entries from the head, waiting up to
+ * `timeout_ms`
+ *
+ * Waits for each of the `n` entries in turn to be posted, since the controller posts them in the
+ * order it completes the commands and not in the order of submission, and copies the one
+ * completing `cid` to `cpl`. The wait for all of them together is bounded by `timeout_ms`, and
+ * unbounded on a GPU that reports no wall clock rate. Does **not** advance the head or ring the
+ * doorbell.
+ *
+ * Returns 0, -EAGAIN on timeout, or -ENOENT when none of the `n` entries completes `cid`.
+ */
+static inline __device__ int
+xnvme_hip_reap_cid(struct xnvme_hip_queue *qp, int timeout_ms, struct xnvme_spec_cqe *cpl,
+		   uint16_t cid, uint16_t n)
+{
+	volatile struct xnvme_spec_cqe *cq = (volatile struct xnvme_spec_cqe *)qp->cq;
+	int64_t deadline =
+		(int64_t)wall_clock64() + (int64_t)timeout_ms * (int64_t)qp->clocks_per_ms;
+
+	for (uint16_t k = 0; k < n; ++k) {
+		uint16_t index                      = (qp->head + k) % qp->depth;
+		volatile struct xnvme_spec_cqe *cqe = &cq[index];
+		// Past the wrap point the controller has already flipped the phase tag
+		uint8_t expected_phase =
+			((uint16_t)(qp->head + k) >= qp->depth) ? (qp->phase ^ 1) : qp->phase;
+		const volatile uint32_t *dw3 = &((const volatile uint32_t *)cqe)[3];
+		uint32_t dw;
+
+		// The acquire load at system scope, as in xnvme_hip_reap_at_i()
+		for (;;) {
+			dw = __hip_atomic_load((const uint32_t *)dw3, __ATOMIC_ACQUIRE,
+					       __HIP_MEMORY_SCOPE_SYSTEM);
+			if (((dw >> 16) & 0x1) == expected_phase) {
+				break;
+			}
+			if (qp->clocks_per_ms && ((int64_t)wall_clock64() >= deadline)) {
+				return -EAGAIN;
+			}
+		}
+		if ((uint16_t)(dw & 0xFFFF) != cid) {
+			continue;
+		}
+		*cpl = *(struct xnvme_spec_cqe *)cqe;
+		return 0;
+	}
+
+	return -ENOENT;
 }
 
 /**
@@ -177,7 +229,11 @@ xnvme_hip_cq_update(struct xnvme_hip_queue *qp, uint16_t increment)
  * Submit one command per thread and reap its completion; one block per queue
  *
  * All threads of the block must call it (it contains barriers); threads with
- * tid >= batch_size only join them. Returns 0, -EAGAIN on timeout, or the NVMe status.
+ * tid >= batch_size only join them. Each thread finds the completion of its own command with
+ * xnvme_hip_reap_cid(). Returns 0, -EAGAIN on timeout, -ENOENT when the completion is not among
+ * the batch's, or the NVMe status: the Status Code Type in bits 10:8 and the Status Code in bits
+ * 7:0. After -EAGAIN or -ENOENT on any thread, the head no longer matches the controller's
+ * completions, and the queue must be destroyed.
  */
 static inline __device__ int
 xnvme_hip_cmd_io(struct xnvme_hip_queue *qp, union xnvme_spec_sqe *cmd, size_t tid,
@@ -198,7 +254,7 @@ xnvme_hip_cmd_io(struct xnvme_hip_queue *qp, union xnvme_spec_sqe *cmd, size_t t
 	}
 
 	if (tid < batch_size) {
-		err = xnvme_hip_reap_at_i(qp, qp->timeout_ms, &cpl, tid);
+		err = xnvme_hip_reap_cid(qp, qp->timeout_ms, &cpl, tid, batch_size);
 	}
 
 	__syncthreads();
@@ -211,7 +267,7 @@ xnvme_hip_cmd_io(struct xnvme_hip_queue *qp, union xnvme_spec_sqe *cmd, size_t t
 		return err;
 	}
 
-	return (cpl.status & XNVME_SPEC_CQE_STATUS_SC) >> 1;
+	return (cpl.status & (XNVME_SPEC_CQE_STATUS_SCT | XNVME_SPEC_CQE_STATUS_SC)) >> 1;
 }
 
 #endif /* __HIPCC__ */
