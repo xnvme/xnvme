@@ -10,22 +10,21 @@
 #include <xnvme_dev.h>
 #include <xnvme_queue.h>
 #include <xnvme_be_upcie_cplane_client.h>
+#include <xnvme_be_upcie_ipc_client.h>
 #include <xnvme_be_upcie_hip.h>
 #include <xnvme_be_upcie_hip_cqmirror.h>
 #include <xnvme_be_state.h>
 
-/* Registers the pool of the mirrored CQs with the server, once for each controller */
+/* Registers the pool of the mirrored CQs with the server, once */
 static int
-_cqpool_register(struct xnvme_be_upcie_state *state, struct xnvme_be_upcie_hip_ctrlr *slot,
-		 void *pool)
+_cqpool_register(void *pool)
 {
 	const size_t page = (size_t)g_upcie_hip_rte.hip_config.device_pagesize;
-	const struct hostmem_shared_desc *desc = NULL;
 	int dmabuf_fd = -1;
 	hipError_t res;
 	int err;
 
-	if (slot->cqpool_reg_offset) {
+	if (g_upcie_hip_rte.cqpool_registered) {
 		return 0;
 	}
 	/* Only on a pool aligned to the GPU page does a CQ of at most one page lie in one page */
@@ -41,16 +40,16 @@ _cqpool_register(struct xnvme_be_upcie_state *state, struct xnvme_be_upcie_hip_c
 		(void)hipGetLastError();
 		return -EIO;
 	}
-	err = xnvme_be_upcie_cplane_register_client_mem(
-		state->ctrlr, dmabuf_fd, XNVME_BE_UPCIE_HIP_CQMIRROR_POOL_NBYTES, (uint32_t)page,
-		&desc, &slot->cqpool_reg_offset);
+	err = xnvme_be_upcie_ipc_client_register(pool, XNVME_BE_UPCIE_HIP_CQMIRROR_POOL_NBYTES,
+						 dmabuf_fd);
 	close(dmabuf_fd);
 	if (err) {
 		XNVME_DEBUG("FAILED: registering the pool with the server; err(%d)", err);
-		slot->cqpool_reg_offset = 0;
+		return err;
 	}
+	g_upcie_hip_rte.cqpool_registered = 1;
 
-	return err;
+	return 0;
 }
 
 static int
@@ -58,32 +57,23 @@ _queue_init_served(struct xnvme_queue *queue)
 {
 	struct xnvme_queue_upcie *upcie_queue = (void *)queue;
 	struct xnvme_be_upcie_state *state = &xnvme_be_state(queue->base.dev)->upcie_state;
-	struct xnvme_be_upcie_hip_ctrlr *slot = _hip_ctrlr_slot_of(state->ctrlr);
 	struct dmamem *host = g_upcie_rte.mem.dmem;
 	uint16_t depth = queue->base.capacity + 1;
-	void *pool;
 	int err;
 
-	if (!slot) {
-		XNVME_DEBUG("FAILED: the controller has no upcie-hip slot");
-		return -ENODEV;
-	}
 	upcie_queue->cq_gpu = xnvme_be_upcie_hip_cqmirror_cq_alloc();
 	if (!upcie_queue->cq_gpu) {
 		XNVME_DEBUG("FAILED: allocating GPU memory for the CQ; errno(%d)", errno);
 		return -errno;
 	}
-	pool = xnvme_be_upcie_hip_cqmirror_pool();
 
-	err = _cqpool_register(state, slot, pool);
+	err = _cqpool_register(xnvme_be_upcie_hip_cqmirror_pool());
 	if (err) {
 		goto release_cq;
 	}
 
-	err = xnvme_be_upcie_cplane_alloc_qpair_reg(
-		state->ctrlr, slot->cqpool_reg_offset, NVME_CPLANE_QUEUE_IN_HEAP,
-		(uint64_t)((uint8_t *)upcie_queue->cq_gpu - (uint8_t *)pool), depth,
-		&upcie_queue->qpair, NULL);
+	err = xnvme_be_upcie_cplane_alloc_qpair_at(state->ctrlr, &upcie_queue->qpair, depth, NULL,
+						   upcie_queue->cq_gpu);
 	if (err) {
 		XNVME_DEBUG("FAILED: asking for a queue of %u with its CQ here; err(%d)", depth,
 			    err);

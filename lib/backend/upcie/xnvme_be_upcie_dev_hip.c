@@ -9,7 +9,7 @@
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <xnvme_dev.h>
-#include <xnvme_be_upcie_cplane_client.h>
+#include <xnvme_be_upcie_ipc_client.h>
 #include <xnvme_be_upcie_hip.h>
 #include <xnvme_be_upcie_hip_cqmirror.h>
 #include <xnvme_be_state.h>
@@ -25,16 +25,6 @@ _hip_ctrlr_term(struct xnvme_be_upcie_hip_ctrlr *slot)
 	}
 	if (slot->db_registered) {
 		hipHostUnregister((char *)slot->db_bar0 + XNVME_BE_UPCIE_DOORBELL_OFFSET);
-	}
-	if (slot->reg_offset) {
-		/* Unchecked: a server that has gone reclaims on the socket closing */
-		xnvme_be_upcie_cplane_unregister_client_mem(slot->ctrlr, slot->reg_offset);
-	}
-	if (slot->qpool_reg_offset) {
-		xnvme_be_upcie_cplane_unregister_client_mem(slot->ctrlr, slot->qpool_reg_offset);
-	}
-	if (slot->cqpool_reg_offset) {
-		xnvme_be_upcie_cplane_unregister_client_mem(slot->ctrlr, slot->cqpool_reg_offset);
 	}
 
 	memset(slot, 0, sizeof(*slot));
@@ -79,6 +69,11 @@ _hip_rte_term(void)
 		return;
 	}
 
+	/* Unchecked: a server that has gone reclaims on the socket closing */
+	if (g_upcie_hip_rte.cqpool_registered) {
+		xnvme_be_upcie_ipc_client_unregister(xnvme_be_upcie_hip_cqmirror_pool());
+		g_upcie_hip_rte.cqpool_registered = 0;
+	}
 	xnvme_be_upcie_hip_cqmirror_term();
 	/* The last upcie-hip device of each controller deleted its GPU-issued queues when it
 	 * closed; the records left are forgotten here, before xnvme_be_upcie_hip_gpu_term(), see
@@ -89,7 +84,6 @@ _hip_rte_term(void)
 		}
 	}
 	xnvme_be_upcie_hip_gpu_term();
-	xnvme_be_upcie_served_mem_unmap_all(&g_upcie_hip_rte.dmem, NULL);
 	while ((reg = xnvme_buf_reg_any(&g_upcie_hip_rte.dmem))) {
 		xnvme_buf_reg_remove(reg);
 	}
@@ -97,6 +91,11 @@ _hip_rte_term(void)
 	g_upcie_hip_rte.cqpool_dmem = 0;
 	for (int i = 0; i < XNVME_BE_CREF_MAX_ENTRIES; ++i) {
 		_hip_ctrlr_term(&g_upcie_hip_rte.ctrlrs[i]);
+	}
+	if (g_upcie_hip_rte.heap_registered) {
+		xnvme_be_upcie_ipc_client_unregister(
+			(void *)(uintptr_t)g_upcie_hip_rte.hip_heap.vaddr);
+		g_upcie_hip_rte.heap_registered = 0;
 	}
 	_hip_heap_term();
 
@@ -126,8 +125,6 @@ static int
 _hip_ctrlr_init(struct xnvme_be_upcie_ctrlr *ctrlr)
 {
 	struct xnvme_be_upcie_hip_ctrlr *slot = _hip_ctrlr_slot(ctrlr);
-	const struct hostmem_shared_desc *desc = NULL;
-	int err;
 
 	if (!slot) {
 		XNVME_DEBUG("FAILED: more than %d controllers on one GPU runtime",
@@ -138,19 +135,6 @@ _hip_ctrlr_init(struct xnvme_be_upcie_ctrlr *ctrlr)
 		return 0;
 	}
 	slot->ctrlr = ctrlr;
-
-	if (!g_upcie_rte.connection.alive) {
-		return 0;
-	}
-
-	err = xnvme_be_upcie_cplane_register_client_mem(
-		ctrlr, g_upcie_hip_rte.hip_heap.dmabuf.fd, g_upcie_hip_rte.hip_heap.size,
-		(uint32_t)g_upcie_hip_rte.hip_config.device_pagesize, &desc, &slot->reg_offset);
-	if (err) {
-		XNVME_DEBUG("FAILED: registering the HIP heap for the controller; err(%d)", err);
-		memset(slot, 0, sizeof(*slot));
-		return err;
-	}
 
 	return 0;
 }
@@ -200,29 +184,17 @@ _hip_rte_init(size_t heap_size, uint32_t gpu_id, struct xnvme_be_upcie_ctrlr *ct
 	}
 
 	if (g_upcie_rte.connection.alive) {
-		struct xnvme_be_upcie_hip_ctrlr *slot = &g_upcie_hip_rte.ctrlrs[0];
-		const struct hostmem_shared_desc *desc = NULL;
-
-		slot->ctrlr = ctrlr;
-		err = xnvme_be_upcie_cplane_register_client_mem(
-			ctrlr, g_upcie_hip_rte.hip_heap.dmabuf.fd, g_upcie_hip_rte.hip_heap.size,
-			(uint32_t)g_upcie_hip_rte.hip_config.device_pagesize, &desc,
-			&slot->reg_offset);
-		if (!err) {
-			err = xnvme_be_upcie_dmem_from_desc(
-				&g_upcie_hip_rte.dmem,
-				(void *)(uintptr_t)g_upcie_hip_rte.hip_heap.vaddr, desc,
-				DMAMEM_BACKING_DMABUF,
-				(uint32_t)g_upcie_hip_rte.hip_config.device_pagesize);
-		}
+		/* The server maps it for every controller it serves, translated in mem.dmem */
+		err = xnvme_be_upcie_ipc_client_register(
+			(void *)(uintptr_t)g_upcie_hip_rte.hip_heap.vaddr,
+			g_upcie_hip_rte.hip_heap.size, g_upcie_hip_rte.hip_heap.dmabuf.fd);
 		if (err) {
 			XNVME_DEBUG("FAILED: registering the HIP heap with the server; err(%d)",
 				    err);
-			_hip_ctrlr_term(slot);
 			_hip_heap_term();
 			return err;
 		}
-		g_upcie_hip_rte.dmem_is_shared = 1;
+		g_upcie_hip_rte.heap_registered = 1;
 	} else if (!xnvme_be_upcie_iova_range_required()) {
 		err = dmamem_from_hip_registry(&g_upcie_hip_rte.dmem, &g_upcie_hip_rte.hip_heap,
 					       xnvme_be_upcie_va_bits());
@@ -256,6 +228,10 @@ _hip_dev_dmem_init(struct xnvme_dev *dev)
 	struct xnvme_be_upcie_state *state = &xnvme_be_state(dev)->upcie_state;
 	int err;
 
+	if (g_upcie_rte.connection.alive) {
+		state->dmem = g_upcie_rte.mem.dmem;
+		return 0;
+	}
 	if (g_upcie_hip_rte.dmem_is_shared && !g_upcie_hip_rte.dmem_in_range) {
 		state->dmem = &g_upcie_hip_rte.dmem;
 		return 0;
@@ -339,6 +315,10 @@ xnvme_be_upcie_hip_dev_open(struct xnvme_dev *dev)
 	if (err) {
 		return err;
 	}
+	if (g_upcie_rte.connection.alive && !g_upcie_rte.connection.ipc) {
+		XNVME_DEBUG("FAILED: the server does not speak the uPCIe device server protocol");
+		return -ENOTSUP;
+	}
 
 	{
 		struct xnvme_be_upcie_state *state = &xnvme_be_state(dev)->upcie_state;
@@ -363,7 +343,6 @@ xnvme_be_upcie_hip_dev_open(struct xnvme_dev *dev)
 		} else if (slot && !slot->ndevs) {
 			/* As xnvme_be_upcie_hip_dev_close() does for the last device of a
 			 * controller */
-			xnvme_be_upcie_served_mem_unmap_all(&g_upcie_hip_rte.dmem, state->ctrlr);
 			_hip_ctrlr_term(slot);
 		}
 		return err;
@@ -385,7 +364,6 @@ static int
 xnvme_be_upcie_hip_ctrlr_term(void *handle)
 {
 	xnvme_be_upcie_hip_gpu_ctrlr_term(handle);
-	xnvme_be_upcie_served_mem_unmap_all(&g_upcie_hip_rte.dmem, handle);
 	for (int i = 0; i < XNVME_BE_CREF_MAX_ENTRIES; ++i) {
 		if (g_upcie_hip_rte.ctrlrs[i].ctrlr == handle) {
 			_hip_ctrlr_term(&g_upcie_hip_rte.ctrlrs[i]);

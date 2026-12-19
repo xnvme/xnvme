@@ -56,7 +56,7 @@ xnvme_be_upcie_cuda_queue_init(struct xnvme_queue *queue, int opts)
 		goto free_cq;
 	}
 
-	/* Served: the server resolves the offset itself */
+	/* Served: the server resolves the address itself */
 	cq_iova = g_upcie_rte.connection.alive
 			  ? 0
 			  : dmamem_va_to_iova(state->dmem, upcie_queue->cq_gpu);
@@ -67,18 +67,8 @@ xnvme_be_upcie_cuda_queue_init(struct xnvme_queue *queue, int opts)
 	}
 
 	if (g_upcie_rte.connection.alive) {
-		struct xnvme_be_upcie_cuda_ctrlr *slot = _cuda_ctrlr_slot_of(state->ctrlr);
-
-		if (!slot || !slot->reg_offset) {
-			XNVME_DEBUG("FAILED: device heap not registered with the server");
-			err = -ENOTCONN;
-			goto free_cq;
-		}
-		err = xnvme_be_upcie_cplane_alloc_qpair_reg(
-			state->ctrlr, slot->reg_offset, NVME_CPLANE_QUEUE_IN_HEAP,
-			(uint64_t)(uintptr_t)upcie_queue->cq_gpu -
-				g_upcie_cuda_rte.cuda_heap.vaddr,
-			depth, &upcie_queue->qpair, NULL);
+		err = xnvme_be_upcie_cplane_alloc_qpair_at(state->ctrlr, &upcie_queue->qpair,
+							   depth, NULL, upcie_queue->cq_gpu);
 	} else {
 		err = xnvme_be_upcie_qpair_create(
 			state->ctrlr->ctrl, &upcie_queue->qpair, depth, &upcie_queue->offsets.sq,
