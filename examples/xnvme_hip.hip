@@ -19,14 +19,15 @@
  * GPU-resident queue pair, and compares what the kernel read with what synchronous reads from the
  * CPU return. With --write, the kernel first writes a pattern, which the reads must return. With
  * --rounds, each kernel submits its batch that many times, which wraps the queues. With
+ * --sq-hostmem, the Submission Queue is in host memory, XNVME_QUEUE_SQ_HOSTMEM. With
  * --fail-at <k>, the command of thread k lies past the end of the namespace, and the example
  * checks that thread k, and no other, gets the error, which the controller may post out of order.
  * With --fail-with compare, the read of thread k is instead a Compare with data that differs
  * from the block, which fails with a Status Code Type other than zero; on a controller that does
  * not support Compare, the example exits with an error.
  *
- * Usage: xnvme-example-hip <pci-id> [homi-id] [--write] [--rounds <n>] [--fail-at <k>]
- *                          [--fail-with range|compare]
+ * Usage: xnvme-example-hip <pci-id> [homi-id] [--sq-hostmem] [--write] [--rounds <n>]
+ *                          [--fail-at <k>] [--fail-with range|compare]
  *   e.g: xnvme-example-hip 0000:01:00.0
  */
 
@@ -200,7 +201,7 @@ main(int argc, char **argv)
 	int *d_errors = NULL;
 	hipError_t herr;
 	const char *args[2] = {NULL, NULL};
-	int nargs = 0, write = 0;
+	int nargs = 0, write = 0, qopts = 0;
 	unsigned rounds = 1;
 	long fail_at = -1;
 	int compare = 0, invalid = 0;
@@ -209,7 +210,9 @@ main(int argc, char **argv)
 	xnvme_opts_set_defaults(&opts);
 
 	for (int i = 1; i < argc; ++i) {
-		if (!strcmp(argv[i], "--write")) {
+		if (!strcmp(argv[i], "--sq-hostmem")) {
+			qopts |= XNVME_QUEUE_SQ_HOSTMEM;
+		} else if (!strcmp(argv[i], "--write")) {
 			write = 1;
 		} else if (!strcmp(argv[i], "--rounds") && (i + 1 < argc)) {
 			rounds = (unsigned)strtoul(argv[++i], NULL, 0);
@@ -223,10 +226,11 @@ main(int argc, char **argv)
 		}
 	}
 	if (!nargs || !strcmp(args[0], "--help") || !rounds || invalid) {
-		printf("Usage: %s <pci-id> [<homi-id>] [--write] [--rounds <n>] "
+		printf("Usage: %s <pci-id> [<homi-id>] [--sq-hostmem] [--write] [--rounds <n>] "
 		       "[--fail-at <k>] [--fail-with range|compare]\n\n"
 		       "Read with commands a HIP kernel submits on a GPU-resident queue, as a "
-		       "client of the homi server <homi-id> when given, after writing a "
+		       "client of the homi server <homi-id> when given, with the Submission "
+		       "Queue in host memory with --sq-hostmem, after writing a "
 		       "pattern to the blocks with --write, submitting each batch <n> times "
 		       "with --rounds, and with the command of thread <k> past the end of the "
 		       "namespace with --fail-at, or a Compare with data that differs from the "
@@ -327,7 +331,7 @@ main(int argc, char **argv)
 		goto exit;
 	}
 
-	err = xnvme_hip_queue_create(dev, qdepth, 0, &gpu_queue);
+	err = xnvme_hip_queue_create(dev, qdepth, qopts, &gpu_queue);
 	if (err) {
 		xnvme_cli_perr("xnvme_hip_queue_create()", err);
 		goto exit;
