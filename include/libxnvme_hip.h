@@ -51,15 +51,17 @@ extern "C" {
 /**
  * Create a GPU-resident NVMe IO queue; the result can be passed as a kernel argument
  *
- * With ``XNVME_QUEUE_SQ_HOSTMEM`` in ``opts`` it fails with -ENOTSUP; the other queue options
- * are ignored.
+ * The queues are in GPU memory. With ``XNVME_QUEUE_SQ_HOSTMEM`` in ``opts``, the Submission
+ * Queue is in host memory and the GPU writes the commands across PCIe; the Completion Queue
+ * stays in GPU memory. The other queue options are ignored.
  *
  * @note Control plane: serialised with the other control-plane calls, not with I/O on the
  * same device, queue or buffer; see Thread Safety in the API documentation
  *
  * @param dev   An xnvme_dev opened on an ``upcie-hip`` device
  * @param depth Number of IO slots in the queue, at most 2047; for a client of a HOMI server,
- *              at most 63, as each queue must fit a GPU page of 4 KiB, else -ERANGE
+ *              at most 63, or 255 with ``XNVME_QUEUE_SQ_HOSTMEM``, as each queue in GPU memory
+ *              must fit a GPU page of 4 KiB, else -ERANGE
  * @param opts  Queue options, see ::xnvme_queue_opts; 0 for the defaults
  * @param queue On success, set to a device pointer to the GPU queue
  *
