@@ -339,6 +339,47 @@ xnvme_be_upcie_mem_map_iommu(struct nvme_cplane_iommu_handle *iommu);
 void
 xnvme_be_upcie_buf_regs_term(void);
 
+/**
+ * Translate the metadata buffer `mbuf` of `mbuf_nbytes` to the value of a command's MPTR
+ *
+ * MPTR addresses one physically contiguous buffer. Under DMAMEM_XLATE_LUT, dmamem_va_to_iova()
+ * is defined only inside a registration, and debug builds of uPCIe assert on any other address,
+ * and a registration, such as of a dma-buf, need not be contiguous beyond one granule. The table
+ * is read here as in xnvme_be_upcie_dmem_of(), since the registry's list, which
+ * dmamem_registry_contains() walks, changes under xnvme_buf_unregister() on another device.
+ *
+ * @return 0 on success, -EINVAL when a byte of `mbuf` lies outside the registrations, or the
+ *         granules of `mbuf` are not contiguous in the address space of the device
+ */
+static inline int
+xnvme_be_upcie_mptr(struct dmamem *dmem, void *mbuf, size_t mbuf_nbytes, uint64_t *mptr)
+{
+	const struct dmamem_registry *registry = &dmem->registry;
+	uint64_t va, first, last;
+
+	if (DMAMEM_XLATE_LUT != dmem->translator) {
+		*mptr = dmamem_va_to_iova(dmem, mbuf);
+		return 0;
+	}
+	va    = (uint64_t)(uintptr_t)mbuf;
+	first = va >> registry->gran_shift;
+	last  = (va + (mbuf_nbytes ? mbuf_nbytes : 1) - 1) >> registry->gran_shift;
+	if (!registry->lut_phys || (last < first) || (last >= registry->lut_capacity)) {
+		return -EINVAL;
+	}
+	for (uint64_t slot = first; slot <= last; ++slot) {
+		uint64_t expected =
+			registry->lut_phys[first] + ((slot - first) << registry->gran_shift);
+
+		if (!registry->lut_phys[slot] || (registry->lut_phys[slot] != expected)) {
+			return -EINVAL;
+		}
+	}
+	*mptr = registry->lut_phys[first] + (va & registry->gran_mask);
+
+	return 0;
+}
+
 int
 xnvme_be_upcie_queue_init(struct xnvme_queue *queue, int opts);
 int

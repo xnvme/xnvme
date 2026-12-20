@@ -1099,6 +1099,102 @@ exit:
 	return err;
 }
 
+/** Write the first LBA of the namespace with its metadata from `mbuf` */
+static int
+mptr_write(struct xnvme_dev *dev, void *mbuf)
+{
+	const struct xnvme_geo *geo = xnvme_dev_get_geo(dev);
+	struct xnvme_cmd_ctx ctx = {0};
+	void *dbuf;
+	int err;
+
+	dbuf = xnvme_buf_alloc(dev, geo->lba_nbytes);
+	if (!dbuf) {
+		err = -errno;
+		xnvme_cli_perr("xnvme_buf_alloc()", err);
+		return err;
+	}
+	memset(dbuf, 0, geo->lba_nbytes);
+
+	xnvme_dev_get_cmd_ctx(dev, &ctx);
+	err = xnvme_nvm_write(&ctx, xnvme_dev_get_nsid(dev), 0x0, 0, dbuf, mbuf);
+	if (!err && xnvme_cmd_ctx_cpl_status(&ctx)) {
+		err = -EIO;
+	}
+	xnvme_buf_free(dev, dbuf);
+
+	return err;
+}
+
+/**
+ * A metadata buffer that ends past the registered dma-buf is refused
+ *
+ * MPTR addresses one contiguous buffer, so without the check the controller reads the bytes past
+ * the dma-buf from whatever follows its last page in the address space of the controller. The
+ * dma-buf is one page; a metadata buffer at its start is the control.
+ */
+static int
+test_mptr(struct xnvme_cli *cli)
+{
+	struct xnvme_dev *dev = cli->args.dev;
+	const struct xnvme_geo *geo = xnvme_dev_get_geo(dev);
+	void *mapped = MAP_FAILED;
+	int fd, memfd = -1, err;
+
+	if (geo->nbytes_oob < 2) {
+		xnvme_cli_pinf("SKIPPED: the namespace has %u bytes of separate metadata",
+			       geo->nbytes_oob);
+		return -ENOTSUP;
+	}
+
+	fd = udmabuf_create(4096, &memfd, &mapped);
+	if (fd < 0) {
+		err = fd;
+		goto exit;
+	}
+	err = xnvme_buf_register_dmabuf(dev, fd, mapped);
+	if (err) {
+		xnvme_cli_perr("xnvme_buf_register_dmabuf()", err);
+		goto exit;
+	}
+
+	err = mptr_write(dev, mapped);
+	if (err) {
+		xnvme_cli_pinf(
+			"FAILED: a write with its metadata at the start of the dma-buf; err(%d)",
+			err);
+	} else {
+		err = mptr_write(dev, (char *)mapped + 4096 - geo->nbytes_oob / 2);
+		if (err == -EINVAL) {
+			xnvme_cli_pinf("LGTM: -EINVAL for metadata that ends past the dma-buf");
+			err = 0;
+		} else {
+			xnvme_cli_pinf(
+				"FAILED: a write with its metadata past the dma-buf; err(%d)",
+				err);
+			err = err ? err : -EIO;
+		}
+	}
+
+	if (xnvme_buf_unregister(dev, mapped) && !err) {
+		xnvme_cli_pinf("FAILED: xnvme_buf_unregister()");
+		err = -EIO;
+	}
+
+exit:
+	if (fd >= 0) {
+		close(fd);
+	}
+	if (mapped != MAP_FAILED) {
+		munmap(mapped, 4096);
+	}
+	if (memfd >= 0) {
+		close(memfd);
+	}
+
+	return err;
+}
+
 //
 // Command-Line Interface (CLI) definition
 //
@@ -1164,6 +1260,19 @@ static struct xnvme_cli_sub g_subs[] = {
 		"Write and read through a dma-buf registered under a PROT_NONE range",
 		"Write and read through a dma-buf registered under a PROT_NONE range",
 		test_reserved,
+		{
+			{XNVME_CLI_OPT_POSA_TITLE, XNVME_CLI_SKIP},
+			{XNVME_CLI_OPT_URI, XNVME_CLI_POSA},
+
+			{XNVME_CLI_OPT_NON_POSA_TITLE, XNVME_CLI_SKIP},
+			XNVME_CLI_SYNC_OPTS,
+		},
+	},
+	{
+		"mptr",
+		"Expect -EINVAL for a metadata buffer that ends past a registered dma-buf",
+		"Expect -EINVAL for a metadata buffer that ends past a registered dma-buf",
+		test_mptr,
 		{
 			{XNVME_CLI_OPT_POSA_TITLE, XNVME_CLI_SKIP},
 			{XNVME_CLI_OPT_URI, XNVME_CLI_POSA},

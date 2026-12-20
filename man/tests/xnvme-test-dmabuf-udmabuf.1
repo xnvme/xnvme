@@ -35,6 +35,10 @@ Expect \fB-EBUSY\fP for host memory and a dma-buf registered over each other
 Write and read through a dma-buf registered under a PROT_NONE range
 .TP
 .B
+\fBxnvme-test-dmabuf-udmabuf-mptr\fP(1)
+Expect \fB-EINVAL\fP for a metadata buffer that ends past a registered dma-buf
+.TP
+.B
 \fBxnvme-test-dmabuf-udmabuf-many\fP(1)
 Register more dma-bufs than a registration table starts out with
 .RE
