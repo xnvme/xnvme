@@ -188,7 +188,7 @@ xnvme_be_upcie_queue_reap(struct xnvme_queue *queue, struct xnvme_cmd_ctx **comp
 
 int
 xnvme_be_upcie_async_cmd_io(struct xnvme_cmd_ctx *ctx, void *dbuf, size_t dbuf_nbytes, void *mbuf,
-			    size_t XNVME_UNUSED(mbuf_nbytes))
+			    size_t mbuf_nbytes)
 {
 	struct xnvme_queue_upcie *upcie_queue = (struct xnvme_queue_upcie *)ctx->async.queue;
 	struct xnvme_be_upcie_state *state = &xnvme_be_state(ctx->dev)->upcie_state;
@@ -234,9 +234,10 @@ xnvme_be_upcie_async_cmd_io(struct xnvme_cmd_ctx *ctx, void *dbuf, size_t dbuf_n
 	if (mbuf) {
 		struct dmamem *mdmem = xnvme_be_upcie_dmem_of(state->dmem, mbuf);
 
-		cmd->mptr = dmamem_va_to_iova(mdmem, mbuf);
-		if ((DMAMEM_XLATE_LUT == mdmem->translator) && !cmd->mptr) {
-			XNVME_DEBUG("FAILED: mbuf(%p) is not in a registered region", mbuf);
+		if (xnvme_be_upcie_mptr(mdmem, mbuf, mbuf_nbytes, &cmd->mptr)) {
+			XNVME_DEBUG("FAILED: mbuf(%p) of %zu bytes is not in one contiguous "
+				    "registration",
+				    mbuf, mbuf_nbytes);
 			nvme_request_free(upcie_queue->qpair.rpool, req->cid);
 			return -EINVAL;
 		}
@@ -255,8 +256,7 @@ xnvme_be_upcie_async_cmd_io(struct xnvme_cmd_ctx *ctx, void *dbuf, size_t dbuf_n
 
 int
 xnvme_be_upcie_async_cmd_iov(struct xnvme_cmd_ctx *ctx, struct iovec *dvec, size_t dvec_cnt,
-			     size_t XNVME_UNUSED(dvec_nbytes), void *mbuf,
-			     size_t XNVME_UNUSED(mbuf_nbytes))
+			     size_t XNVME_UNUSED(dvec_nbytes), void *mbuf, size_t mbuf_nbytes)
 {
 	struct xnvme_queue_upcie *upcie_queue = (struct xnvme_queue_upcie *)ctx->async.queue;
 	struct xnvme_be_upcie_state *state = &xnvme_be_state(ctx->dev)->upcie_state;
@@ -308,9 +308,10 @@ xnvme_be_upcie_async_cmd_iov(struct xnvme_cmd_ctx *ctx, struct iovec *dvec, size
 	if (mbuf) {
 		struct dmamem *mdmem = xnvme_be_upcie_dmem_of(state->dmem, mbuf);
 
-		cmd->mptr = dmamem_va_to_iova(mdmem, mbuf);
-		if ((DMAMEM_XLATE_LUT == mdmem->translator) && !cmd->mptr) {
-			XNVME_DEBUG("FAILED: mbuf(%p) is not in a registered region", mbuf);
+		if (xnvme_be_upcie_mptr(mdmem, mbuf, mbuf_nbytes, &cmd->mptr)) {
+			XNVME_DEBUG("FAILED: mbuf(%p) of %zu bytes is not in one contiguous "
+				    "registration",
+				    mbuf, mbuf_nbytes);
 			nvme_request_free(upcie_queue->qpair.rpool, req->cid);
 			return -EINVAL;
 		}

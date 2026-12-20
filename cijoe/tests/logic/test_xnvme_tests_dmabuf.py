@@ -59,6 +59,16 @@ def test_dmabuf_udmabuf_overlap(cijoe, device, be_opts, cli_args):
     assert not err, state.output()
 
 
+@xnvme_parametrize(labels=["meta_sep"], opts=["be"])
+def test_dmabuf_udmabuf_mptr(cijoe, device, be_opts, cli_args):
+    """-EINVAL for a metadata buffer that ends past a registered udmabuf"""
+
+    _skip_without_udmabuf(cijoe, be_opts)
+
+    err, state = cijoe.run(f"xnvme test dmabuf-udmabuf mptr {cli_args}")
+    assert not err, state.output()
+
+
 @xnvme_parametrize(labels=["pcie"], opts=["be"])
 def test_dmabuf_udmabuf_many(cijoe, device, be_opts, cli_args):
     """100 udmabufs registered at once, each read into"""
