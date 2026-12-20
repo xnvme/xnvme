@@ -15,9 +15,11 @@ from ..conftest import xnvme_parametrize
 from .qublk_session import (
     UBLK_NODE,
     UBLK_NVME,
+    answers_read,
     is_userspace_nvme,
     oncs,
     passes_nvme,
+    qublk_script,
     qublk_session,
     qublk_teardown,
     require_cuse,
@@ -93,6 +95,7 @@ def test_del_leftover(cijoe, device, be_opts, cli_args):
             "modprobe ublk_drv || echo MODPROBE-FAILED",
             f"if [ -b {UBLK_NODE} ]; then echo PREEXISTING-DEVICE; exit 1; fi",
             "log=$(mktemp)",
+            'trap "rm -f $log" EXIT',
             f"xnvme qublk serve {device['uri']} --be {be_opts['be']} --dev-id 0 > $log 2>&1 &",
             "pid=$!",
             f"for i in $(seq 1 50); do [ -b {UBLK_NODE} ] && break; sleep 0.2; done",
@@ -106,9 +109,11 @@ def test_del_leftover(cijoe, device, be_opts, cli_args):
             # exit waits for the thread, the thread waits for the read, and
             # udev's probe waits for the disk: D state until the guest is
             # rebooted. Wait for udev, whose probe queues behind the scan,
-            # and open the node once ourselves before pulling the plug.
+            # and read from the node once ourselves before sending SIGKILL:
+            # an open of the node returns only after the scan. A server that
+            # completes no read is not killed; see answers_read().
             "udevadm settle --timeout=10 || true",
-            f"blockdev --getsize64 {UBLK_NODE} > /dev/null",
+            *answers_read(UBLK_NODE),
             "kill -KILL $pid",
             "wait $pid 2>/dev/null",
             # The control-side device outlives the killed server; 'del' must
@@ -120,12 +125,106 @@ def test_del_leftover(cijoe, device, be_opts, cli_args):
             # A nonexistent identifier must fail rather than report success
             "if xnvme qublk del --dev-id 999; then echo DEL-BOGUS-ID-PASSED; rc=1; fi",
             "cat $log",
-            "rm -f $log",
             "exit $rc",
         ]
     )
     err, state = cijoe.run(f"bash -c '{script}'")
     assert not err, state.output()
+
+
+def test_session_signals_only_without_node(cijoe):
+    """
+    qublk_script() signals a server that is not ready only when its node is absent
+
+    The server is a stub 'xnvme' that creates the node, or not, as a symbolic link to a
+    block-device, and the CUSE char-device of the readiness wait never appears. A shell
+    function in place of 'kill' records the signals the session sends.
+    """
+
+    def session(creates_node):
+        script = qublk_script(
+            "stub", "stub", "", ["true"], node="$dir/node", nvme="$dir/nvme"
+        )
+        return [
+            "rm -f $dir/node $dir/kills",
+            f"echo {creates_node} > $dir/creates",
+            "(",
+            script,
+            ")",
+            "builtin kill $(cat $dir/stub.pid)",
+        ]
+
+    stub = "\n".join(
+        [
+            "#!/bin/sh",
+            "dir=$(dirname $0)",
+            'if [ "$(cat $dir/creates)" = 1 ]; then ln -s $(cat $dir/blk) $dir/node; fi',
+            "echo $$ > $dir/stub.pid",
+            "exec sleep 60",
+        ]
+    )
+    script = "\n".join(
+        [
+            "set -u",
+            "dir=$(mktemp -d)",
+            "find /dev -maxdepth 1 -type b | head -n 1 > $dir/blk",
+            "[ -s $dir/blk ] || { echo NO-BLOCK-DEVICE; exit 1; }",
+            f"printf '%s\\n' '{stub}' > $dir/xnvme",
+            "chmod +x $dir/xnvme",
+            "PATH=$dir:$PATH",
+            'kill() { echo "$*" >> $dir/kills; builtin kill "$@"; }',
+            "rc=0",
+            *session(1),
+            "if grep -q -- -INT $dir/kills 2>/dev/null; then echo SIGNALLED-PRESENT; rc=1; fi",
+            *session(0),
+            "grep -q -- -INT $dir/kills || { echo SPARED-ABSENT; rc=1; }",
+            "rm -r $dir",
+            "exit $rc",
+        ]
+    )
+    escaped = script.replace("'", "'\\''")
+    err, state = cijoe.run(f"bash -c '{escaped}'")
+    assert not err, state.output()
+    assert state.output().count("MISSING-DEVICE-OR-NVME") == 2, state.output()
+
+
+def test_session_ends_on_unanswered_read(cijoe):
+    """
+    answers_read() ends the session when the read does not complete, and only then
+
+    The reader that does not complete is a dd on a FIFO without a writer, so the case
+    needs no ublk device that stalls; such a device cannot be torn down again.
+    """
+
+    script = "\n".join(
+        [
+            "set -u",
+            "dir=$(mktemp -d)",
+            "log=$dir/log",
+            ": > $log",
+            "mkfifo $dir/stalls",
+            "head -c 4096 /dev/zero > $dir/answers",
+            "rc=0",
+            "(",
+            *answers_read("$dir/stalls", ticks=5),
+            ")",
+            "[ $? -eq 1 ] || { echo STALL-NOT-REPORTED; rc=1; }",
+            # The lines of answers_read() print $log and must not remove it
+            "[ -f $log ] || { echo LOG-REMOVED; rc=1; }",
+            # A writer lets the open of the reader return, and its close ends the read;
+            # opened read-write, the FIFO does not block where the reader is gone
+            ": <> $dir/stalls",
+            "(",
+            *answers_read("$dir/answers", ticks=25),
+            ")",
+            "[ $? -eq 0 ] || { echo ANSWER-NOT-SEEN; rc=1; }",
+            "rm -r $dir",
+            "exit $rc",
+        ]
+    )
+    err, state = cijoe.run(f"bash -c '{script}'")
+    assert not err, state.output()
+    assert state.output().count("UNANSWERED-READ") == 1, state.output()
 
 
 def _reject_at_setup(cijoe, device, be_opts, phrase, uri=None, args=""):
