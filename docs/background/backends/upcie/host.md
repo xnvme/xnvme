@@ -35,10 +35,14 @@ IOMMU's aperture, typically 48 bits, and stay clear of the device-memory window
 (see `XNVME_UPCIE_IOVA_BASE`).
 
 Where the heap does not fit there, as behind an IOMMU of 39 bits, it is mapped
-at 4 GiB instead, and nothing can be registered. Setting
-`XNVME_UPCIE_HOST_IOVA_BASE` maps it at the IOVA given, with the same
-consequence. That suits a process that registers nothing, behind an IOMMU whose
-page table grows deeper with the highest IOVA mapped, as an AMD IOMMU's does:
+at 4 GiB instead, and nothing can be registered. Through iommufd, the heap
+moves only while no controller is open; a later controller behind such an
+IOMMU, opened while the heap is at its address, fails with `EADDRINUSE`.
+Through type1, the heap is mapped once, when the first controller attaches,
+and does not move afterwards. Setting `XNVME_UPCIE_HOST_IOVA_BASE` maps it at
+the IOVA given, and then nothing can be registered either. That suits a
+process that registers nothing, behind an IOMMU whose page table grows deeper
+with the highest IOVA mapped, as an AMD IOMMU's does:
 
 ```bash
 XNVME_UPCIE_HOST_IOVA_BASE=0x100000000  # 4 GiB
