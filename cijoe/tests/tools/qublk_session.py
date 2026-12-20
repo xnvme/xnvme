@@ -18,6 +18,10 @@ runs a payload against it, and tears it down with SIGINT.
 
 * is_userspace_nvme(be): whether qublk serves the CUSE ioctl mimic on 'be' at all
 
+* reject_at_setup(cijoe, device, be_opts, phrase): expect 'xnvme qublk serve' to fail at setup
+
+* is_gpu_be(be): whether qublk fails on 'be' for allocating GPU memory
+
 * passes_nvme(be_opts): whether the combination carries NVMe commands to the device
 
 * oncs(cijoe, uri, be_opts): whether the controller lists Dataset Management and
@@ -85,6 +89,49 @@ def require_cuse(cijoe):
     err, _ = cijoe.run("test -c /dev/cuse")
     if err:
         pytest.skip("qublk's CUSE mimic requires /dev/cuse (modprobe cuse)")
+
+
+GPU_RUNTIMES = ("cuda", "hip", "opencl")
+
+
+def is_gpu_be(be):
+    """Whether 'be' is named after a GPU runtime; qublk fails on such a backend"""
+
+    return any(runtime in be for runtime in GPU_RUNTIMES)
+
+
+def reject_at_setup(cijoe, device, be_opts, phrase, uri=None, args=""):
+    """Run 'xnvme qublk serve' where it must fail at setup; expect 'phrase' in its output"""
+
+    # The error comes before ADD_DEV, so a correct qublk exits on its own
+    # and the session need not wait for a device. A qublk that wrongly went
+    # on to serve is not signalled: on a GPU backend it may not complete
+    # reads, and a signal then hangs it until reboot; see answers_read()
+    script = "\n".join(
+        [
+            "set -u",
+            "modprobe ublk_drv || echo MODPROBE-FAILED",
+            f"if [ -b {UBLK_NODE} ]; then echo PREEXISTING-DEVICE; exit 1; fi",
+            "log=$(mktemp)",
+            'trap "rm -f $log" EXIT',
+            f"xnvme qublk serve {uri or device['uri']} "
+            f"--be {be_opts['be']} --dev-id 0 {args} < /dev/null > $log 2>&1 &",
+            "pid=$!",
+            "for i in $(seq 1 50); do kill -0 $pid 2>/dev/null || break; sleep 0.2; done",
+            "if kill -0 $pid 2>/dev/null; then echo SERVE-TIMED-OUT; cat $log; exit 1; fi",
+            "wait $pid",
+            "rc=$?",
+            "if [ $rc -eq 0 ]; then echo SERVE-PASSED; rc=1; else rc=0; fi",
+            f'grep -q "{phrase}" $log || {{ echo MISSING-REJECTION; rc=1; }}',
+            f"if [ -b {UBLK_NODE} ]; then echo LEFTOVER-DEVICE; rc=1; fi",
+            "cat $log",
+            "exit $rc",
+        ]
+    )
+    # As in qublk_session(): a quoted URI must survive the outer quoting
+    escaped = script.replace("'", "'\\''")
+    err, state = cijoe.run(f"bash -c '{escaped}'")
+    assert not err, state.output()
 
 
 def is_userspace_nvme(be):

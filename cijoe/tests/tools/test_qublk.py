@@ -22,6 +22,7 @@ from .qublk_session import (
     qublk_script,
     qublk_session,
     qublk_teardown,
+    reject_at_setup,
     require_cuse,
     require_ublk,
 )
@@ -227,37 +228,6 @@ def test_session_ends_on_unanswered_read(cijoe):
     assert state.output().count("UNANSWERED-READ") == 1, state.output()
 
 
-def _reject_at_setup(cijoe, device, be_opts, phrase, uri=None, args=""):
-    """Run 'xnvme qublk serve' on a namespace it must refuse; expect 'phrase' in its output"""
-
-    # The rejection comes before ADD_DEV, so a correct qublk exits on its own
-    # and the session need not wait for a device; the timeout only bounds a
-    # qublk that wrongly went on to serve, and SIGINT lets it tear down
-    script = "\n".join(
-        [
-            "set -u",
-            "modprobe ublk_drv || echo MODPROBE-FAILED",
-            f"if [ -b {UBLK_NODE} ]; then echo PREEXISTING-DEVICE; exit 1; fi",
-            "log=$(mktemp)",
-            f"timeout -s INT 10 xnvme qublk serve {uri or device['uri']} "
-            f"--be {be_opts['be']} --dev-id 0 {args} > $log 2>&1",
-            "rc=$?",
-            "if [ $rc -eq 0 ]; then echo SERVE-PASSED; rc=1; "
-            "elif [ $rc -eq 124 ]; then echo SERVE-TIMED-OUT; rc=1; "
-            "else rc=0; fi",
-            f'grep -q "{phrase}" $log || {{ echo MISSING-REJECTION; rc=1; }}',
-            f"if [ -b {UBLK_NODE} ]; then echo LEFTOVER-DEVICE; rc=1; fi",
-            "cat $log",
-            "rm -f $log",
-            "exit $rc",
-        ]
-    )
-    # As in qublk_session(): a quoted URI must survive the outer quoting
-    escaped = script.replace("'", "'\\''")
-    err, state = cijoe.run(f"bash -c '{escaped}'")
-    assert not err, state.output()
-
-
 @xnvme_parametrize(labels=["zns"], opts=["be"])
 def test_reject_zoned(cijoe, device, be_opts, cli_args):
     """A zoned namespace is refused at setup on non-passthru backends; see test_qublk_zoned.py"""
@@ -268,7 +238,7 @@ def test_reject_zoned(cijoe, device, be_opts, cli_args):
             "namespace; covered by test_qublk_zoned.py"
         )
 
-    _reject_at_setup(cijoe, device, be_opts, "zoned (ZNS)")
+    reject_at_setup(cijoe, device, be_opts, "zoned (ZNS)")
 
 
 # The name must contain "kv": test IDs carry no device labels (see paramid in
@@ -280,7 +250,18 @@ def test_reject_zoned(cijoe, device, be_opts, cli_args):
 def test_reject_kvs(cijoe, device, be_opts, cli_args):
     """A key-value namespace is refused at setup; no block-device is served"""
 
-    _reject_at_setup(cijoe, device, be_opts, "namespace is key-value")
+    reject_at_setup(cijoe, device, be_opts, "namespace is key-value")
+
+
+def test_reject_gpu_backend_before_open(cijoe):
+    """A GPU backend given with --be is refused before qublk opens a device"""
+
+    # No controller answers at this address, so a qublk that opens the device
+    # first fails without printing the rejection
+    for be in ("upcie-cuda", "upcie-hip"):
+        reject_at_setup(
+            cijoe, {"uri": "0000:ff:1f.7"}, {"be": be}, "allocates GPU memory"
+        )
 
 
 @xnvme_parametrize(labels=["nvm"], opts=["be"])
@@ -448,7 +429,7 @@ def test_run_all_namespaces(cijoe, device, be_opts, cli_args):
 def test_reject_all_namespaces_uri_nsid(cijoe, device, be_opts, cli_args):
     """--all-namespaces with a URI naming its namespace is refused at setup"""
 
-    _reject_at_setup(
+    reject_at_setup(
         cijoe,
         device,
         be_opts,

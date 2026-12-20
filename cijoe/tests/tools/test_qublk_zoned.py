@@ -11,6 +11,7 @@ import pytest
 from ..conftest import xnvme_parametrize
 from .qublk_session import (
     UBLK_NODE,
+    is_gpu_be,
     passes_nvme,
     qublk_session,
     qublk_teardown,
@@ -50,7 +51,8 @@ RESET_ALL = f"blkzone reset {UBLK_NODE}"
 def qublk_zoned_cleanup(cijoe, device, be_opts, cli_args):
     """Skip non-passthru combinations; leave no mount or device behind and all zones reset"""
 
-    if not passes_nvme(be_opts):
+    # qublk fails on a backend of a GPU runtime before the zoned check; see conftest.py
+    if not passes_nvme(be_opts) and not is_gpu_be(be_opts["be"]):
         pytest.skip(
             f"[be={be_opts['be']}] does not pass NVMe commands through; qublk refuses "
             "a zoned namespace on it, see test_qublk.py::test_reject_zoned"
