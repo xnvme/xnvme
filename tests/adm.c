@@ -18,7 +18,7 @@ _sub_idfy(struct xnvme_cli *cli, uint8_t cns, uint16_t cntid, uint8_t nsid, uint
 {
 	struct xnvme_dev *dev = cli->args.dev;
 	struct xnvme_cmd_ctx ctx = {0};
-	union xnvme_spec_idfy *dbuf = NULL;
+	union xnvme_spec_idfy *dbuf = NULL, *host = NULL;
 	size_t dbuf_nbytes = sizeof(*dbuf);
 	int err;
 
@@ -48,17 +48,30 @@ _sub_idfy(struct xnvme_cli *cli, uint8_t cns, uint16_t cntid, uint8_t nsid, uint
 		goto exit;
 	}
 
+	// Printed and dumped from host memory: the CPU cannot access the buffers of a GPU backend
+	host = malloc(dbuf_nbytes);
+	if (!host) {
+		err = -errno;
+		xnvme_cli_perr("malloc()", err);
+		goto exit;
+	}
+	err = xnvme_buf_memcpy(host, dbuf, dbuf_nbytes);
+	if (err) {
+		xnvme_cli_perr("xnvme_buf_memcpy()", err);
+		goto exit;
+	}
+
 	switch (cns) {
 	case XNVME_SPEC_IDFY_NS:
-		xnvme_spec_idfy_ns_pr(&dbuf->ns, XNVME_PR_DEF);
+		xnvme_spec_idfy_ns_pr(&host->ns, XNVME_PR_DEF);
 		break;
 
 	case XNVME_SPEC_IDFY_CTRLR:
-		xnvme_spec_idfy_ctrlr_pr(&dbuf->ctrlr, XNVME_PR_DEF);
+		xnvme_spec_idfy_ctrlr_pr(&host->ctrlr, XNVME_PR_DEF);
 		break;
 
 	case XNVME_SPEC_IDFY_IOCS:
-		xnvme_spec_idfy_cs_pr(&dbuf->cs, XNVME_PR_DEF);
+		xnvme_spec_idfy_cs_pr(&host->cs, XNVME_PR_DEF);
 		break;
 
 	default:
@@ -71,13 +84,14 @@ _sub_idfy(struct xnvme_cli *cli, uint8_t cns, uint16_t cntid, uint8_t nsid, uint
 
 	if (cli->args.data_output) {
 		xnvme_cli_pinf("Dumping to: '%s'", cli->args.data_output);
-		err = xnvme_buf_to_file((char *)dbuf, dbuf_nbytes, cli->args.data_output);
+		err = xnvme_buf_to_file((char *)host, dbuf_nbytes, cli->args.data_output);
 		if (err) {
 			xnvme_cli_perr("xnvme_buf_to_file()", err);
 		}
 	}
 
 exit:
+	free(host);
 	xnvme_buf_free(dev, dbuf);
 
 	return err;
