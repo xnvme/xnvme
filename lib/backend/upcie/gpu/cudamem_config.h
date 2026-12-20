@@ -9,10 +9,11 @@
  * construction and NVMe alignment) and the GPU device page size (the dma-buf
  * page granularity for memory allocated via cuMemAlloc).
  *
- * It also stashes the total device memory and BAR1 size, both used by
- * downstream consumers: device_memsize sizes the cudamem_mapping_registry
- * LUT, and bar1_size is verified to be at least as large as device_memsize at
- * init time (a precondition for PCIe P2P DMA against arbitrary device pages).
+ * It also stashes the total device memory and BAR1 size: device_memsize sizes
+ * the cudamem_mapping_registry LUT. Device memory reaches a PCIe device through
+ * BAR1, so bar1_size bounds how much of it can be registered at once. A BAR1
+ * smaller than the device memory is accepted, and opening a device with a
+ * device heap larger than BAR1 then fails with -ENOMEM.
  *
  * Caveat: Single-GPU usage
  * ------------------------
@@ -157,10 +158,9 @@ cudamem_config_init(struct cudamem_config *config, int gpu_id)
 	}
 
 	if (config->bar1_size < config->device_memsize) {
-		UPCIE_DEBUG("FAILED: BAR1(%zu) < device_memsize(%zu); enable resizable BAR in "
-			    "firmware",
+		UPCIE_DEBUG("INFO: BAR1(%zu) < device_memsize(%zu); at most BAR1 of device "
+			    "memory can be registered at once",
 			    config->bar1_size, config->device_memsize);
-		return -EOPNOTSUPP;
 	}
 
 	prop.type          = CU_MEM_ALLOCATION_TYPE_PINNED;
