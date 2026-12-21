@@ -1,0 +1,40 @@
+---
+doc: |
+  Test the upcie backend behind an IOMMU with 39 address bits
+
+  The heap of the upcie backend lies above 2^39, so the backend maps the heap
+  at the host IOVA base instead. Memory cannot be registered with the heap
+  there, so the tests that register memory are deselected.
+
+steps:
+- name: facts
+  uses: core.facts_gather
+
+- name: enumerate
+  run: |
+    which xnvme && xnvme enum || true
+    for d in /sys/class/nvme/nvme*; do echo "$(basename $d): $(cat $d/address) $(cat $d/serial)"; done
+
+# Fail unless the controllers are behind iommufd and a 39-bit IOMMU, so that
+# the tests below cannot pass on a guest where the backend uses type1 or the
+# IOMMU maps the heap where it lies. The backend opens a controller through
+# iommufd where /dev/iommu exists and the controller has an entry in vfio-dev,
+# and through type1 otherwise; the open through iommufd fails on a kernel
+# without CONFIG_VFIO_DEVICE_CDEV. VT-d CAP_REG bits 21:16 hold the maximum
+# guest address width minus one.
+- name: iommu
+  run: |
+    test -c /dev/iommu
+    grep -qx CONFIG_VFIO_DEVICE_CDEV=y /boot/config-$(uname -r)
+    cat /sys/class/iommu/dmar*/intel-iommu/cap
+    for cap in /sys/class/iommu/dmar*/intel-iommu/cap; do test $(( ((0x$(cat $cap) >> 16) & 0x3f) + 1 )) -eq 39 || exit 1; done
+
+- name: hugepages
+  uses: linux_setup_hugepages
+
+- name: test_upcie
+  uses: core.testrunner
+  with:
+    args: '-k "upcie and not (test_deprecated_mem or test_mem_map_unmap or test_register_counted or test_register_read)" tests
+      --timeout=1800 --timeout-method=thread'
+    random_order: false
