@@ -39,7 +39,7 @@ system_args.kwa = {cpu = "host", smp = 4, m = "6G", accel = "kvm"}
 # Raw arguments: passed without modification to qemu-system-{arch}
 system_args.raw = """\
 -M "type=q35,kernel_irqchip=split" \
--device "intel-iommu,pt=on,intremap=on,caching-mode=on" \
+-device "intel-iommu,intremap=on,caching-mode=on" \
 """
 
 # Managed arguments: expands into longer incantations
