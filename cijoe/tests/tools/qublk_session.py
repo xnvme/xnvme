@@ -6,7 +6,10 @@ qublk is a blocking daemon; it serves a ublk block-device until signalled. Exerc
 therefore cannot be done by running a command and inspecting its status, the way the
 one-shot command-line tools are tested. Instead, each test-case runs a single shell
 session which launches qublk in the background, waits for the block-device to appear,
-runs a payload against it, and tears it down with SIGINT.
+runs a payload against it, and tears it down with SIGTERM. Not SIGINT: a background job
+of a non-interactive shell starts with SIGINT ignored, and qublk blocks SIGINT and
+SIGTERM for sigwait() only after it has opened the device, so a SIGINT sent while
+qublk still opens the device is discarded and qublk goes on to serve.
 
 * qublk_session(cijoe, uri, be, payload, ...): run 'payload' against a served device
 
@@ -264,12 +267,19 @@ def qublk_script(uri, be, args, payload, node=UBLK_NODE, nvme=None, mountpoint=N
                 "  >", " >"
             ),
             "pid=$!",
+            # The next test-case must not find this server still running
+            "stop_server() {",
+            "kill -TERM $pid 2>/dev/null",
+            f"for i in $(seq 1 {DEFAULT_TIMEOUT_TICKS}); "
+            "do kill -0 $pid 2>/dev/null || break; sleep 0.2; done",
+            "if kill -0 $pid 2>/dev/null; then echo SERVER-STILL-RUNNING; fi",
+            "}",
             f"for i in $(seq 1 {DEFAULT_TIMEOUT_TICKS}); "
             f"do {ready_test} && break; sleep 0.2; done",
             # A server whose node exists may not answer a read; qublk_teardown()
             # decides whether it gets a signal
             f"if ! {{ {ready_test}; }}; then echo {missing_msg}; cat $log; "
-            f"[ -b {node} ] || kill -INT $pid 2>/dev/null; exit 1; fi",
+            f"[ -b {node} ] || stop_server; exit 1; fi",
             # A payload on a server that completes no read never returns
             *answers_read(node),
             "(",
@@ -278,7 +288,7 @@ def qublk_script(uri, be, args, payload, node=UBLK_NODE, nvme=None, mountpoint=N
             ")",
             "rc=$?",
             *(umount if mountpoint else []),
-            "kill -INT $pid 2>/dev/null",
+            "kill -TERM $pid 2>/dev/null",
             "wait $pid",
             f"if [ -b {node} ]; then echo LEFTOVER-DEVICE; rc=1; fi",
             "cat $log",
@@ -326,5 +336,5 @@ def qublk_teardown(cijoe, mountpoint=None, node=UBLK_NODE):
             returncode=1,
         )
 
-    cijoe.run("pkill -INT -x xnvme-qublk || true")
+    cijoe.run("pkill -TERM -x xnvme-qublk || true")
     cijoe.run(f"for i in $(seq 1 25); do [ -b {node} ] || break; sleep 0.2; done")

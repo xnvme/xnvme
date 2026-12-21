@@ -101,7 +101,7 @@ def test_del_leftover(cijoe, device, be_opts, cli_args):
             "pid=$!",
             f"for i in $(seq 1 50); do [ -b {UBLK_NODE} ] && break; sleep 0.2; done",
             f"if [ ! -b {UBLK_NODE} ]; then echo MISSING-DEVICE; cat $log; "
-            "kill -INT $pid 2>/dev/null; exit 1; fi",
+            "kill -TERM $pid 2>/dev/null; exit 1; fi",
             # The node exists before the kernel is done with the new disk:
             # add_disk() creates it and then reads its partition table, and
             # that read goes through the ublk queue from the server's own
@@ -139,7 +139,9 @@ def test_session_signals_only_without_node(cijoe):
 
     The server is a stub 'xnvme' that creates the node, or not, as a symbolic link to a
     block-device, and the CUSE char-device of the readiness wait never appears. A shell
-    function in place of 'kill' records the signals the session sends.
+    function in place of 'kill' records the signals the session sends. The stub inherits
+    the dispositions qublk gets, and a signalled stub must have exited when the session
+    ends.
     """
 
     def session(creates_node):
@@ -152,7 +154,6 @@ def test_session_signals_only_without_node(cijoe):
             "(",
             script,
             ")",
-            "builtin kill $(cat $dir/stub.pid)",
         ]
 
     stub = "\n".join(
@@ -176,9 +177,13 @@ def test_session_signals_only_without_node(cijoe):
             'kill() { echo "$*" >> $dir/kills; builtin kill "$@"; }',
             "rc=0",
             *session(1),
-            "if grep -q -- -INT $dir/kills 2>/dev/null; then echo SIGNALLED-PRESENT; rc=1; fi",
+            "if [ -s $dir/kills ]; then echo SIGNALLED-PRESENT; rc=1; fi",
+            "builtin kill -KILL $(cat $dir/stub.pid)",
             *session(0),
-            "grep -q -- -INT $dir/kills || { echo SPARED-ABSENT; rc=1; }",
+            "[ -s $dir/kills ] || { echo SPARED-ABSENT; rc=1; }",
+            "if builtin kill -0 $(cat $dir/stub.pid) 2>/dev/null; then",
+            "echo LEFT-RUNNING; rc=1; builtin kill -KILL $(cat $dir/stub.pid)",
+            "fi",
             "rm -r $dir",
             "exit $rc",
         ]
