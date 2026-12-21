@@ -29,11 +29,14 @@ ZONE_COND_CLOSED = 4
 ZONE_COND_FULL = 14
 
 # Shell helpers: 'zinfo <sector>' prints the zone there as "start len cap wptr cond" in
-# decimal; 'zexpect <sector> <want>' fails the payload if that differs from <want>
+# decimal; 'zexpect <sector> <want>' fails the payload if that differs from <want>. The
+# blkzone of util-linux 2.42 prints the write pointer of a full zone as N/A, where older
+# versions print the zone length, so zinfo prints the zone length for N/A
 ZONE_HELPERS = [
     "zinfo() {",
     f"  blkzone report -o $1 -c 1 {UBLK_NODE} | sed 's/,//g; s/zcond:/zcond: /' |",
     "  { read -r _ s _ l _ c _ w _ _ _ cond _;",
+    '    [ "$w" = "N/A" ] && w=$l;',
     '    echo "$((s)) $((l)) $((c)) $((w)) ${cond%%(*}"; }',
     "}",
     "zexpect() {",
