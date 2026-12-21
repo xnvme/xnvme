@@ -777,6 +777,8 @@ xnvme_be_upcie_ctrlr_init(struct xnvme_dev *dev)
 	return ctrlr;
 
 failed:
+	/* The teardown talks to this process's own server, whose socket calls set errno */
+	err = errno;
 	if (ctrlr) {
 		/* Only the served path maps BAR0 into ctrlr; a direct open maps it in ctrl */
 		xnvme_be_upcie_ipc_client_bar0_unmap(ctrlr);
@@ -791,6 +793,7 @@ failed:
 	if (g_ctrlr_count == 0) {
 		_rte_term();
 	}
+	errno = err;
 
 	return NULL;
 }
