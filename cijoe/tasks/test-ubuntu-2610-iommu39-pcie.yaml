@@ -3,8 +3,7 @@ doc: |
   Test the upcie backend behind an IOMMU with 39 address bits
 
   The heap of the upcie backend lies above 2^39, so the backend maps the heap
-  at the host IOVA base instead. Memory cannot be registered with the heap
-  there, so the tests that register memory are deselected.
+  at the host IOVA base instead.
 
 steps:
 - name: facts
@@ -35,6 +34,5 @@ steps:
 - name: test_upcie
   uses: core.testrunner
   with:
-    args: '-k "upcie and not (test_deprecated_mem or test_mem_map_unmap or test_register_counted or test_register_read)" tests
-      --timeout=1800 --timeout-method=thread'
+    args: '-k "upcie" tests --timeout=1800 --timeout-method=thread'
     random_order: false
