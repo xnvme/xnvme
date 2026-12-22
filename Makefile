@@ -171,7 +171,9 @@ DEVENV_IMAGE ?= ghcr.io/refenv/systems-devenv/host:v0.21.0
 DEVENV_ENGINE ?= docker
 DEVENV_NAME ?= systems-devenv-$(notdir $(CURDIR))
 DEVENV_HOME ?= $(CURDIR)/.devenv
-DEVENV_CACHE ?= $(HOME)/.cache/systems-devenv
+# A directory per systems-devenv version: the guest images of two versions have the same name,
+# and a newer one would replace an image that a guest of the older version runs on
+DEVENV_CACHE ?= $(HOME)/.cache/systems-devenv/$(lastword $(subst :, ,$(DEVENV_IMAGE)))
 # Rootless Podman drops the user's supplementary groups, among them the group of /dev/kvm,
 # unless told to keep them; Docker has no such option
 DEVENV_ROOTLESS ?= $(shell $(DEVENV_ENGINE) info --format '{{.Host.Security.Rootless}}' 2>/dev/null)
