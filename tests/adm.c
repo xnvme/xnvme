@@ -588,9 +588,8 @@ sub_gfeat(struct xnvme_cli *cli)
 	uint32_t cdw11 = cli->args.cdw[11];
 	void *dbuf = NULL;
 	size_t dbuf_nbytes = cli->args.data_nbytes;
+	uint32_t cdw0 = 0;
 	int err;
-
-	xnvme_dev_get_cmd_ctx(dev, &ctx);
 
 	if (!cli->given[XNVME_CLI_OPT_NSID]) {
 		nsid = xnvme_dev_get_nsid(cli->args.dev);
@@ -613,15 +612,27 @@ sub_gfeat(struct xnvme_cli *cli)
 
 	xnvme_cli_pinf("cmd_gfeat: {nsid: 0x%x, fid: 0x%x, sel: 0x%x}", nsid, fid, sel);
 
-	xnvme_prep_adm_gfeat(&ctx, nsid, fid, sel);
-	ctx.cmd.gfeat.cdw11 = cdw11;
+	// With --count, every answer must equal the first
+	for (uint64_t i = 0; i < (cli->args.count ? cli->args.count : 1); ++i) {
+		xnvme_dev_get_cmd_ctx(dev, &ctx);
+		xnvme_prep_adm_gfeat(&ctx, nsid, fid, sel);
+		ctx.cmd.gfeat.cdw11 = cdw11;
 
-	err = xnvme_cmd_pass_admin(&ctx, dbuf, dbuf_nbytes, NULL, 0x0);
-	if (err || xnvme_cmd_ctx_cpl_status(&ctx)) {
-		xnvme_cli_perr("xnvme_cmd_pass_admin()", err);
-		xnvme_cmd_ctx_pr(&ctx, XNVME_PR_DEF);
-		err = err ? err : -EIO;
-		goto exit;
+		err = xnvme_cmd_pass_admin(&ctx, dbuf, dbuf_nbytes, NULL, 0x0);
+		if (err || xnvme_cmd_ctx_cpl_status(&ctx)) {
+			xnvme_cli_perr("xnvme_cmd_pass_admin()", err);
+			xnvme_cmd_ctx_pr(&ctx, XNVME_PR_DEF);
+			err = err ? err : -EIO;
+			goto exit;
+		}
+		if (!i) {
+			cdw0 = ctx.cpl.cdw0;
+		} else if (ctx.cpl.cdw0 != cdw0) {
+			xnvme_cli_pinf("FAILED: command %" PRIu64 " answered 0x%x, the first 0x%x",
+				       i, ctx.cpl.cdw0, cdw0);
+			err = -EIO;
+			goto exit;
+		}
 	}
 
 	{
@@ -1270,6 +1281,7 @@ static struct xnvme_cli_sub g_subs[] = {
 			{XNVME_CLI_OPT_CDW11, XNVME_CLI_LOPT},
 			{XNVME_CLI_OPT_DATA_OUTPUT, XNVME_CLI_LOPT},
 			{XNVME_CLI_OPT_DATA_NBYTES, XNVME_CLI_LOPT},
+			{XNVME_CLI_OPT_COUNT, XNVME_CLI_LOPT},
 
 			XNVME_CLI_ADMIN_OPTS,
 		},
