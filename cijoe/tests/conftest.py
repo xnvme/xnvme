@@ -60,7 +60,11 @@ def get_homi_id():
 
 def skip_if_gpu_doorbells_unsupported(err, state):
     """Skip when xnvme_hip_queue_create() returned -ENOTSUP, which it does where the
-    GPU driver does not register the doorbell page of the controller's BAR0"""
+    GPU driver does not register the doorbell page of the controller's BAR0
+
+    Fail instead where the configuration sets xnvme.gpu.doorbells_registered, as
+    the GPU driver of that machine registers the doorbell page.
+    """
 
     output = state.output()
     if (
@@ -68,6 +72,10 @@ def skip_if_gpu_doorbells_unsupported(err, state):
         and "xnvme_hip_queue_create()" in output
         and "Operation not supported" in output
     ):
+        if pytest.cijoe_instance.getconf("xnvme.gpu.doorbells_registered", False):
+            pytest.fail(
+                "xnvme_hip_queue_create() returned -ENOTSUP for the doorbell page"
+            )
         pytest.skip(reason="The GPU driver does not register the doorbell page")
 
 
