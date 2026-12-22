@@ -122,43 +122,91 @@ nvme_qpair_info_init(struct nvme_qpair_info *info, uint64_t cap, uint32_t cc, ui
 	return 0;
 }
 
+#define NVME_QPAIR_SPIN_NS 1000000 ///< Time a wait polls without sleeping, then 100 us per poll
+
+static inline uint64_t
+nvme_qpair_now_ns(void)
+{
+	struct timespec ts;
+
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+
+	return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
+}
+
+/**
+ * Take the next completion if the controller has posted it, and inform the controller via qp->cqdb
+ *
+ * @return 0 when a completion was taken into cpl, -EAGAIN when none is posted.
+ */
+static inline int
+nvme_qpair_poll_cpl(struct nvme_qpair *qp, struct nvme_completion *cpl)
+{
+	struct nvme_completion *cqe = &((struct nvme_completion *)qp->cq)[qp->head];
+
+	if ((cqe->cid == 0xFFFF) || ((cqe->status & 0x1) != qp->phase)) {
+		return -EAGAIN;
+	}
+
+	// Read the rest of the entry only after the load that saw its phase
+	dma_rmb();
+	*cpl = *cqe;
+
+	// Advance CQ head and toggle phase if wrapping
+	qp->head++;
+	if (qp->head == qp->depth) {
+		qp->head = 0;
+		qp->phase ^= 1;
+	}
+
+	mmio_write32(qp->cqdb, 0, qp->head);
+
+	return 0;
+}
+
+/**
+ * Called after a poll that found no completion, by a wait that started at start_ns
+ *
+ * @return 0 when the wait goes on, -EAGAIN when deadline_ns has passed.
+ */
+static inline int
+nvme_qpair_wait_step(uint64_t start_ns, uint64_t deadline_ns)
+{
+	uint64_t now = nvme_qpair_now_ns();
+
+	if (now >= deadline_ns) {
+		return -EAGAIN;
+	}
+	if (now - start_ns >= NVME_QPAIR_SPIN_NS) {
+		usleep(100);
+	}
+
+	return 0;
+}
+
 /**
  * Reaps at most a single completion and informs the controller via qp->cqdb
  *
  * @param qp A queue-pair as represented by 'struct nvme_qp'
  * @param cpl Completion when one is reaped
- * @param timeout_ms Timeout in milliseconds
+ * @param timeout_ms Timeout in milliseconds, measured with CLOCK_MONOTONIC; with 0 the queue is
+ * polled once
  *
  * @return 0 when a completion was reaped into cpl, -EAGAIN when none arrived within timeout_ms.
  */
 static inline int
 nvme_qpair_reap_cpl(struct nvme_qpair *qp, int timeout_ms, struct nvme_completion *cpl)
 {
-	struct nvme_completion *cq = qp->cq;
+	uint64_t start    = nvme_qpair_now_ns();
+	uint64_t deadline = start + (uint64_t)timeout_ms * 1000000ULL;
 
-	for (int i = 0; i < timeout_ms; ++i) {
-		struct nvme_completion *cqe = &cq[qp->head];
-
-		if ((cqe->cid < 0xFFFF) && ((cqe->status & 0x1) == qp->phase)) {
-			// Read the rest of the entry only after the load that saw its phase
-			dma_rmb();
-			*cpl = *cqe;
-
-			// Advance CQ head and toggle phase if wrapping
-			qp->head++;
-			if (qp->head == qp->depth) {
-				qp->head = 0;
-				qp->phase ^= 1;
-			}
-
-			mmio_write32(qp->cqdb, 0, qp->head);
-			return 0;
+	while (nvme_qpair_poll_cpl(qp, cpl)) {
+		if (nvme_qpair_wait_step(start, deadline)) {
+			return -EAGAIN;
 		}
-
-		usleep(1000);
 	}
 
-	return -EAGAIN;
+	return 0;
 }
 
 /**
@@ -169,12 +217,9 @@ nvme_qpair_reap_cpl(struct nvme_qpair *qp, int timeout_ms, struct nvme_completio
  * dropped without one. Thus, no other command may be in flight on the queue while this
  * runs, except those that timed out and those whose completion qp->cpl_other takes.
  *
- * timeout_ms counts the polls that find no completion, as nvme_qpair_reap_cpl() does, so
- * each completion passed over can make the wait a little longer.
- *
  * @param qp A queue-pair as represented by 'struct nvme_qp'
  * @param cid The command identifier to wait for
- * @param timeout_ms Timeout in milliseconds
+ * @param timeout_ms Timeout in milliseconds, measured with CLOCK_MONOTONIC
  * @param cpl Completion when the one of cid is reaped; undefined on -EAGAIN
  *
  * @return 0 when the completion of cid was reaped into cpl, -EAGAIN when it did not arrive
@@ -184,9 +229,14 @@ static inline int
 nvme_qpair_reap_cid(struct nvme_qpair *qp, uint16_t cid, int timeout_ms,
 		    struct nvme_completion *cpl)
 {
-	for (int i = 0; i < timeout_ms;) {
-		if (nvme_qpair_reap_cpl(qp, 1, cpl)) {
-			++i;
+	uint64_t start    = nvme_qpair_now_ns();
+	uint64_t deadline = start + (uint64_t)timeout_ms * 1000000ULL;
+
+	for (;;) {
+		if (nvme_qpair_poll_cpl(qp, cpl)) {
+			if (nvme_qpair_wait_step(start, deadline)) {
+				return -EAGAIN;
+			}
 			continue;
 		}
 		if (cpl->cid == cid) {
@@ -206,8 +256,6 @@ nvme_qpair_reap_cid(struct nvme_qpair *qp, uint16_t cid, int timeout_ms,
 		UPCIE_DEBUG("Dropping the completion of cid(%u) waiting for cid(%u)", cpl->cid,
 			    cid);
 	}
-
-	return -EAGAIN;
 }
 
 /**
