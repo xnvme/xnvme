@@ -55,8 +55,9 @@ steps:
     random_order: false
 
 # Again as clients of a homi server, where the doorbell page is the server's,
-# HIP memory is registered through the server, and a queue in GPU memory must
-# fit a GPU page
+# HIP memory and a udmabuf inside it are registered through the server, and a
+# queue in GPU memory must fit a GPU page. Also a homi server that serves on
+# upcie-hip
 - name: test_hip_gpu_queues_homi
   uses: core.testrunner
   with:
@@ -69,27 +70,33 @@ steps:
       tests/tools/test_xnvmeperf.py::test_verify_gpu_p2p_cq_mirror
       tests/tools/test_xnvmeperf.py::test_hip_run_served_sq_past_a_gpu_page
       tests/logic/test_xnvme_tests_async_intf.py::test_init_io_term_p2p_cq_mirror
+      tests/logic/test_xnvme_tests_dmabuf.py::test_dmabuf_udmabuf_inside_hip
       tests/logic/test_xnvme_tests_map.py::test_hip_register_placement
+      tests/tools/test_homi_upcie_ipc.py::test_upcie_ipc_client_reconnects_once_a_server_returns
       --homi-id 42 --timeout=1800 --timeout-method=thread
     random_order: false
 
-# The buffers of upcie-hip in VRAM, on I/O that the CPU submits: buffer
-# allocation, HIP memory registered with xNVMe, the payload and metadata of
-# 'xnvme perf verify', the copies between VRAM and host memory of 'xnvme
-# cmd-*', xnvme-test-adm and the CUSE server, the comparison of upcie-hip with
-# a host backend, the deletion of a GPU-issued queue when its upcie-hip device
-# closes beside an upcie device, the memory of a GPU-issued queue whose deletion
-# failed, the release of the doorbells of a controller that upcie opened, and
-# the error of qublk for a GPU backend. '-k hip' keeps
-# the cases of upcie-hip and the cases that open upcie-hip as the second
-# backend.
+# The buffers of upcie-hip in VRAM, on I/O that the CPU submits: the buffer
+# helpers, HIP memory and host memory registered with xNVMe, the payload and
+# metadata of 'xnvme perf verify', the copies between VRAM and host memory of
+# 'xnvme cmd-*', xnvme-test-adm and the CUSE server, the comparison of
+# upcie-hip with a host backend, the deletion of a GPU-issued queue when its
+# upcie-hip device closes beside an upcie device, the memory of a GPU-issued
+# queue whose deletion failed, the release of the doorbells of a controller that
+# upcie opened, the error of qublk for a GPU backend, and the HIP runtime of
+# host-memory processes. '-k hip' keeps the cases of upcie-hip, the cases that
+# open upcie-hip as the second backend, and the tests of the HIP runtime on the
+# host-memory backends.
 - name: test_hip_buffers
   uses: core.testrunner
   with:
     args: >-
       -k hip
+      tests/logic/test_xnvme_tests_buf.py::test_buf_helpers
+      tests/logic/test_xnvme_tests_buf.py::test_buf_props
       tests/logic/test_xnvme_tests_buf.py::test_buf_alloc_free
       tests/logic/test_xnvme_tests_map.py::test_hip_register_packed
+      tests/tools/test_xnvmeperf.py::test_perf_buf_register_host
       tests/examples/test_xnvme_mem_map.py::test_hip_mem_map
       tests/tools/test_xnvmeperf.py::test_verify_gpu_payload
       tests/tools/test_xnvmeperf.py::test_verify_gpu_metadata
@@ -108,6 +115,7 @@ steps:
       tests/logic/test_xnvme_tests_dual_be.py::test_hip_queue_memory_kept_when_delete_fails
       tests/logic/test_xnvme_tests_dual_be.py::test_hip_doorbells_per_controller
       tests/tools/test_qublk.py::test_run_dd
+      tests/tools/test_hip_runtime_unused.py
       --timeout=1800 --timeout-method=thread
     random_order: false
 
