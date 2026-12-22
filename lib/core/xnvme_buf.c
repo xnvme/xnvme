@@ -322,6 +322,12 @@ xnvme_buf_xfer_probe(const void *vaddr)
 	return XNVME_BUF_XFER_CPU;
 }
 
+enum xnvme_buf_xfer
+xnvme_buf_xfer_probe_dmabuf(const void *vaddr, enum xnvme_mem_kind kind)
+{
+	return (kind == XNVME_MEM_KIND_HOST) ? XNVME_BUF_XFER_CPU : xnvme_buf_xfer_probe(vaddr);
+}
+
 int
 xnvme_buf_export_dmabuf(void *vaddr, enum xnvme_buf_xfer xfer, void **base, size_t *nbytes,
 			int *fd, uint64_t *offset)
