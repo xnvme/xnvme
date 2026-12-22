@@ -121,13 +121,17 @@ xnvme_hip_enqueue_at_i(struct xnvme_hip_queue *qp, union xnvme_cmd_sqe *cmd, uin
 
 /**
  * Advance the SQ tail by `increment` and ring the SQ doorbell
+ *
+ * The SQEs this thread wrote with xnvme_hip_enqueue_at_i() reach the controller before the
+ * doorbell. A thread that wrote an SQE for another thread to ring calls __threadfence_system()
+ * after its write, and before the barrier the two threads share.
  */
 static inline __device__ void
 xnvme_hip_sq_update(struct xnvme_hip_queue *qp, uint16_t increment)
 {
 	qp->tail = (qp->tail + increment) % qp->depth;
 
-	// Write the SQEs back to VRAM before the doorbell, or the controller DMAs stale bytes
+	// Write this thread's SQEs back before the doorbell, or the controller DMAs stale bytes
 	__threadfence_system();
 
 	*(volatile uint32_t *)qp->sqdb = qp->tail;
@@ -263,6 +267,8 @@ xnvme_hip_cmd_io(struct xnvme_hip_queue *qp, union xnvme_cmd_sqe *cmd, size_t ti
 		cmd->common.cdw0 = (uint32_t)xnvme_hip_bits_set(
 			cmd->common.cdw0, XNVME_SPEC_BASE_COMMON_COMMAND_FORMAT_CDW0_CID, tid);
 		xnvme_hip_enqueue_at_i(qp, cmd, tid);
+		// The fence of thread 0 in xnvme_hip_sq_update() orders only thread 0's writes
+		__threadfence_system();
 	}
 
 	__syncthreads();
