@@ -52,8 +52,8 @@ buf_register(const struct xnvme_dev *dev, void *vaddr, size_t nbytes)
 }
 
 static int
-buf_register_dmabuf(const struct xnvme_dev *dev, int fd, void *vaddr,
-		    enum xnvme_mem_kind XNVME_UNUSED(kind), uint32_t XNVME_UNUSED(owner))
+buf_register_dmabuf(const struct xnvme_dev *dev, int fd, void *vaddr, enum xnvme_mem_kind kind,
+		    uint32_t XNVME_UNUSED(owner))
 {
 	off_t size;
 	size_t nbytes;
@@ -79,7 +79,7 @@ buf_register_dmabuf(const struct xnvme_dev *dev, int fd, void *vaddr,
 	}
 
 	err = xnvme_be_liburing_dmabuf_add(dev, vaddr, nbytes, own, 0,
-					   xnvme_buf_xfer_probe(vaddr));
+					   xnvme_buf_xfer_probe_dmabuf(vaddr, kind));
 	if (err) {
 		close(own);
 		// On -EEXIST, another thread registered it first and this call took a reference

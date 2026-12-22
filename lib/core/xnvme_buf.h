@@ -32,6 +32,17 @@ enum xnvme_buf_xfer
 xnvme_buf_xfer_probe(const void *vaddr);
 
 /**
+ * Query the CUDA and HIP runtimes for the memory of a dma-buf registered as the given kind
+ *
+ * A runtime initializes on its first call, so for host memory, which the CPU accesses, neither
+ * runtime is called.
+ *
+ * @return XNVME_BUF_XFER_CPU for XNVME_MEM_KIND_HOST, and otherwise as xnvme_buf_xfer_probe()
+ */
+enum xnvme_buf_xfer
+xnvme_buf_xfer_probe_dmabuf(const void *vaddr, enum xnvme_mem_kind kind);
+
+/**
  * How the buffer helpers move data at vaddr, as a registration records it
  *
  * @return The xfer of the registration holding vaddr, and XNVME_BUF_XFER_CPU when none does
