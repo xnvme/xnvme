@@ -70,3 +70,10 @@ def test_devenv_host_keeps_no_groups_where_the_engine_is_not_rootless_podman():
     assert "run -d --name devenv-test" in proc.stdout
     assert "--group-add" not in proc.stdout
 
+
+def test_devenv_host_stages_the_guest_images_of_each_version_apart():
+    """The guest images of two versions have the same name"""
+
+    proc = make("devenv-host", "DEVENV_IMAGE=ghcr.io/refenv/systems-devenv/host:v9.9.9")
+    assert proc.returncode == 0, proc.stderr
+    assert "/.cache/systems-devenv/v9.9.9:/root/system_imaging" in proc.stdout

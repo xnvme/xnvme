@@ -121,8 +121,9 @@ against it::
 
 The container's home is ``DEVENV_HOME`` (default ``.devenv`` in this tree),
 which keeps **CIJOE** and the guest across ``devenv-down``. The staged guest
-images are in ``DEVENV_CACHE`` (default ``~/.cache/systems-devenv``), which
-every checkout's environment shares, so point it at a disk that has the room.
+images are in ``DEVENV_CACHE`` (default ``~/.cache/systems-devenv/<version>``,
+for the version of ``DEVENV_IMAGE``), which every checkout's environment on
+that version shares, so point it at a disk that has the room.
 ``DEVENV_ENGINE=podman`` runs it with Podman instead of Docker, and
 ``DEVENV_IMAGE`` picks another host container, by default the one the **CI**
 jobs use. Each checkout gets an environment of its own, named for its
