@@ -22,6 +22,7 @@ if conf_data.get('XNVME_BE_UPCIE_ENABLED')
     'upcie_nvme_qid.c',
     'upcie_nvme_server.c',
     'upcie_nvme_shutdown.c',
+    'upcie_nvme_sync_wait.c',
   ]
 endif
 
