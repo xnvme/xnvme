@@ -15,6 +15,7 @@ def test_hip_gpu_queue(cijoe, device, be_opts, cli_args, write):
 
     homi_id = get_homi_id()
     err, state = cijoe.run(
+        "timeout 600 "
         f"xnvme example hip {device['uri']} {homi_id if homi_id else ''}"
         f"{' --write' if write else ''} --rounds 8"
     )
@@ -34,6 +35,7 @@ def test_hip_gpu_queue_error_reaches_its_thread(cijoe, device, be_opts, cli_args
 
     homi_id = get_homi_id()
     err, state = cijoe.run(
+        "timeout 600 "
         f"xnvme example hip {device['uri']} {homi_id if homi_id else ''}"
         " --fail-at 40 --rounds 4"
     )
@@ -53,6 +55,7 @@ def test_hip_gpu_queue_status_carries_its_type(cijoe, device, be_opts, cli_args)
 
     homi_id = get_homi_id()
     err, state = cijoe.run(
+        "timeout 600 "
         f"xnvme example hip {device['uri']} {homi_id if homi_id else ''}"
         " --fail-at 5 --fail-with compare"
     )
@@ -74,6 +77,7 @@ def test_hip_gpu_queue_sq_hostmem(cijoe, device, be_opts, cli_args, write):
 
     homi_id = get_homi_id()
     err, state = cijoe.run(
+        "timeout 600 "
         f"xnvme example hip {device['uri']} {homi_id if homi_id else ''}"
         f" --sq-hostmem{' --write' if write else ''} --rounds 8"
     )

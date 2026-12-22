@@ -313,6 +313,7 @@ def test_hip_run(cijoe, device, be_opts, cli_args, nqueues, extra):
     homi_arg = f"--homi-id {homi_id}" if homi_id else ""
 
     err, state = cijoe.run(
+        "timeout 600 "
         f"xnvme perf hip-run --iopattern randread --qdepth 32 --iosize 4096 --runtime 2"
         f" --nqueues {nqueues} {extra} --be upcie-hip {homi_arg} {device['uri']}"
     )
@@ -343,6 +344,7 @@ def test_hip_verify(cijoe, device, be_opts, cli_args, nqueues, extra):
     homi_arg = f"--homi-id {homi_id}" if homi_id else ""
 
     err, state = cijoe.run(
+        "timeout 600 "
         f"xnvme perf hip-verify --qdepth 32 --iosize 4096 --nqueues {nqueues} {extra}"
         f" --be upcie-hip {homi_arg} {device['uri']}"
     )
