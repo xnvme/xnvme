@@ -644,7 +644,7 @@ sub_gfeat(struct xnvme_cli *cli)
 exit:
 	if (dbuf)
 		xnvme_buf_free(dev, dbuf);
-	return 0;
+	return err;
 }
 
 static int
