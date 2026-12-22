@@ -300,7 +300,9 @@ def test_run_polled_stop_continue(cijoe, device, be_opts, cli_args, completion):
         pytest.skip(reason="No polled I/O completed; the device has no poll queues")
 
 
-@pytest.mark.parametrize("nqueues,extra", [(1, ""), (2, ""), (1, "--sq-hostmem")])
+@pytest.mark.parametrize(
+    "nqueues,extra", [(1, ""), (2, ""), (1, "--sq-hostmem"), (2, "--sq-hostmem")]
+)
 @xnvme_parametrize(labels=["nvm"], opts=["be"])
 def test_hip_run(cijoe, device, be_opts, cli_args, nqueues, extra):
     """hip-run completes every command on 'nqueues' queues of the device, created
@@ -330,7 +332,9 @@ def test_hip_run(cijoe, device, be_opts, cli_args, nqueues, extra):
     assert float(rows[0][-3]) > 0, state.output()
 
 
-@pytest.mark.parametrize("nqueues,extra", [(1, ""), (2, ""), (1, "--sq-hostmem")])
+@pytest.mark.parametrize(
+    "nqueues,extra", [(1, ""), (2, ""), (1, "--sq-hostmem"), (2, "--sq-hostmem")]
+)
 @xnvme_parametrize(labels=["nvm"], opts=["be"])
 def test_hip_verify(cijoe, device, be_opts, cli_args, nqueues, extra):
     """hip-verify writes a pattern through 'nqueues' queues of the device, created
@@ -350,3 +354,54 @@ def test_hip_verify(cijoe, device, be_opts, cli_args, nqueues, extra):
     )
     skip_if_gpu_doorbells_unsupported(err, state)
     assert not err, state.output()
+
+
+@xnvme_parametrize(labels=["nvm"], opts=["be"])
+def test_hip_run_qdepth_past_the_region_returns_einval(
+    cijoe, device, be_opts, cli_args
+):
+    """xnvme_hip_queue_create() returns -EINVAL for a GPU-issued queue of 2048
+    commands, more than the 2047 its region of the queue pool holds"""
+
+    if be_opts["be"] != "upcie-hip":
+        pytest.skip(reason="hip-run needs the upcie-hip backend")
+
+    homi_id = get_homi_id()
+    homi_arg = f"--homi-id {homi_id}" if homi_id else ""
+
+    err, state = cijoe.run(
+        "timeout 600 "
+        f"xnvme perf hip-run --iopattern randread --qdepth 2048 --iosize 4096 --runtime 1"
+        f" --be upcie-hip {homi_arg} {device['uri']}"
+    )
+    assert err, "hip-run succeeded with a queue deeper than its region"
+    assert "queue_create()': {errno: -22" in state.output(), state.output()
+
+
+@pytest.mark.parametrize("extra", ["", "--sq-hostmem"])
+@xnvme_parametrize(labels=["nvm"], opts=["be"])
+def test_hip_run_served_sq_past_a_gpu_page(cijoe, device, be_opts, cli_args, extra):
+    """xnvme_hip_queue_create() returns -ERANGE for a served queue of 128
+    commands, whose SQ of 8256 bytes spans two GPU pages of 4 KiB, unless the
+    queue options in 'extra' put the SQ in host memory"""
+
+    if be_opts["be"] != "upcie-hip":
+        pytest.skip(reason="hip-run needs the upcie-hip backend")
+
+    # Without a server, the limit is the IOVA contiguity of the queue memory,
+    # which depends on the machine
+    homi_id = get_homi_id()
+    if not homi_id:
+        pytest.skip(reason="needs --homi-id: only a served queue must fit a GPU page")
+
+    err, state = cijoe.run(
+        "timeout 600 "
+        f"xnvme perf hip-run --iopattern randread --qdepth 128 --iosize 4096 --runtime 1"
+        f" {extra} --be upcie-hip --homi-id {homi_id} {device['uri']}"
+    )
+    skip_if_gpu_doorbells_unsupported(err, state)
+    if extra:
+        assert not err, state.output()
+    else:
+        assert err, "hip-run succeeded with a served SQ spanning GPU pages"
+        assert "queue_create()': {errno: -34" in state.output(), state.output()
