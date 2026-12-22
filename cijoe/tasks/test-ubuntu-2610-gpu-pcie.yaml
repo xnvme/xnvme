@@ -35,8 +35,9 @@ steps:
 
 # The queues a HIP kernel drives: it submits the commands, writes the
 # doorbells and reads the completions. Also the queues of the CPU whose
-# completions upcie-hip mirrors into VRAM, and the refusal of a queue deeper
-# than upcie-hip tracks. '-k upcie-hip' keeps the cases of upcie-hip.
+# completions upcie-hip mirrors into VRAM, and the errors for a CPU queue
+# deeper than upcie-hip tracks and for a GPU queue deeper than its region of
+# the queue pool. '-k upcie-hip' keeps the cases of upcie-hip.
 - name: test_hip_gpu_queues
   uses: core.testrunner
   with:
@@ -48,12 +49,14 @@ steps:
       tests/tools/test_xnvmeperf.py::test_run_p2p_cq_mirror_nqueues
       tests/tools/test_xnvmeperf.py::test_verify_gpu_p2p_cq_mirror
       tests/tools/test_xnvmeperf.py::test_run_qdepth_past_the_pool_is_refused
+      tests/tools/test_xnvmeperf.py::test_hip_run_qdepth_past_the_region_returns_einval
       tests/logic/test_xnvme_tests_async_intf.py::test_init_io_term_p2p_cq_mirror
       --timeout=1800 --timeout-method=thread
     random_order: false
 
 # Again as clients of a homi server, where the doorbell page is the server's,
-# and HIP memory registered through the server
+# HIP memory is registered through the server, and a queue in GPU memory must
+# fit a GPU page
 - name: test_hip_gpu_queues_homi
   uses: core.testrunner
   with:
@@ -64,6 +67,7 @@ steps:
       tests/tools/test_xnvmeperf.py::test_hip_verify
       tests/tools/test_xnvmeperf.py::test_run_p2p_cq_mirror_nqueues
       tests/tools/test_xnvmeperf.py::test_verify_gpu_p2p_cq_mirror
+      tests/tools/test_xnvmeperf.py::test_hip_run_served_sq_past_a_gpu_page
       tests/logic/test_xnvme_tests_async_intf.py::test_init_io_term_p2p_cq_mirror
       tests/logic/test_xnvme_tests_map.py::test_hip_register_placement
       --homi-id 42 --timeout=1800 --timeout-method=thread
