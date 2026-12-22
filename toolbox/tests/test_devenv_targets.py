@@ -9,11 +9,11 @@ from pathlib import Path
 ROOT = Path(__file__).parents[2]
 
 
-def make(*args, dry_run=True):
+def make(*args, dry_run=True, engine="false"):
     return subprocess.run(
         ["make", "-C", str(ROOT), "--no-print-directory"]
         + (["-n"] if dry_run else [])
-        + ["DEVENV_ENGINE=false", "DEVENV_NAME=devenv-test", *args],
+        + [f"DEVENV_ENGINE={engine}", "DEVENV_NAME=devenv-test", *args],
         capture_output=True,
         text=True,
     )
@@ -50,3 +50,23 @@ def test_devenv_run_mounts_no_git_directory_of_a_checkout():
     proc = make("devenv-run", "CMD=true", f"DEVENV_GIT_DIR={ROOT}/.git")
     assert proc.returncode == 0, proc.stderr
     assert f"{ROOT}/.git:" not in proc.stdout
+
+
+def test_devenv_host_keeps_the_groups_of_the_user_on_rootless_podman(tmp_path):
+    """Without the group of /dev/kvm, QEMU in the container cannot use KVM"""
+
+    engine = tmp_path / "engine"
+    engine.write_text('#!/bin/sh\n[ "$1" = info ] && echo true\n')
+    engine.chmod(0o755)
+
+    proc = make("devenv-host", engine=str(engine))
+    assert proc.returncode == 0, proc.stderr
+    assert "--group-add keep-groups" in proc.stdout
+
+
+def test_devenv_host_keeps_no_groups_where_the_engine_is_not_rootless_podman():
+    proc = make("devenv-host")
+    assert proc.returncode == 0, proc.stderr
+    assert "run -d --name devenv-test" in proc.stdout
+    assert "--group-add" not in proc.stdout
+
