@@ -38,6 +38,10 @@ _xnvme_be_upcie_cplane_serve_ioqpair_alloc(struct xnvme_dev *dev, uint16_t depth
 	state = &xnvme_be_state(dev)->upcie_state;
 	ctrl = state->ctrlr->ctrl;
 
+	err = xnvme_be_upcie_rte_pinned();
+	if (err) {
+		return err;
+	}
 	memset(held, 0, sizeof(*held));
 	err = nvme_controller_create_io_qpair_dmamem(ctrl, &held->qpair, depth,
 						     &g_upcie_rte.mem.heap, &held->offsets.sq,
@@ -223,6 +227,10 @@ _xnvme_be_upcie_cplane_serve_ioqpair_alloc_cq_at(struct xnvme_dev *dev,
 	state = &xnvme_be_state(dev)->upcie_state;
 	ctrl = state->ctrlr->ctrl;
 
+	err = xnvme_be_upcie_rte_pinned();
+	if (err) {
+		return err;
+	}
 	memset(held, 0, sizeof(*held));
 	err = nvme_controller_create_io_qpair_dmamem_cq_iova(
 		ctrl, &held->qpair, depth, &g_upcie_rte.mem.heap, &held->offsets.sq,

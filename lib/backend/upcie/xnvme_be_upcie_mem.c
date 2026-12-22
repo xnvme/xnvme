@@ -29,6 +29,12 @@ xnvme_be_upcie_buf_alloc(const struct xnvme_dev *dev, size_t nbytes, uint64_t *p
 	void *buf;
 	int err;
 
+	err = xnvme_be_upcie_rte_pinned();
+	if (err) {
+		errno = -err;
+		return NULL;
+	}
+
 	if (g_upcie_rte.connection.alive) {
 		struct xnvme_be_upcie_state *state =
 			dev ? &xnvme_be_state(dev)->upcie_state : NULL;

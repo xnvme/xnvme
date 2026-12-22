@@ -138,6 +138,10 @@ _xnvme_hip_queue_create(struct xnvme_dev *dev, uint16_t depth, struct xnvme_hip_
 	uint32_t qid = 0;
 	int err;
 
+	err = xnvme_be_upcie_rte_pinned();
+	if (err) {
+		return err;
+	}
 	if (!slot) {
 		XNVME_DEBUG("FAILED: the controller has no upcie-hip slot");
 		return -ENODEV;

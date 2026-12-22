@@ -166,6 +166,10 @@ _xnvme_cuda_queue_create(struct xnvme_dev *dev, uint16_t depth, int opts,
 	int hostmem = opts & XNVME_QUEUE_SQ_HOSTMEM;
 	int err;
 
+	err = xnvme_be_upcie_rte_pinned();
+	if (err) {
+		return err;
+	}
 	/* Creating and destroying the queue synchronise the device, which a resident mirror
 	 * kernel never lets idle */
 	if (xnvme_be_upcie_cuda_cqmirror_nactive()) {

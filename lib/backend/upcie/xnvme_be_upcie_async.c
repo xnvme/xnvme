@@ -24,6 +24,10 @@ xnvme_be_upcie_queue_init(struct xnvme_queue *queue, int opts)
 			    "have a GPU to put it in");
 		return -ENOTSUP;
 	}
+	err = xnvme_be_upcie_rte_pinned();
+	if (err) {
+		return err;
+	}
 
 	if (g_upcie_rte.connection.alive) {
 		err = xnvme_be_upcie_cplane_alloc_qpair(state->ctrlr, &upcie_queue->qpair,

@@ -291,11 +291,19 @@ xnvme_be_upcie_iova_range_close(struct xnvme_be_upcie_iova_range *range)
  * Terminate the uPCIe runtime-environment
  *
  * The state is globally accessible via g_upcie_rte. What is released is what the flags say is
- * held, so this also takes down what a bring-up that failed part-way took.
+ * held, so this also takes down what a bring-up that failed part-way took. Pinned memory is not
+ * released at all, see _rte_pin().
  */
 static void
 _rte_term(void)
 {
+	if (g_upcie_rte.mem.pinned) {
+		/* A controller may still write into the heap, so it stays, and
+		 * with it what it sits on and what was registered in it. The
+		 * runtime is left as it is, initialized and in its mode. */
+		return;
+	}
+
 	xnvme_be_upcie_buf_regs_term();
 
 	if (g_upcie_rte.connection.alive) {
@@ -550,26 +558,56 @@ _rte_init(enum xnvme_be_upcie_mode mode, struct xnvme_opts *opts, const char *bd
 }
 
 /**
+ * Keep the DMA memory for the rest of the process, when a uio open or close says the controller
+ * may still write into it
+ *
+ * Under uio_pci_generic an open that failed after the reset, or a close whose controller did not
+ * stop, returns -EBUSY when Bus Master could not be cleared either. The controller may then
+ * still DMA into the heap: into the admin queue left allocated there, and into what was handed
+ * back to it before the close, which a later allocation could hand out again. So nothing under
+ * the heap is released, and nothing new is opened or allocated in this process, not even a
+ * handle on a controller already open; _rte_term() and xnvme_be_upcie_rte_pinned() see to that.
+ * Controllers already open do I/O only with the buffers and queues they hold. Under vfio-pci the
+ * device fd going away clears Bus Master, and an -EBUSY from its open says the device is in use
+ * elsewhere, so neither pins.
+ */
+static void
+_rte_pin(int err)
+{
+	if (err != -EBUSY || g_upcie_rte.mode != XNVME_BE_UPCIE_MODE_UIO_LUT) {
+		return;
+	}
+
+	XNVME_DEBUG("INFO: a controller may still write to the heap; keeping it until exit");
+	g_upcie_rte.mem.pinned = 1;
+}
+
+/**
  * Close a controller the way it was opened, and detach its type1 group.
  *
  * Shared by the create-qpair failure path and by ctrlr_term, so the two
  * cannot drift apart.
+ *
+ * @return On success, 0 is returned. On error, negative `errno` is returned, with the memory
+ * pinned by _rte_pin() when that is -EBUSY from a uio close.
  */
-static void
+static int
 _ctrlr_close(struct xnvme_be_upcie_ctrlr *ctrlr)
 {
+	int err = 0;
+
 	switch (g_upcie_rte.mode) {
 	case XNVME_BE_UPCIE_MODE_VFIO_CDEV:
-		nvme_controller_close_dmamem_vfio(ctrlr->ctrl, &ctrlr->attach.vfio,
-						  &g_upcie_rte.mem.heap);
+		err = nvme_controller_close_dmamem_vfio(ctrlr->ctrl, &ctrlr->attach.vfio,
+							&g_upcie_rte.mem.heap);
 		break;
 	case XNVME_BE_UPCIE_MODE_UIO_LUT:
-		nvme_controller_close_dmamem_uio(ctrlr->ctrl, &ctrlr->attach.uio,
-						 &g_upcie_rte.mem.heap);
+		err = nvme_controller_close_dmamem_uio(ctrlr->ctrl, &ctrlr->attach.uio,
+						       &g_upcie_rte.mem.heap);
 		break;
 	case XNVME_BE_UPCIE_MODE_VFIO_TYPE1:
-		nvme_controller_close_dmamem_type1(ctrlr->ctrl, &ctrlr->attach.type1,
-						   &g_upcie_rte.mem.heap);
+		err = nvme_controller_close_dmamem_type1(ctrlr->ctrl, &ctrlr->attach.type1,
+							 &g_upcie_rte.mem.heap);
 		if (ctrlr->attach.type1_group_attached) {
 			vfio_group_close(&ctrlr->attach.type1_group);
 			ctrlr->attach.type1_group_attached = 0;
@@ -578,6 +616,12 @@ _ctrlr_close(struct xnvme_be_upcie_ctrlr *ctrlr)
 	default:
 		break;
 	}
+	if (err) {
+		XNVME_DEBUG("FAILED: nvme_controller_close_dmamem*(); err(%d)", err);
+		_rte_pin(err);
+	}
+
+	return err;
 }
 
 /**
@@ -595,6 +639,12 @@ xnvme_be_upcie_ctrlr_init(struct xnvme_dev *dev)
 	enum xnvme_be_upcie_mode mode = XNVME_BE_UPCIE_MODE_UNSET;
 	char cdev_path[PATH_MAX] = {0};
 	int err;
+
+	err = xnvme_be_upcie_rte_pinned();
+	if (err) {
+		errno = -err;
+		return NULL;
+	}
 
 	err = xnvme_be_upcie_get_driver_name(dev->ident.uri, driver_name, sizeof(driver_name));
 	if (err) {
@@ -702,6 +752,7 @@ xnvme_be_upcie_ctrlr_init(struct xnvme_dev *dev)
 	if (err) {
 		XNVME_DEBUG("FAILED: nvme_controller_open_dmamem*(%s); err(%d)", dev->ident.uri,
 			    err);
+		_rte_pin(err);
 		errno = -err;
 		goto failed;
 	}
@@ -741,6 +792,8 @@ int
 xnvme_be_upcie_ctrlr_term(void *handle)
 {
 	struct xnvme_be_upcie_ctrlr *ctrlr = handle;
+	int err;
+
 	if (g_upcie_rte.connection.alive) {
 		/* Hand the I/O queue back, if one was ever asked for, and let go
 		 * of the description and of the BAR0 mapping made for it. The
@@ -766,7 +819,10 @@ xnvme_be_upcie_ctrlr_term(void *handle)
 	nvme_controller_delete_io_qpair_dmamem(ctrlr->ctrl, &ctrlr->sync, &g_upcie_rte.mem.heap,
 					       ctrlr->sync_offsets.sq, ctrlr->sync_offsets.cq,
 					       ctrlr->sync_offsets.prp);
-	_ctrlr_close(ctrlr);
+	/* The controller is gone from the caller's view whatever the close
+	 * says, so it is let go of here too; memory it may still write to is
+	 * pinned by the close and outlives _rte_term(). */
+	err = _ctrlr_close(ctrlr);
 	free(ctrlr->ctrl);
 	free(ctrlr);
 
@@ -774,7 +830,7 @@ xnvme_be_upcie_ctrlr_term(void *handle)
 		_rte_term();
 	}
 
-	return 0;
+	return err;
 }
 
 void
@@ -786,6 +842,14 @@ int
 xnvme_be_upcie_dev_open(struct xnvme_dev *dev)
 {
 	struct xnvme_be_upcie_state *state = &xnvme_be_state(dev)->upcie_state;
+	int err;
+
+	/* A handle on a controller already open would get its identify buffer from the heap
+	 * later, and open without a geometry when that fails */
+	err = xnvme_be_upcie_rte_pinned();
+	if (err) {
+		return err;
+	}
 
 	dev->ident.dtype =
 		dev->opts.nsid ? XNVME_DEV_TYPE_NVME_NAMESPACE : XNVME_DEV_TYPE_NVME_CONTROLLER;

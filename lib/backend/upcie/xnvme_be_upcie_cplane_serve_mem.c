@@ -48,6 +48,10 @@ _xnvme_be_upcie_cplane_serve_buf_alloc(size_t nbytes, uint64_t *offset)
 	if (!g_upcie_rte.mem.heap_alive) {
 		return -ENOTCONN;
 	}
+	err = xnvme_be_upcie_rte_pinned();
+	if (err) {
+		return err;
+	}
 
 	/* A granule or more already gets pages of its own */
 	if (nbytes >= PAYLOAD_GRANULE) {
