@@ -550,61 +550,6 @@ _rte_init(enum xnvme_be_upcie_mode mode, struct xnvme_opts *opts, const char *bd
 }
 
 /**
- * Enable PCI Bus Master for the given BDF
- *
- * Reads the PCI Command register via sysfs config space and sets the Bus Master Enable bit,
- * unless it is already set, then it exits early.
- *
- * @param bdf PCI Bus-Device-Function string, e.g. "0000:01:00.0"
- *
- * @return On success, 0 is returned. On error, negative `errno` is returned.
- */
-static int
-_pci_enable_bus_master(const char *bdf)
-{
-	char path[256] = {0};
-	uint16_t cmd = 0;
-	int fd;
-	ssize_t ret;
-
-	if (snprintf(path, sizeof(path), "/sys/bus/pci/devices/%s/config", bdf) >=
-	    (int)sizeof(path)) {
-		XNVME_DEBUG("FAILED: bdf(%s) does not fit", bdf);
-		return -ENAMETOOLONG;
-	}
-
-	fd = open(path, O_RDWR);
-	if (fd < 0) {
-		XNVME_DEBUG("FAILED: open(%s); errno(%d)", path, errno);
-		return -errno;
-	}
-
-	ret = pread(fd, &cmd, sizeof(cmd), 0x04);
-	if (ret != sizeof(cmd)) {
-		XNVME_DEBUG("FAILED: pread(PCI_COMMAND); ret(%zd)", ret);
-		close(fd);
-		return -EIO;
-	}
-
-	if (cmd & 0x4) {
-		close(fd);
-		return 0;
-	}
-
-	cmd |= 0x4;
-
-	ret = pwrite(fd, &cmd, sizeof(cmd), 0x04);
-	if (ret != sizeof(cmd)) {
-		XNVME_DEBUG("FAILED: pwrite(PCI_COMMAND); ret(%zd)", ret);
-		close(fd);
-		return -EIO;
-	}
-
-	close(fd);
-	return 0;
-}
-
-/**
  * Close a controller the way it was opened, and detach its type1 group.
  *
  * Shared by the create-qpair failure path and by ctrlr_term, so the two
@@ -674,18 +619,6 @@ xnvme_be_upcie_ctrlr_init(struct xnvme_dev *dev)
 		XNVME_DEBUG("FAILED: _rte_init(mode(%d))", mode);
 		errno = -err;
 		return NULL;
-	}
-
-	/* Only the server writes the PCI Command register; the server already flipped
-	 * Bus Master Enable at open time and a client neither needs to nor typically
-	 * may touch config space. */
-	if (!g_upcie_rte.connection.alive) {
-		err = _pci_enable_bus_master(dev->ident.uri);
-		if (err) {
-			XNVME_DEBUG("FAILED: _pci_enable_bus_master(%s)", dev->ident.uri);
-			errno = -err;
-			goto failed;
-		}
 	}
 
 	ctrlr = calloc(1, sizeof(*ctrlr));
