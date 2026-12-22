@@ -57,7 +57,8 @@ xnvme_be_upcie_resolve_vfio_cdev(const char *bdf, char *cdev_path, size_t cdev_p
 		return -errno;
 	}
 	while ((ent = readdir(dir))) {
-		if (strncmp(ent->d_name, "vfio", 4) != 0) {
+		// vfio noiommu mode names the cdev of a device without an IOMMU noiommu-vfioN
+		if (strncmp(ent->d_name, "vfio", 4) && strncmp(ent->d_name, "noiommu-vfio", 12)) {
 			continue;
 		}
 		snprintf(cdev_path, cdev_path_len, "/dev/vfio/devices/%s", ent->d_name);
@@ -84,6 +85,8 @@ _bdf_has_vfio_cdev(const char *bdf)
  *
  * vfio-pci        -> VFIO_CDEV if /dev/iommu and a vfio-cdev entry both
  *                    exist, otherwise VFIO_TYPE1 (legacy vfio container).
+ *                    The entry is vfioN, or noiommu-vfioN for a device
+ *                    without an IOMMU.
  *                    Env override: XNVME_UPCIE_VFIO_MODE = iommufd | type1.
  * uio_pci_generic -> UIO_LUT (pci_bar_map + hostmem hugepage + LUT).
  * anything else   -> -ENOTSUP.

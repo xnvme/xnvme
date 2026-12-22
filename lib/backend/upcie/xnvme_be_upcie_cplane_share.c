@@ -33,6 +33,13 @@ _xnvme_be_upcie_cplane_share_get(struct xnvme_dev *dev, struct xnvme_be_upcie_cp
 		return -EINVAL;
 	}
 
+	/* A controller without an IOMMU takes physical addresses, but outside UIO_LUT the
+	 * description below gives clients the IOVA of the heap */
+	if (g_upcie_rte.cdev.noiommu) {
+		XNVME_DEBUG("FAILED: cannot share a controller without an IOMMU");
+		return -ENOTSUP;
+	}
+
 	state = &xnvme_be_state(dev)->upcie_state;
 	ctrl = state->ctrlr->ctrl;
 	heap_base = g_upcie_rte.mem.dmem.base_va;
