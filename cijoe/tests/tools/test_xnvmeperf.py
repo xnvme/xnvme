@@ -304,11 +304,12 @@ def test_run_qdepth_past_the_pool_is_refused(cijoe, device, be_opts, cli_args):
     homi_id = get_homi_id()
     homi_arg = f"--homi-id {homi_id}" if homi_id else ""
 
-    err, _ = cijoe.run(
+    err, state = cijoe.run(
         f"xnvme perf-storage run --iopattern read --qdepth 2048 --iosize 4096 --runtime 1"
         f" --cpumask 0x1 --be {be_opts['be']} {homi_arg} {device['uri']}"
     )
     assert err, "a queue deeper than the backend tracks was accepted"
+    assert "is more than one queue" in state.output(), "the run failed on another error"
 
 
 @xnvme_parametrize(labels=["pcie", "nvm"], opts=["be"])
