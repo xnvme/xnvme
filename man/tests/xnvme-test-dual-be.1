@@ -37,6 +37,15 @@ A mismatch indicates dual-backend operation returned inconsistent data.
 device without destroying the queue, while the \fB--be\fP device, upcie, keeps
 the controller open. The \fB--be\fP device must then create as many I/O queues
 as before \fB--alt-be\fP was opened.
+.PP
+.nf
+.fam C
+  xnvme-test-dual-be-hip-doorbells(1)  Keep the --alt-be device, upcie-hip, of the first controller open. Then open
+.fam T
+.fi
+each controller of \fB--alt-uri\fP with upcie and with upcie-hip, create a
+GPU-issued queue and close both devices. The doorbells of the queue must
+then no longer be registered with HIP.
 .RE
 .PP
 

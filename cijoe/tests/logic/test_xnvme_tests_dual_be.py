@@ -1,6 +1,11 @@
 import pytest
 
-from ..conftest import get_homi_id, skip_if_gpu_doorbells_unsupported, xnvme_parametrize
+from ..conftest import (
+    cijoe_config_get_all_devices,
+    get_homi_id,
+    skip_if_gpu_doorbells_unsupported,
+    xnvme_parametrize,
+)
 
 
 def get_alt_be(be: str, device):
@@ -73,3 +78,33 @@ def test_hip_queue_deleted_at_close(cijoe, device, be_opts, cli_args):
     skip_if_gpu_doorbells_unsupported(err, state)
     assert not err, state.output()
     assert "PASS: closing --alt-be deleted" in state.output()
+
+
+@xnvme_parametrize(labels=["dev", "hip"], opts=["be"])
+def test_hip_doorbells_per_controller(cijoe, device, be_opts, cli_args):
+    """Closing a controller that upcie opened, while an upcie-hip device of another
+    controller keeps the upcie-hip runtime, releases the doorbells of its GPU-issued
+    queues"""
+
+    if be_opts["be"] != "upcie":
+        pytest.skip(reason="Opens the controllers with --be upcie")
+
+    others = sorted(
+        {
+            other["uri"]
+            for other in cijoe_config_get_all_devices(["hip"])
+            if other["uri"] != device["uri"] and other["uri"].count(":") == 2
+        }
+    )
+    if not others:
+        pytest.skip(reason="Needs a second PCIe controller labelled 'hip'")
+
+    homi = f" --homi-id {get_homi_id()}" if get_homi_id() else ""
+    err, state = cijoe.run(
+        f"xnvme test dual-be hip-doorbells {device['uri']} --be upcie"
+        f" --alt-be upcie-hip --alt-uri {','.join(others)}"
+        f" --dev-nsid {device['nsid']}{homi}"
+    )
+    skip_if_gpu_doorbells_unsupported(err, state)
+    assert not err, state.output()
+    assert "PASS:" in state.output()

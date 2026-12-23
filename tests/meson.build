@@ -165,7 +165,7 @@ foreach test_source, tests_args : tests
     dependencies: (
       [thread_dep]
       + (test_source == 'liburing.c' ? [uring_dep] : [])
-      + (test_source == 'map.c' and conf_data.get('XNVME_HIP_ENABLED') ? [hip_dep] : [])
+      + (test_source in ['map.c', 'dual_be.c'] and conf_data.get('XNVME_HIP_ENABLED') ? [hip_dep] : [])
     ),
     install_rpath: xnvmelib_rpath,
     install: true,
