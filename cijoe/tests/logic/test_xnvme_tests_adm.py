@@ -204,22 +204,30 @@ def test_log(cijoe, device, be_opts, cli_args):
 
 @xnvme_parametrize(labels=["dev"], opts=["be", "admin"])
 def test_feature_get(cijoe, device, be_opts, cli_args):
-    if be_opts["admin"] == "block":
-        pytest.skip(reason="[admin=block] does not implement feature-get")
-    if be_opts["admin"] == "ramdisk":
-        pytest.skip(reason="[be=ramdisk] does not implement feature-get")
+    # The Linux NVMe target fails Get Features of Temperature Threshold and
+    # Error Recovery, and the backends that emulate Get Features implement
+    # Number of Queues only
+    err, _ = cijoe.run(f"xnvme test adm feature-get {cli_args} --fid 0x7")
+    assert not err
 
-    for fid, descr in [("0x4", "Temperature threshold"), ("0x5", "Error recovery")]:
-        # Get fid without setting select-bit
-        err, _ = cijoe.run(f"xnvme test adm feature-get {cli_args} --fid {fid}")
+    for sel in ["0x0", "0x1", "0x2", "0x3"]:
+        err, _ = cijoe.run(
+            f"xnvme test adm feature-get {cli_args} --fid 0x7 --sel {sel}"
+        )
         assert not err
 
-        # Get fid while setting select-bit
-        for sbit in ["0x0", "0x1", "0x2", "0x3"]:
-            err, _ = cijoe.run(
-                f"xnvme test adm feature-get {cli_args} --fid {fid} --sel {sbit}"
-            )
-            assert not err
+
+@xnvme_parametrize(labels=["dev"], opts=["be", "admin"])
+def test_feature_get_unsupported_fid(cijoe, device, be_opts, cli_args):
+    """'xnvme test adm feature-get' exits with an error when Get Features fails"""
+
+    # The ramdisk backend implements Get Features of Number of Queues only, so
+    # Temperature Threshold fails on every system the ramdisk backend runs on
+    if be_opts["admin"] != "ramdisk":
+        pytest.skip(reason="runs on the ramdisk backend only")
+
+    err, _ = cijoe.run(f"xnvme test adm feature-get {cli_args} --fid 0x4")
+    assert err
 
 
 @xnvme_parametrize(labels=["dev"], opts=["be", "admin"])
