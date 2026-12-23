@@ -102,6 +102,37 @@ controller. Opening order does not matter; the controller is torn down only when
 the last handle across both backends is closed. Attempting to open the same URI
 with an unrelated backend while either uPCIe backend holds it returns `-EBUSY`.
 
+The memory of the process outlives the handles of one backend. The host heap
+is released when the last uPCIe controller of the process is closed, whichever
+backend opened it, and so is the GPU runtime of **upcie-cuda** or **upcie-hip**
+once an open of a GPU device has brought it up, even an open that then failed.
+The GPU runtime is the CUDA context the backend retained or found current, or
+the HIP device it set, the device heap, and the completion queues of
+`XNVME_QUEUE_P2P_CQ_MIRROR`. While an **upcie** handle stays open, closing the
+last **upcie-cuda** handle releases none of it, and a GPU device opened again in
+that time gets the runtime as it is, with the `device_heap_size` of the first
+open; the size given to the later open does not take effect. A later open with
+a `gpu_id` other than the one the runtime is on fails with `-EINVAL`. A CUDA
+context the backend found current is the application's, so the application
+keeps it until that last close.
+
+Under `uio_pci_generic`, a controller whose open or close returns `-EBUSY` did
+not stop and its Bus Master could not be cleared, so it may still write into
+memory of the process. The host heap and the device heap are then kept until
+the process exits, and nothing new is taken from them: every open in the
+process fails with `-EBUSY`, also one of a controller that is already open, and
+so does every new allocation of a buffer or a queue, with `xnvme_buf_alloc()`
+returning `NULL` and `errno` set to `EBUSY`. Handles already open keep doing
+I/O with the buffers and queues they already have, and freeing those and
+closing the handles works as before. What such a handle has not read before
+then, its identify data and its geometry, it cannot read any more, as the
+buffer to read them into is a new allocation: `xnvme_dev_get_geo()`,
+`xnvme_dev_get_ns()` and the like return them filled with zeros. A server
+process of the control plane in this state refuses the buffers and queues its
+clients ask for the same way.
+Memory the application registered with `xnvme_buf_register()` is its own and is
+not kept; xNVMe cannot hold it back from being freed.
+
 Before opening both handles, complete the system configuration for each backend:
 hugepages for {ref}`sec-backends-upcie-host` and the additional CUDA and kernel
 requirements for {ref}`sec-backends-upcie-cuda`.

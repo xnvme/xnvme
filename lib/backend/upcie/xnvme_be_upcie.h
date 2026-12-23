@@ -271,6 +271,28 @@ int
 xnvme_be_upcie_ctrlr_term(void *handle);
 
 /**
+ * The GPU runtimes of `upcie-cuda` and `upcie-hip`, released with the host runtime
+ *
+ * The controller hooks let go of what a GPU runtime holds for `ctrlr` while the controller is
+ * still there; xnvme_be_upcie_ctrlr_term() calls them on every controller, whichever variant
+ * opened it, since the variants share it. The runtime hooks release the device heap and what
+ * sits on it; _rte_term() calls them, so the device heap goes with the last controller and is
+ * kept when the host heap is. Each does nothing when its runtime is not up.
+ */
+#ifdef XNVME_BE_UPCIE_CUDA_ENABLED
+void
+xnvme_be_upcie_cuda_ctrlr_release(struct xnvme_be_upcie_ctrlr *ctrlr);
+void
+xnvme_be_upcie_cuda_rte_term(void);
+#endif
+#ifdef XNVME_BE_UPCIE_HIP_ENABLED
+void
+xnvme_be_upcie_hip_ctrlr_release(struct xnvme_be_upcie_ctrlr *ctrlr);
+void
+xnvme_be_upcie_hip_rte_term(void);
+#endif
+
+/**
  * The admin, sync and async paths, shared by `upcie`, `upcie-cuda` and `upcie-hip`
  *
  * They translate payloads through the per-device dmamem in

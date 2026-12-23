@@ -291,8 +291,9 @@ xnvme_be_upcie_iova_range_close(struct xnvme_be_upcie_iova_range *range)
  * Terminate the uPCIe runtime-environment
  *
  * The state is globally accessible via g_upcie_rte. What is released is what the flags say is
- * held, so this also takes down what a bring-up that failed part-way took. Pinned memory is not
- * released at all, see _rte_pin().
+ * held, so this also takes down what a bring-up that failed part-way took. The GPU runtimes of
+ * upcie-cuda and upcie-hip go here too, ahead of the host side. Pinned memory is not released
+ * at all, device memory included, see _rte_pin().
  */
 static void
 _rte_term(void)
@@ -303,6 +304,15 @@ _rte_term(void)
 		 * runtime is left as it is, initialized and in its mode. */
 		return;
 	}
+
+	/* The device heaps first: the cdev one maps through the IOAS and a
+	 * served one is given back over the connection, both released below */
+#ifdef XNVME_BE_UPCIE_CUDA_ENABLED
+	xnvme_be_upcie_cuda_rte_term();
+#endif
+#ifdef XNVME_BE_UPCIE_HIP_ENABLED
+	xnvme_be_upcie_hip_rte_term();
+#endif
 
 	xnvme_be_upcie_buf_regs_term();
 
@@ -565,11 +575,12 @@ _rte_init(enum xnvme_be_upcie_mode mode, struct xnvme_opts *opts, const char *bd
  * stop, returns -EBUSY when Bus Master could not be cleared either. The controller may then
  * still DMA into the heap: into the admin queue left allocated there, and into what was handed
  * back to it before the close, which a later allocation could hand out again. So nothing under
- * the heap is released, and nothing new is opened or allocated in this process, not even a
- * handle on a controller already open; _rte_term() and xnvme_be_upcie_rte_pinned() see to that.
- * Controllers already open do I/O only with the buffers and queues they hold. Under vfio-pci the
- * device fd going away clears Bus Master, and an -EBUSY from its open says the device is in use
- * elsewhere, so neither pins.
+ * the heap is released, nor the device heap of upcie-cuda or upcie-hip, which it may write to
+ * the same way, and nothing new is opened or allocated in this process, not even a handle on a
+ * controller already open; _rte_term() and xnvme_be_upcie_rte_pinned() see to that. Controllers
+ * already open do I/O only with the buffers and queues they hold. Under vfio-pci the device fd
+ * going away clears Bus Master, and an -EBUSY from its open says the device is in use elsewhere,
+ * so neither pins.
  */
 static void
 _rte_pin(int err)
@@ -793,6 +804,15 @@ xnvme_be_upcie_ctrlr_term(void *handle)
 {
 	struct xnvme_be_upcie_ctrlr *ctrlr = handle;
 	int err;
+
+	/* What a GPU runtime holds for the controller goes while the
+	 * controller, its BAR0 mapping and its connection are still there */
+#ifdef XNVME_BE_UPCIE_CUDA_ENABLED
+	xnvme_be_upcie_cuda_ctrlr_release(ctrlr);
+#endif
+#ifdef XNVME_BE_UPCIE_HIP_ENABLED
+	xnvme_be_upcie_hip_ctrlr_release(ctrlr);
+#endif
 
 	if (g_upcie_rte.connection.alive) {
 		/* Hand the I/O queue back, if one was ever asked for, and let go
