@@ -23,8 +23,10 @@ region of its own that the GPU does not cache, 2 MiB and aligned to that,
 since the dma-buf export it is registered through wants a range of that
 size. It is kept for the next queue of the process rather than freed, since
 freeing device memory waits for the device and the resident kernel never
-lets it idle. The slot table the host and the kernel share is the one
-{ref}`sec-backends-upcie-cuda-p2p-cq-mirror` describes.
+lets it idle. It is freed with the device heap, when the last uPCIe controller
+of the process closes, and kept with it when a controller may still write to
+it, see {ref}`sec-backends-upcie-dual`. The slot table the host and the kernel
+share is the one {ref}`sec-backends-upcie-cuda-p2p-cq-mirror` describes.
 
 (sec-backends-upcie-hip-memory-register)=
 

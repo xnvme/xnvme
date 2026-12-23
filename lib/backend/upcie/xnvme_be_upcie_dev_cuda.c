@@ -72,14 +72,24 @@ _cuda_ctx_term(void)
 	g_upcie_cuda_rte.cu_ctx_retained = 0;
 }
 
-static void
-_cuda_rte_term(void)
+void
+xnvme_be_upcie_cuda_rte_term(void)
 {
 	struct xnvme_buf_reg *reg;
+	CUcontext prev;
+	int pushed;
 
 	if (!g_upcie_cuda_rte.is_initialized) {
 		return;
 	}
+	if (g_upcie_rte.mem.pinned) {
+		/* A controller may still write into the device heap too, see
+		 * _rte_pin(); it stays along with the host heap */
+		return;
+	}
+
+	/* The last controller may be closed by a thread without the context */
+	pushed = !cuCtxPushCurrent(g_upcie_cuda_rte.cu_ctx);
 
 	xnvme_be_upcie_cuda_cqmirror_term();
 	xnvme_be_upcie_served_mem_unmap_all(&g_upcie_cuda_rte.dmem, NULL);
@@ -91,10 +101,32 @@ _cuda_rte_term(void)
 		xnvme_buf_reg_remove(reg);
 	}
 	dmamem_destroy(&g_upcie_cuda_rte.dmem);
+	g_upcie_cuda_rte.dmem_is_shared = 0;
+	g_upcie_cuda_rte.dmem_in_range = 0;
 	cudamem_heap_term(&g_upcie_cuda_rte.cuda_heap);
+
+	if (pushed) {
+		cuCtxPopCurrent(&prev);
+	}
 	_cuda_ctx_term();
 
 	g_upcie_cuda_rte.is_initialized = 0;
+}
+
+void
+xnvme_be_upcie_cuda_ctrlr_release(struct xnvme_be_upcie_ctrlr *ctrlr)
+{
+	struct xnvme_be_upcie_cuda_ctrlr *slot;
+
+	if (!g_upcie_cuda_rte.is_initialized) {
+		return;
+	}
+
+	xnvme_be_upcie_served_mem_unmap_all(&g_upcie_cuda_rte.dmem, ctrlr);
+	slot = _cuda_ctrlr_slot_of(ctrlr);
+	if (slot) {
+		_cuda_ctrlr_term(slot);
+	}
 }
 
 static struct xnvme_be_upcie_cuda_ctrlr *
@@ -119,6 +151,21 @@ _cuda_ctrlr_slot(struct xnvme_be_upcie_ctrlr *ctrlr)
 	}
 
 	return free_slot;
+}
+
+/* Served, whether the heap is registered through a controller other than the one of 'slot' */
+static int
+_cuda_ctrlr_registered_other(const struct xnvme_be_upcie_cuda_ctrlr *slot)
+{
+	for (int i = 0; i < XNVME_BE_CREF_MAX_ENTRIES; ++i) {
+		const struct xnvme_be_upcie_cuda_ctrlr *other = &g_upcie_cuda_rte.ctrlrs[i];
+
+		if ((other != slot) && other->ctrlr && other->reg_offset) {
+			return 1;
+		}
+	}
+
+	return 0;
 }
 
 static int
@@ -297,6 +344,23 @@ _cuda_ctrlr_init(struct xnvme_be_upcie_cuda_ctrlr *slot, struct xnvme_be_upcie_c
 			memset(slot, 0, sizeof(*slot));
 			return err;
 		}
+
+		/* With no other registration left the server let go of the heap and
+		 * may have placed it elsewhere, so translate by what it says now */
+		if (!_cuda_ctrlr_registered_other(slot)) {
+			dmamem_destroy(&g_upcie_cuda_rte.dmem);
+			err = xnvme_be_upcie_dmem_from_desc(
+				&g_upcie_cuda_rte.dmem,
+				(void *)(uintptr_t)g_upcie_cuda_rte.cuda_heap.vaddr, desc,
+				DMAMEM_BACKING_CUDAMEM,
+				(uint32_t)g_upcie_cuda_rte.cuda_config.device_pagesize);
+			if (err) {
+				XNVME_DEBUG("FAILED: xnvme_be_upcie_dmem_from_desc(); err(%d)",
+					    err);
+				_cuda_ctrlr_term(slot);
+				return err;
+			}
+		}
 	}
 
 	cuCtxPushCurrent(g_upcie_cuda_rte.cu_ctx);
@@ -362,6 +426,20 @@ _cuda_rte_init(size_t heap_size, uint32_t gpu_id, struct xnvme_be_upcie_ctrlr *c
 	struct xnvme_be_upcie_cuda_ctrlr *slot;
 	CUdevice cu_dev;
 	int err;
+
+	/* Before the slot, so a refusal leaves nothing to undo */
+	if (g_upcie_cuda_rte.is_initialized) {
+		err = cuDeviceGet(&cu_dev, gpu_id);
+		if (err) {
+			XNVME_DEBUG("FAILED: cuDeviceGet(); err(%d)", err);
+			return -ENODEV;
+		}
+		if (cu_dev != g_upcie_cuda_rte.cu_dev) {
+			XNVME_DEBUG("FAILED: gpu_id(%u) is device(%d); the runtime is on %d",
+				    gpu_id, cu_dev, g_upcie_cuda_rte.cu_dev);
+			return -EINVAL;
+		}
+	}
 
 	slot = _cuda_ctrlr_slot(ctrlr);
 	if (!slot) {
@@ -559,7 +637,12 @@ _cuda_dev_dmem_term(struct xnvme_dev *dev)
  *    PCIe P2P DMA, bypassing host DRAM entirely.
  *
  * Consequently, both the host hugepage runtime and the CUDA heap are
- * initialized when the first upcie-cuda device is opened.
+ * initialized when the first upcie-cuda device is opened. Both are released
+ * when the last upcie controller of the process closes, whichever upcie
+ * variant opened it; a CUDA runtime still up when another upcie-cuda device is
+ * opened is used as it is, with its heap size, and an open with another gpu_id
+ * fails with -EINVAL. Once the host heap is pinned the base dev_open refuses,
+ * before a runtime is brought up.
  */
 static int
 xnvme_be_upcie_cuda_dev_open(struct xnvme_dev *dev)
@@ -587,9 +670,6 @@ xnvme_be_upcie_cuda_dev_open(struct xnvme_dev *dev)
 	err = _cuda_dev_dmem_init(dev);
 	if (err) {
 		XNVME_DEBUG("FAILED: _cuda_dev_dmem_init(); err(%d)", err);
-		if (!atomic_load(&g_cuda_ctrlr_count)) {
-			_cuda_rte_term();
-		}
 		return err;
 	}
 
@@ -597,26 +677,28 @@ xnvme_be_upcie_cuda_dev_open(struct xnvme_dev *dev)
 	return 0;
 }
 
-static int
-xnvme_be_upcie_cuda_ctrlr_term(void *handle)
-{
-	struct xnvme_be_upcie_cuda_ctrlr *slot = _cuda_ctrlr_slot_of(handle);
-
-	xnvme_be_upcie_served_mem_unmap_all(&g_upcie_cuda_rte.dmem, handle);
-	if (slot) {
-		_cuda_ctrlr_term(slot);
-	}
-
-	return xnvme_be_upcie_ctrlr_term(handle);
-}
-
+/**
+ * The registrations made with xnvme_buf_register() go with the last device, as there is no
+ * device left to unregister them through. The device heap is not released here but with the
+ * last controller, by _rte_term(): the controller this device was on may still write into it,
+ * and its close, which says so, comes after this.
+ */
 static void
 xnvme_be_upcie_cuda_dev_close(struct xnvme_dev *dev)
 {
+	struct xnvme_buf_reg *reg;
+
 	_cuda_dev_dmem_term(dev);
 
 	if (atomic_fetch_sub(&g_cuda_ctrlr_count, 1) == 1) {
-		_cuda_rte_term();
+		xnvme_be_upcie_served_mem_unmap_all(&g_upcie_cuda_rte.dmem, NULL);
+		while ((reg = xnvme_buf_reg_any(&g_upcie_cuda_rte.dmem))) {
+			/* Served, the range is forgotten even when the server keeps it */
+			if (!g_upcie_rte.connection.alive) {
+				xnvme_be_upcie_dmamem_unmap(&g_upcie_cuda_rte.dmem, reg->vaddr);
+			}
+			xnvme_buf_reg_remove(reg);
+		}
 	}
 	xnvme_be_upcie_dev_close(dev);
 }
@@ -629,7 +711,7 @@ struct xnvme_be_dev g_xnvme_be_upcie_dev_cuda = {
 	.dev_close = xnvme_be_upcie_cuda_dev_close,
 	.id = "upcie-cuda",
 	.ctrlr_init = xnvme_be_upcie_ctrlr_init,
-	.ctrlr_term = xnvme_be_upcie_cuda_ctrlr_term,
+	.ctrlr_term = xnvme_be_upcie_ctrlr_term,
 #else
 	.dev_open = xnvme_be_nosys_dev_open,
 	.dev_close = xnvme_be_nosys_dev_close,

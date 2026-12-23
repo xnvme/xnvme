@@ -43,6 +43,12 @@ the backend retains and makes current. An application on the runtime API thus
 finds the heap in the context it already uses on every thread, and what it
 creates after the open is untouched by the last close.
 
+The device heap, the context and the mirrored completion queues are released
+when the last uPCIe controller of the process closes, not the last
+**upcie-cuda** device: an **upcie** handle open on any controller keeps them,
+see {ref}`sec-backends-upcie-dual`. Under `uio_pci_generic` a controller that
+may still write to them keeps them until the process exits.
+
 (sec-backends-upcie-cuda-p2p-cq-mirror)=
 
 ## Completions in device memory
@@ -123,10 +129,12 @@ Either way the range is whole device pages, 64 KiB on CUDA, since that is the
 granule the export works in.
 
 A registration does not outlive the devices: closing the last device drops
-every registration. Served, closing a controller drops the registrations made
-only through it, whatever their count, so a later `xnvme_buf_unregister()` of
-such a buffer returns `-EINVAL`; a buffer also registered through a controller
-that stays open keeps its registration.
+every registration. The memory stays the application's: unlike the heap, it is
+not kept for a controller that may still write to it, see
+{ref}`sec-backends-upcie-dual`. Served, closing a controller drops the
+registrations made only through it, whatever their count, so a later
+`xnvme_buf_unregister()` of such a buffer returns `-EINVAL`; a buffer also
+registered through a controller that stays open keeps its registration.
 
 Memory from `xnvme_buf_alloc()` lies in the heap and is left as it is. Host
 memory is not taken. Were the heap mapped through iommufd, the device would
@@ -153,13 +161,18 @@ they are:
 
 `gpu_id` is the CUDA device ordinal the device heap is allocated on. When a
 CUDA context is current on the opening thread, it must belong to that GPU, or
-the open fails with `EINVAL`.
+the open fails with `EINVAL`. While the CUDA runtime is up, an open with a
+`gpu_id` naming another GPU fails with `EINVAL` too. The default `0` counts: a
+device opened with `gpu_id` 1 followed by one that leaves it unset makes the
+second open fail.
 
 The device heap is rounded up to 64 KiB and the host heap to the hugepage size.
 
-Each heap is allocated once per process, on the first open, so the values given
+Each heap is allocated once per process, on the first open, so the sizes given
 to that open are the ones that take effect, and later opens leave the heaps as
-they are.
+they are. That holds until the last uPCIe controller of the process closes: an
+**upcie-cuda** device opened again while an **upcie** handle is still open
+gets the device heap of the first open, and has to name its GPU.
 
 Not every tool takes these options on its command line. **xnvmeperf** takes
 `--gpu-id` and sizes both heaps from the workload it is given, and **homi**
@@ -523,7 +536,8 @@ cd cijoe && cijoe tasks/test-gpu.yaml --config configs/<your-config>.toml
   {ref}`sec-backends-upcie-cuda-gpu-domain`. What a client submits from the host
   works either way.
 - **One GPU per process.** The device heap lives on the GPU chosen by the
-  first open. See {ref}`sec-backends-upcie-cuda-opts`.
+  first open, and an open naming another GPU fails with `EINVAL`. See
+  {ref}`sec-backends-upcie-cuda-opts`.
 - **No PRP list chaining.** Each request has a single 4 KiB PRP list page
   (512 entries). Combined with PRP1, the maximum transfer size per command
   is 513 × 4 KiB ≈ 2 MiB.

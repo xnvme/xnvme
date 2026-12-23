@@ -64,6 +64,10 @@ _xnvme_be_upcie_cplane_share_get(struct xnvme_dev *dev, struct xnvme_be_upcie_cp
 			      ? hostmem_shared_desc_nbytes(g_upcie_rte.mem.hp.nphys)
 			      : sizeof(struct hostmem_shared_desc);
 
+	err = xnvme_be_upcie_rte_pinned();
+	if (err) {
+		return err;
+	}
 	err = dmamem_heap_alloc(&g_upcie_rte.mem.heap, desc_nbytes, &desc_offset);
 	if (err) {
 		XNVME_DEBUG("FAILED: dmamem_heap_alloc(desc); err(%d)", err);

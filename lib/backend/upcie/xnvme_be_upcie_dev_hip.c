@@ -34,13 +34,28 @@ _hip_ctrlr_term(struct xnvme_be_upcie_hip_ctrlr *slot)
 	memset(slot, 0, sizeof(*slot));
 }
 
-static void
-_hip_rte_term(void)
+void
+xnvme_be_upcie_hip_rte_term(void)
 {
 	struct xnvme_buf_reg *reg;
+	int prev;
 
 	if (!g_upcie_hip_rte.is_initialized) {
 		return;
+	}
+	if (g_upcie_rte.mem.pinned) {
+		/* A controller may still write into the device heap and into the
+		 * mirrored CQs too, see _rte_pin(); they stay along with the host
+		 * heap */
+		return;
+	}
+
+	/* The last controller may be closed by a thread on another device */
+	if (hipGetDevice(&prev) != hipSuccess) {
+		prev = g_upcie_hip_rte.gpu_id;
+	}
+	if (prev != g_upcie_hip_rte.gpu_id) {
+		hipSetDevice(g_upcie_hip_rte.gpu_id);
 	}
 
 	xnvme_be_upcie_hip_cqmirror_term();
@@ -49,12 +64,34 @@ _hip_rte_term(void)
 		xnvme_buf_reg_remove(reg);
 	}
 	dmamem_destroy(&g_upcie_hip_rte.dmem);
+	g_upcie_hip_rte.dmem_is_shared = 0;
+	g_upcie_hip_rte.dmem_in_range = 0;
 	for (int i = 0; i < XNVME_BE_CREF_MAX_ENTRIES; ++i) {
 		_hip_ctrlr_term(&g_upcie_hip_rte.ctrlrs[i]);
 	}
 	hipmem_heap_term(&g_upcie_hip_rte.hip_heap);
 
+	if (prev != g_upcie_hip_rte.gpu_id) {
+		hipSetDevice(prev);
+	}
+
 	g_upcie_hip_rte.is_initialized = 0;
+}
+
+void
+xnvme_be_upcie_hip_ctrlr_release(struct xnvme_be_upcie_ctrlr *ctrlr)
+{
+	struct xnvme_be_upcie_hip_ctrlr *slot;
+
+	if (!g_upcie_hip_rte.is_initialized) {
+		return;
+	}
+
+	xnvme_be_upcie_served_mem_unmap_all(&g_upcie_hip_rte.dmem, ctrlr);
+	slot = _hip_ctrlr_slot_of(ctrlr);
+	if (slot) {
+		_hip_ctrlr_term(slot);
+	}
 }
 
 static struct xnvme_be_upcie_hip_ctrlr *
@@ -74,6 +111,21 @@ _hip_ctrlr_slot(struct xnvme_be_upcie_ctrlr *ctrlr)
 	}
 
 	return free_slot;
+}
+
+/* Served, whether the heap is registered through a controller other than the one of 'slot' */
+static int
+_hip_ctrlr_registered_other(const struct xnvme_be_upcie_hip_ctrlr *slot)
+{
+	for (int i = 0; i < XNVME_BE_CREF_MAX_ENTRIES; ++i) {
+		const struct xnvme_be_upcie_hip_ctrlr *other = &g_upcie_hip_rte.ctrlrs[i];
+
+		if ((other != slot) && other->ctrlr && other->reg_offset) {
+			return 1;
+		}
+	}
+
+	return 0;
 }
 
 static int
@@ -106,6 +158,21 @@ _hip_ctrlr_init(struct xnvme_be_upcie_ctrlr *ctrlr)
 		return err;
 	}
 
+	/* With no other registration left the server let go of the heap and may
+	 * have placed it elsewhere, so translate by what it says now */
+	if (!_hip_ctrlr_registered_other(slot)) {
+		dmamem_destroy(&g_upcie_hip_rte.dmem);
+		err = xnvme_be_upcie_dmem_from_desc(
+			&g_upcie_hip_rte.dmem, (void *)(uintptr_t)g_upcie_hip_rte.hip_heap.vaddr,
+			desc, DMAMEM_BACKING_HIPMEM,
+			(uint32_t)g_upcie_hip_rte.hip_config.device_pagesize);
+		if (err) {
+			XNVME_DEBUG("FAILED: xnvme_be_upcie_dmem_from_desc(); err(%d)", err);
+			_hip_ctrlr_term(slot);
+			return err;
+		}
+	}
+
 	return 0;
 }
 
@@ -115,6 +182,11 @@ _hip_rte_init(size_t heap_size, uint32_t gpu_id, struct xnvme_be_upcie_ctrlr *ct
 	int err;
 
 	if (g_upcie_hip_rte.is_initialized) {
+		if ((int)gpu_id != g_upcie_hip_rte.gpu_id) {
+			XNVME_DEBUG("FAILED: gpu_id(%u); the runtime is on gpu_id(%d)", gpu_id,
+				    g_upcie_hip_rte.gpu_id);
+			return -EINVAL;
+		}
 		return _hip_ctrlr_init(ctrlr);
 	}
 
@@ -282,7 +354,11 @@ _hip_dev_dmem_term(struct xnvme_dev *dev)
  *
  * Consequently, both the host hugepage runtime and the HIP device heap are
  * initialized from the deploy's host_heap_size/device_heap_size when the first
- * upcie-hip device is opened.
+ * upcie-hip device is opened. Both are released when the last upcie controller
+ * of the process closes, whichever upcie variant opened it; a HIP runtime still
+ * up when another upcie-hip device is opened is used as it is, with its heap
+ * size, and an open with another gpu_id fails with -EINVAL. Once the host heap
+ * is pinned the base dev_open refuses, before a runtime is brought up.
  */
 static int
 xnvme_be_upcie_hip_dev_open(struct xnvme_dev *dev)
@@ -309,9 +385,6 @@ xnvme_be_upcie_hip_dev_open(struct xnvme_dev *dev)
 	err = _hip_dev_dmem_init(dev);
 	if (err) {
 		XNVME_DEBUG("FAILED: _hip_dev_dmem_init(); err(%d)", err);
-		if (!atomic_load(&g_hip_ctrlr_count)) {
-			_hip_rte_term();
-		}
 		return err;
 	}
 
@@ -319,26 +392,28 @@ xnvme_be_upcie_hip_dev_open(struct xnvme_dev *dev)
 	return 0;
 }
 
-static int
-xnvme_be_upcie_hip_ctrlr_term(void *handle)
-{
-	xnvme_be_upcie_served_mem_unmap_all(&g_upcie_hip_rte.dmem, handle);
-	for (int i = 0; i < XNVME_BE_CREF_MAX_ENTRIES; ++i) {
-		if (g_upcie_hip_rte.ctrlrs[i].ctrlr == handle) {
-			_hip_ctrlr_term(&g_upcie_hip_rte.ctrlrs[i]);
-		}
-	}
-
-	return xnvme_be_upcie_ctrlr_term(handle);
-}
-
+/**
+ * The registrations made with xnvme_buf_register() go with the last device, as there is no
+ * device left to unregister them through. The device heap is not released here but with the
+ * last controller, by _rte_term(): the controller this device was on may still write into it,
+ * and its close, which says so, comes after this.
+ */
 static void
 xnvme_be_upcie_hip_dev_close(struct xnvme_dev *dev)
 {
+	struct xnvme_buf_reg *reg;
+
 	_hip_dev_dmem_term(dev);
 
 	if (atomic_fetch_sub(&g_hip_ctrlr_count, 1) == 1) {
-		_hip_rte_term();
+		xnvme_be_upcie_served_mem_unmap_all(&g_upcie_hip_rte.dmem, NULL);
+		while ((reg = xnvme_buf_reg_any(&g_upcie_hip_rte.dmem))) {
+			/* Served, the range is forgotten even when the server keeps it */
+			if (!g_upcie_rte.connection.alive) {
+				xnvme_be_upcie_dmamem_unmap(&g_upcie_hip_rte.dmem, reg->vaddr);
+			}
+			xnvme_buf_reg_remove(reg);
+		}
 	}
 	xnvme_be_upcie_dev_close(dev);
 }
@@ -351,7 +426,7 @@ struct xnvme_be_dev g_xnvme_be_upcie_dev_hip = {
 	.dev_close = xnvme_be_upcie_hip_dev_close,
 	.id = "upcie-hip",
 	.ctrlr_init = xnvme_be_upcie_ctrlr_init,
-	.ctrlr_term = xnvme_be_upcie_hip_ctrlr_term,
+	.ctrlr_term = xnvme_be_upcie_ctrlr_term,
 #else
 	.dev_open = xnvme_be_nosys_dev_open,
 	.dev_close = xnvme_be_nosys_dev_close,

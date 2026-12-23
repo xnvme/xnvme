@@ -18,6 +18,13 @@ xnvme_be_upcie_cuda_buf_alloc(const struct xnvme_dev *dev, size_t nbytes, uint64
 {
 	const struct xnvme_be_upcie_state *state = &xnvme_be_state(dev)->upcie_state;
 	void *buf;
+	int err;
+
+	err = xnvme_be_upcie_rte_pinned();
+	if (err) {
+		errno = -err;
+		return NULL;
+	}
 
 	buf = cudamem_dma_malloc(&g_upcie_cuda_rte.cuda_heap, nbytes);
 	if (!buf) {

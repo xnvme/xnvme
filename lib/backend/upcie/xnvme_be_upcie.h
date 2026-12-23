@@ -4,6 +4,7 @@
 
 #ifndef __INTERNAL_XNVME_BE_UPCIE_H
 #define __INTERNAL_XNVME_BE_UPCIE_H
+#include <errno.h>
 #include <pthread.h>
 #include <stdatomic.h>
 
@@ -120,7 +121,9 @@ struct xnvme_be_upcie_rte_type1 {
  * The DMA memory every controller allocates from, whatever the mode
  *
  * The `_alive` flags say how far bring-up got, so teardown unwinds exactly
- * what was set up and in the reverse order.
+ * what was set up and in the reverse order. Once `pinned` is set nothing is
+ * unwound, and nothing is opened or allocated in this process; controllers
+ * already open do I/O only with what they already hold.
  */
 struct xnvme_be_upcie_rte_mem {
 	struct hostmem_config config;
@@ -130,6 +133,7 @@ struct xnvme_be_upcie_rte_mem {
 	int hp_alive;   ///< Whether hp holds an allocation
 	int dmem_alive; ///< Whether dmem wraps hp
 	int heap_alive; ///< Whether heap is initialized
+	int pinned;     ///< A controller may still DMA into it; kept until the process ends
 };
 
 /**
@@ -164,6 +168,24 @@ struct xnvme_be_upcie_rte {
 };
 
 extern struct xnvme_be_upcie_rte g_upcie_rte;
+
+/**
+ * Refuse what would take memory, or a device handle, once the heap is pinned
+ *
+ * Unlocked; it relies on opens and closes being serialized, as they are today.
+ *
+ * @return 0 when the heap is not pinned, -EBUSY when it is
+ */
+static inline int
+xnvme_be_upcie_rte_pinned(void)
+{
+	if (g_upcie_rte.mem.pinned) {
+		XNVME_DEBUG("FAILED: the heap is pinned; a controller may still write to it");
+		return -EBUSY;
+	}
+
+	return 0;
+}
 
 extern struct xnvme_be_mem g_xnvme_be_upcie_mem;
 extern struct xnvme_be_admin g_xnvme_be_upcie_admin;
@@ -247,6 +269,28 @@ void *
 xnvme_be_upcie_ctrlr_init(struct xnvme_dev *dev);
 int
 xnvme_be_upcie_ctrlr_term(void *handle);
+
+/**
+ * The GPU runtimes of `upcie-cuda` and `upcie-hip`, released with the host runtime
+ *
+ * The controller hooks let go of what a GPU runtime holds for `ctrlr` while the controller is
+ * still there; xnvme_be_upcie_ctrlr_term() calls them on every controller, whichever variant
+ * opened it, since the variants share it. The runtime hooks release the device heap and what
+ * sits on it; _rte_term() calls them, so the device heap goes with the last controller and is
+ * kept when the host heap is. Each does nothing when its runtime is not up.
+ */
+#ifdef XNVME_BE_UPCIE_CUDA_ENABLED
+void
+xnvme_be_upcie_cuda_ctrlr_release(struct xnvme_be_upcie_ctrlr *ctrlr);
+void
+xnvme_be_upcie_cuda_rte_term(void);
+#endif
+#ifdef XNVME_BE_UPCIE_HIP_ENABLED
+void
+xnvme_be_upcie_hip_ctrlr_release(struct xnvme_be_upcie_ctrlr *ctrlr);
+void
+xnvme_be_upcie_hip_rte_term(void);
+#endif
 
 /**
  * The admin, sync and async paths, shared by `upcie`, `upcie-cuda` and `upcie-hip`

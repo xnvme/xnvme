@@ -95,6 +95,10 @@ xnvme_be_upcie_hip_queue_init(struct xnvme_queue *queue, int opts)
 	if (!(opts & XNVME_QUEUE_P2P_CQ_MIRROR)) {
 		return xnvme_be_upcie_queue_init(queue, opts);
 	}
+	err = xnvme_be_upcie_rte_pinned();
+	if (err) {
+		return err;
+	}
 	/* A GPU-issued queue synchronises the device, which a resident kernel never lets idle */
 	if (xnvme_be_upcie_hip_gpu_nqueues()) {
 		XNVME_DEBUG("FAILED: a GPU-issued queue is open");
