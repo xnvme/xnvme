@@ -245,6 +245,9 @@ Both publish **OCI** artifacts on **GHCR**.
    * - ``verify-nvme-pcie-emulated / (debian, trixie-iommu_disabled, ...)``
      - ``refenv/systems-devenv/host`` (upstream QEMU + CIJOE + vfu_kvssd)
      - ``refenv/nosi/debian-13-headless``
+   * - ``verify-nvme-pcie-emulated / (ubuntu, 2610-iommu39, ...)``
+     - ``refenv/systems-devenv/host`` (upstream QEMU + CIJOE + vfu_kvssd)
+     - ``refenv/systems-devenv/guest-ubuntu-2610``
    * - ``verify-nvme-pcie-emulated / (freebsd, 14, ...)``
      - ``refenv/systems-devenv/host`` (upstream QEMU + CIJOE + vfu_kvssd)
      - ``refenv/nosi/freebsd-14-headless``
