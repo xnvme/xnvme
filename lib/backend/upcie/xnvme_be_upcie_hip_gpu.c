@@ -581,6 +581,28 @@ xnvme_hip_queue_destroy(struct xnvme_dev *dev, struct xnvme_hip_queue *queue)
 }
 
 void
+xnvme_be_upcie_hip_gpu_dev_term(struct xnvme_dev *dev)
+{
+	struct xnvme_be_upcie_state *state = &xnvme_be_state(dev)->upcie_state;
+	int prev;
+
+	if (_hip_device_enter(&prev)) {
+		XNVME_DEBUG("FAILED: making GPU(%d) current", g_upcie_hip_rte.gpu_id);
+		return;
+	}
+	for (size_t i = 0; i < NQUEUES; ++i) {
+		struct _hip_gpu_queue *rec = &g_hip_gpu.queues[i];
+
+		if (rec->ctrlr != state->ctrlr || !rec->queue) {
+			continue;
+		}
+		_hip_gpu_queue_release(dev, state, rec);
+		--g_hip_gpu_nqueues;
+	}
+	_hip_device_leave(prev);
+}
+
+void
 xnvme_be_upcie_hip_gpu_ctrlr_term(struct xnvme_be_upcie_ctrlr *ctrlr)
 {
 	for (size_t i = 0; i < NQUEUES; ++i) {

@@ -50,9 +50,9 @@ _hip_rte_term(void)
 	}
 
 	xnvme_be_upcie_hip_cqmirror_term();
-	/* xnvme_dev_close() closes the last device before its controller, so the GPU-issued
-	 * queues of each controller are forgotten here, before xnvme_be_upcie_hip_gpu_term();
-	 * see xnvme_be_upcie_hip_gpu_ctrlr_term() for which of them are deleted */
+	/* The last upcie-hip device of each controller deleted its GPU-issued queues when it
+	 * closed; the records left are forgotten here, before xnvme_be_upcie_hip_gpu_term(), see
+	 * xnvme_be_upcie_hip_gpu_ctrlr_term() for which of them are deleted */
 	for (int i = 0; i < XNVME_BE_CREF_MAX_ENTRIES; ++i) {
 		if (g_upcie_hip_rte.ctrlrs[i].ctrlr) {
 			xnvme_be_upcie_hip_gpu_ctrlr_term(g_upcie_hip_rte.ctrlrs[i].ctrlr);
@@ -331,6 +331,14 @@ xnvme_be_upcie_hip_dev_open(struct xnvme_dev *dev)
 		return err;
 	}
 
+	{
+		struct xnvme_be_upcie_state *state = &xnvme_be_state(dev)->upcie_state;
+		struct xnvme_be_upcie_hip_ctrlr *slot = _hip_ctrlr_slot_of(state->ctrlr);
+
+		if (slot) {
+			++slot->ndevs;
+		}
+	}
 	atomic_fetch_add(&g_hip_ctrlr_count, 1);
 	return 0;
 }
@@ -352,6 +360,12 @@ xnvme_be_upcie_hip_ctrlr_term(void *handle)
 static void
 xnvme_be_upcie_hip_dev_close(struct xnvme_dev *dev)
 {
+	struct xnvme_be_upcie_state *state = &xnvme_be_state(dev)->upcie_state;
+	struct xnvme_be_upcie_hip_ctrlr *slot = _hip_ctrlr_slot_of(state->ctrlr);
+
+	if (slot && !--slot->ndevs) {
+		xnvme_be_upcie_hip_gpu_dev_term(dev);
+	}
 	_hip_dev_dmem_term(dev);
 
 	if (atomic_fetch_sub(&g_hip_ctrlr_count, 1) == 1) {

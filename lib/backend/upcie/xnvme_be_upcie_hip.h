@@ -21,6 +21,7 @@ struct xnvme_be_upcie_hip_ctrlr {
 	int db_registered; ///< Whether the doorbell page is ours to hipHostUnregister()
 	uint64_t qpool_reg_offset;  ///< Served: the pool of the GPU-issued queues, registered once
 	uint64_t cqpool_reg_offset; ///< Served: the pool of the mirrored CQs, registered once
+	int ndevs;                  ///< The upcie-hip devices open on the controller
 };
 
 /**
@@ -54,10 +55,22 @@ int
 xnvme_be_upcie_hip_gpu_nqueues(void);
 
 /**
- * Forget the GPU-issued queues of 'ctrlr', also those not destroyed. With a server they are
- * deleted first, and one whose delete fails keeps its region until xnvme_be_upcie_hip_gpu_term().
- * Without one they are not deleted: resetting the controller ends them, and they stay created
- * while an upcie device keeps the controller open
+ * Delete the GPU-issued queues of the controller of 'dev' that were not destroyed; called when the
+ * last upcie-hip device of the controller closes, since an upcie device can keep the controller
+ * open, and with it the queues, after the pool is freed. A queue whose delete fails keeps its
+ * region until xnvme_be_upcie_hip_gpu_term(). The queues are not deleted when the GPU of the
+ * runtime cannot be made current
+ */
+void
+xnvme_be_upcie_hip_gpu_dev_term(struct xnvme_dev *dev);
+
+/**
+ * Forget the GPU-issued queues of 'ctrlr'. xnvme_be_upcie_hip_gpu_dev_term() has deleted them
+ * when the last upcie-hip device of 'ctrlr' closed, so the records left are of queues whose delete
+ * failed, which keep their regions until xnvme_be_upcie_hip_gpu_term(), and of queues that
+ * xnvme_be_upcie_hip_gpu_dev_term() did not delete because the GPU of the runtime could not be
+ * made current. With a server, the latter are deleted here; without one, resetting the
+ * controller deletes them
  */
 void
 xnvme_be_upcie_hip_gpu_ctrlr_term(struct xnvme_be_upcie_ctrlr *ctrlr);

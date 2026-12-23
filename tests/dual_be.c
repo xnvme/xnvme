@@ -6,6 +6,9 @@
 #include <stdlib.h>
 
 #include <libxnvme.h>
+#ifdef XNVME_HIP_ENABLED
+#include <libxnvme_hip.h>
+#endif
 
 static int
 open_alt(struct xnvme_cli *cli, struct xnvme_dev **alt_dev)
@@ -192,6 +195,96 @@ exit:
 	return err;
 }
 
+#ifdef XNVME_HIP_ENABLED
+#define NQUEUES_MAX 1024
+
+/**
+ * Count the I/O queues that 'dev' can create, by creating them until one fails; returns -E2BIG
+ * when NQUEUES_MAX queues are created, since the count then says nothing about a leaked queue
+ */
+static int
+count_queues(struct xnvme_dev *dev, uint32_t *count)
+{
+	static struct xnvme_queue *queues[NQUEUES_MAX];
+	uint32_t nqueues = 0;
+	int err = 0;
+
+	while (nqueues < NQUEUES_MAX) {
+		err = xnvme_queue_init(dev, 4, 0, &queues[nqueues]);
+		if (err) {
+			break;
+		}
+		nqueues += 1;
+	}
+	for (uint32_t i = 0; i < nqueues; ++i) {
+		xnvme_queue_term(queues[i]);
+	}
+	if (nqueues == NQUEUES_MAX) {
+		xnvme_cli_perr("more than NQUEUES_MAX I/O queues", -E2BIG);
+		return -E2BIG;
+	}
+	if (!nqueues) {
+		xnvme_cli_perr("xnvme_queue_init()", err);
+		return err ? err : -EIO;
+	}
+	*count = nqueues;
+
+	return 0;
+}
+#endif
+
+/**
+ * Close the --alt-be device, upcie-hip, without destroying its GPU-issued queue, while the --be
+ * device, upcie, keeps the controller open; the --be device must then create as many I/O queues
+ * as before --alt-be was opened
+ */
+static int
+sub_hip_queue_close(struct xnvme_cli *cli)
+{
+#ifdef XNVME_HIP_ENABLED
+	struct xnvme_dev *alt_dev, *dev = cli->args.dev;
+	struct xnvme_hip_queue *queue = NULL;
+	uint32_t before = 0, after = 0;
+	int err;
+
+	err = count_queues(dev, &before);
+	if (err) {
+		return err;
+	}
+
+	err = open_alt(cli, &alt_dev);
+	if (err) {
+		return err;
+	}
+	err = xnvme_hip_queue_create(alt_dev, 32, 0, &queue);
+	if (err) {
+		xnvme_cli_perr("xnvme_hip_queue_create()", err);
+		xnvme_dev_close(alt_dev);
+		return err;
+	}
+	xnvme_dev_close(alt_dev);
+
+	err = count_queues(dev, &after);
+	if (err) {
+		return err;
+	}
+	if (after != before) {
+		fprintf(stderr, "FAIL: %u I/O queues after closing --alt-be, %u before\n", after,
+			before);
+		return -EIO;
+	}
+	printf("PASS: closing --alt-be deleted its queue (%u I/O queues before and after)\n",
+	       after);
+
+	return 0;
+#else
+	(void)cli;
+	xnvme_cli_pinf("SKIPPED: xNVMe is built without HIP");
+
+	return 0;
+#endif
+}
+
 static struct xnvme_cli_sub g_subs[] = {
 	{
 		"io-cmp",
@@ -217,6 +310,23 @@ static struct xnvme_cli_sub g_subs[] = {
 		"sharing the same NVMe controller, then byte-compare the responses.\n"
 		"A mismatch indicates dual-backend operation returned inconsistent data.",
 		sub_idfy_cmp,
+		{
+			{XNVME_CLI_OPT_POSA_TITLE, XNVME_CLI_SKIP},
+			{XNVME_CLI_OPT_URI, XNVME_CLI_POSA},
+			{XNVME_CLI_OPT_NON_POSA_TITLE, XNVME_CLI_SKIP},
+			{XNVME_CLI_OPT_BE, XNVME_CLI_LREQ},
+			{XNVME_CLI_OPT_ALT_BE, XNVME_CLI_LREQ},
+			{XNVME_CLI_OPT_DEV_NSID, XNVME_CLI_LREQ},
+		},
+	},
+	{
+		"hip-queue-close",
+		"Close --alt-be with a GPU-issued queue and check the queue is deleted",
+		"Create a GPU-issued queue on the --alt-be device, upcie-hip, and close that\n"
+		"device without destroying the queue, while the --be device, upcie, keeps\n"
+		"the controller open. The --be device must then create as many I/O queues\n"
+		"as before --alt-be was opened.",
+		sub_hip_queue_close,
 		{
 			{XNVME_CLI_OPT_POSA_TITLE, XNVME_CLI_SKIP},
 			{XNVME_CLI_OPT_URI, XNVME_CLI_POSA},
