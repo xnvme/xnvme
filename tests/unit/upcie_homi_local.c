@@ -43,6 +43,9 @@
  *   client's other queue pairs are deleted, and DEVICE_RESET gives back the queue pair, also one
  *   whose SQ is in a region the client reported; a client that stays frees it after the reset
  *   without a delete command;
+ * - with the server of xnvme_cplane_serve(), in a child, a DEVICE_RESET leaves Bus Master Enable
+ *   set when a client with a stuck queue pair goes after the controller completed the reset's
+ *   commands, and the release of that client cleared Bus Master Enable;
  * - a client's connect to a socket whose listener never accepts returns EAGAIN;
  * - with the server of xnvme_cplane_serve(), in a child, a DEVICE_RESET is answered to the client
  *   that sent it, also when another client goes whose last command was a DEVICE_RESET;
@@ -108,6 +111,7 @@ static struct fake {
 	volatile int notice_at_shutdown; ///< Whether watch_sock had a message at CC.SHN; -1 unseen
 	volatile int bme_watch;          ///< At the next disable, look at Bus Master Enable
 	volatile int bme_at_disable;     ///< Bus Master Enable was set when CC.EN cleared
+	void (*volatile at_nqueues)(struct fake *f); ///< Run once at the next Number of Queues
 } g_fake, g_fake2;
 
 #define CFG_COMMAND 4       ///< The offset of the Command register in configuration space
@@ -253,6 +257,12 @@ fake_main(void *arg)
 				continue;
 			case 0x09: ///< Set Features
 				f->aec = cmd->cdw11;
+				if (((cmd->cdw10 & 0xFF) == 0x07) && f->at_nqueues) {
+					void (*fn)(struct fake *f) = f->at_nqueues;
+
+					f->at_nqueues = NULL;
+					fn(f);
+				}
 				break;
 			case 0x02: ///< Get Log Page
 				fake_log(cmd);
@@ -2060,6 +2070,78 @@ reset_answers_the_resetter(void)
 	_exit(g_reset_err ? 1 : 0);
 }
 
+static void
+serve_join(pthread_t srv);
+
+static struct upcie_ipc_conn g_racer;
+static volatile int g_racer_bme_cleared = -1;
+
+/*
+ * At the Set Features of Number of Queues, the last command of nvme_controller_reset(): client
+ * g_racer, which holds a stuck queue pair, goes, and its release clears Bus Master Enable. The
+ * fake waits for the clear before it posts the completion, as a completion the controller wrote
+ * before the clear reached it.
+ */
+static void
+racer_goes(struct fake *f)
+{
+	upcie_ipc_conn_close(&g_racer);
+	for (int i = 0; i < 3000; ++i) {
+		if (!(cfg_command(f) & CFG_COMMAND_BME)) {
+			g_racer_bme_cleared = 1;
+			return;
+		}
+		usleep(1000);
+	}
+	g_racer_bme_cleared = 0;
+}
+
+/*
+ * The server of xnvme_cplane_serve(), in the child: client A's QPAIR_FREE on controller 0 times
+ * out, which fails the controller. Client B's DEVICE_RESET of controller 0 sets Bus Master Enable
+ * and resets the controller, and A goes once the controller completed the reset's commands. The
+ * release of A clears Bus Master Enable, as A's queue pair is stuck. The reset is answered with
+ * success, so Bus Master Enable must be set after it.
+ */
+static void
+reset_after_a_failed_release(void)
+{
+	struct upcie_ipc_conn b = {0};
+	struct timeval tv = {.tv_sec = 6};
+	pthread_t srv;
+	uint32_t qid = 0;
+	int alloc, timed_out, reset, bme;
+
+	serve_up(&srv);
+
+	sock_open(&g_racer);
+	attach_to(&g_racer, 0);
+	sock_open(&b);
+	attach_to(&b, 0);
+	assert(!setsockopt(b.sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv)));
+
+	alloc = qpair_alloc_on(&g_racer, 0, &qid);
+	g_fake.mute = 1;
+	timed_out = qpair_free_on(&g_racer, 0, qid) == -ETIMEDOUT;
+	g_fake.mute = 0;
+
+	g_fake.at_nqueues = racer_goes;
+	reset = upcie_ipc_conn_device_reset(&b, 0);
+	bme = (cfg_command(&g_fake) & CFG_COMMAND_BME) != 0;
+	/* Without Bus Master Enable, the server's next admin command waits for the admin timeout,
+	 * so the child ends without stopping the server */
+	if (alloc || !timed_out || (g_racer_bme_cleared != 1) || reset || !bme) {
+		printf("  alloc(%d) timed out(%d) release cleared Bus Master Enable(%d) "
+		       "DEVICE_RESET(%d) Bus Master Enable after(%d)\n",
+		       alloc, timed_out, g_racer_bme_cleared, reset, bme);
+		fflush(stdout);
+		_exit(1);
+	}
+	upcie_ipc_conn_close(&b);
+	serve_join(srv);
+	_exit(0);
+}
+
 /*
  * In the child, a client that agreed to messages of UPCIE_IPC_MSG_NBYTES_BASE takes an
  * asynchronous event whose log page, the Changed Namespace List, does not fit with it: the server
@@ -2308,6 +2390,27 @@ test_reset_answers_the_resetter(void)
 	return 0;
 }
 
+/*
+ * A release that clears Bus Master Enable after the controller completed a reset's commands does
+ * not leave the controller without Bus Master Enable once the reset is answered with success
+ */
+static int
+test_reset_after_a_failed_release(void)
+{
+	int status = in_child(reset_after_a_failed_release);
+
+	if (status) {
+		printf("FAILED: a DEVICE_RESET during a release that clears Bus Master Enable; "
+		       "exit(%d)\n",
+		       status);
+		return 1;
+	}
+	printf("PASSED: a DEVICE_RESET answered with success leaves Bus Master Enable set after a "
+	       "release that cleared it\n");
+
+	return 0;
+}
+
 static int
 test_stop_during_gone(void)
 {
@@ -2350,6 +2453,7 @@ main(void)
 	setvbuf(stdout, NULL, _IOLBF, 0);
 	/* Before rte_up(), so the child has a heap of its own */
 	failed += test_reset_answers_the_resetter();
+	failed += test_reset_after_a_failed_release();
 	failed += test_event_without_log();
 	failed += test_stop_during_gone();
 	failed += test_gone_busy_kept_until_stop();
