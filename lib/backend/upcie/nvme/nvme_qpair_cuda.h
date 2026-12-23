@@ -12,6 +12,8 @@
  * @file nvme_qpair_cuda.h
  * @version 0.13.1
  */
+#ifndef __INTERNAL_XNVME_BE_UPCIE_NVME_QPAIR_CUDA_H
+#define __INTERNAL_XNVME_BE_UPCIE_NVME_QPAIR_CUDA_H
 
 #ifndef __device__
 #define __device__
@@ -228,3 +230,5 @@ nvme_qpair_cuda_io(struct nvme_qpair_cuda *qp, struct nvme_command *cmd, size_t 
 
 	return (cpl.status & 0x1FE) >> 1;
 }
+
+#endif /* __INTERNAL_XNVME_BE_UPCIE_NVME_QPAIR_CUDA_H */
