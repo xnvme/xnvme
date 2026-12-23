@@ -4,9 +4,11 @@
 
 #include <errno.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include <libxnvme.h>
 #ifdef XNVME_HIP_ENABLED
+#include <hip/hip_runtime_api.h>
 #include <libxnvme_hip.h>
 #endif
 
@@ -21,6 +23,7 @@ open_alt(struct xnvme_cli *cli, struct xnvme_dev **alt_dev)
 
 	opts.be = cli->args.alt_be;
 	opts.nsid = cli->args.dev_nsid;
+	opts.homi_id = cli->args.homi_id;
 
 	*alt_dev = xnvme_dev_open(uri, &opts);
 	if (!(*alt_dev)) {
@@ -285,6 +288,128 @@ sub_hip_queue_close(struct xnvme_cli *cli)
 #endif
 }
 
+#ifdef XNVME_HIP_ENABLED
+/* The leading fields of struct xnvme_hip_queue, which libxnvme_hip.h defines for hipcc only */
+struct hip_queue_head {
+	void *sq;
+	void *cq;
+	void *sqdb;
+	void *cqdb;
+	uint32_t qid;
+};
+
+/**
+ * Open 'uri' with upcie and then with upcie-hip, so upcie opens the controller, create a
+ * GPU-issued queue and close both devices; the doorbell that the GPU writes for the queue must
+ * then no longer be registered with HIP
+ */
+static int
+doorbells_released(struct xnvme_cli *cli, const char *uri)
+{
+	struct xnvme_opts opts = {0};
+	struct xnvme_hip_queue *queue = NULL;
+	struct xnvme_dev *dev, *hip_dev;
+	struct hip_queue_head head;
+	hipPointerAttribute_t attr;
+	hipError_t herr;
+	int err;
+
+	xnvme_opts_set_defaults(&opts);
+	opts.nsid = cli->args.dev_nsid;
+	opts.homi_id = cli->args.homi_id;
+
+	opts.be = "upcie";
+	dev = xnvme_dev_open(uri, &opts);
+	if (!dev) {
+		err = -errno;
+		xnvme_cli_perr("xnvme_dev_open(upcie)", err);
+		return err;
+	}
+	opts.be = "upcie-hip";
+	hip_dev = xnvme_dev_open(uri, &opts);
+	if (!hip_dev) {
+		err = -errno;
+		xnvme_cli_perr("xnvme_dev_open(upcie-hip)", err);
+		xnvme_dev_close(dev);
+		return err;
+	}
+	err = xnvme_hip_queue_create(hip_dev, 32, 0, &queue);
+	if (err) {
+		xnvme_cli_perr("xnvme_hip_queue_create()", err);
+	} else {
+		if (hipMemcpy(&head, queue, sizeof(head), hipMemcpyDeviceToHost) != hipSuccess) {
+			err = -EIO;
+			xnvme_cli_perr("hipMemcpy(queue)", err);
+		}
+		xnvme_hip_queue_destroy(hip_dev, queue);
+	}
+	xnvme_dev_close(hip_dev);
+	xnvme_dev_close(dev);
+	if (err) {
+		return err;
+	}
+
+	herr = hipPointerGetAttributes(&attr, head.sqdb);
+	(void)hipGetLastError();
+	if ((herr == hipSuccess) && (attr.type != hipMemoryTypeUnregistered)) {
+		fprintf(stderr,
+			"FAIL: %s: the doorbells of qid(%u) are registered after closing\n", uri,
+			head.qid);
+		return -EIO;
+	}
+
+	return 0;
+}
+#endif
+
+/**
+ * Keep an upcie-hip device of the first controller open, then open each controller of
+ * --alt-uri with upcie and upcie-hip and close it again; closing a controller must release
+ * the doorbells that the GPU-issued queues of the controller wrote
+ */
+static int
+sub_hip_doorbells(struct xnvme_cli *cli)
+{
+#ifdef XNVME_HIP_ENABLED
+	struct xnvme_dev *alt_dev;
+	char *list = NULL;
+	int ncycled = 0, err;
+
+	if (!cli->args.alt_uri) {
+		xnvme_cli_perr("Give the other controllers with --alt-uri", -EINVAL);
+		return -EINVAL;
+	}
+	list = strdup(cli->args.alt_uri);
+	if (!list) {
+		return -errno;
+	}
+
+	/* Keeps the upcie-hip runtime, and with it the controller slots, across the closes */
+	err = open_alt(cli, &alt_dev);
+	if (err) {
+		free(list);
+		return err;
+	}
+	for (char *uri = strtok(list, ","); uri && !err; uri = strtok(NULL, ",")) {
+		err = doorbells_released(cli, uri);
+		ncycled += 1;
+	}
+	xnvme_dev_close(alt_dev);
+	free(list);
+	if (err) {
+		return err;
+	}
+	printf("PASS: closing %d controllers released their doorbells\n", ncycled);
+
+	return 0;
+#else
+	(void)cli;
+	xnvme_cli_pinf("SKIPPED: xNVMe is built without HIP");
+
+	return 0;
+#endif
+}
+
 static struct xnvme_cli_sub g_subs[] = {
 	{
 		"io-cmp",
@@ -334,6 +459,25 @@ static struct xnvme_cli_sub g_subs[] = {
 			{XNVME_CLI_OPT_BE, XNVME_CLI_LREQ},
 			{XNVME_CLI_OPT_ALT_BE, XNVME_CLI_LREQ},
 			{XNVME_CLI_OPT_DEV_NSID, XNVME_CLI_LREQ},
+		},
+	},
+	{
+		"hip-doorbells",
+		"Close controllers that upcie opened and check their doorbells are released",
+		"Keep the --alt-be device, upcie-hip, of the first controller open. Then open\n"
+		"each controller of --alt-uri with upcie and with upcie-hip, create a\n"
+		"GPU-issued queue and close both devices. The doorbells of the queue must\n"
+		"then no longer be registered with HIP.",
+		sub_hip_doorbells,
+		{
+			{XNVME_CLI_OPT_POSA_TITLE, XNVME_CLI_SKIP},
+			{XNVME_CLI_OPT_URI, XNVME_CLI_POSA},
+			{XNVME_CLI_OPT_NON_POSA_TITLE, XNVME_CLI_SKIP},
+			{XNVME_CLI_OPT_BE, XNVME_CLI_LREQ},
+			{XNVME_CLI_OPT_ALT_BE, XNVME_CLI_LREQ},
+			{XNVME_CLI_OPT_ALT_URI, XNVME_CLI_LREQ},
+			{XNVME_CLI_OPT_DEV_NSID, XNVME_CLI_LREQ},
+			{XNVME_CLI_OPT_HOMI_ID, XNVME_CLI_LOPT},
 		},
 	},
 };

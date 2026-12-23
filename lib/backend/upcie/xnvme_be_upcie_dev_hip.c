@@ -324,9 +324,17 @@ xnvme_be_upcie_hip_dev_open(struct xnvme_dev *dev)
 	 * (queues, PRP lists) stays on the host heap set by the base dev_open. */
 	err = _hip_dev_dmem_init(dev);
 	if (err) {
+		struct xnvme_be_upcie_state *state = &xnvme_be_state(dev)->upcie_state;
+		struct xnvme_be_upcie_hip_ctrlr *slot = _hip_ctrlr_slot_of(state->ctrlr);
+
 		XNVME_DEBUG("FAILED: _hip_dev_dmem_init(); err(%d)", err);
 		if (!atomic_load(&g_hip_ctrlr_count)) {
 			_hip_rte_term();
+		} else if (slot && !slot->ndevs) {
+			/* As xnvme_be_upcie_hip_dev_close() does for the last device of a
+			 * controller */
+			xnvme_be_upcie_served_mem_unmap_all(&g_upcie_hip_rte.dmem, state->ctrlr);
+			_hip_ctrlr_term(slot);
 		}
 		return err;
 	}
@@ -363,8 +371,13 @@ xnvme_be_upcie_hip_dev_close(struct xnvme_dev *dev)
 	struct xnvme_be_upcie_state *state = &xnvme_be_state(dev)->upcie_state;
 	struct xnvme_be_upcie_hip_ctrlr *slot = _hip_ctrlr_slot_of(state->ctrlr);
 
+	/* xnvme_be_upcie_hip_ctrlr_term() runs only for a controller that upcie-hip opened, so the
+	 * slot is cleared here; a controller allocated later at the same address would otherwise
+	 * match the slot, and take its doorbells */
 	if (slot && !--slot->ndevs) {
 		xnvme_be_upcie_hip_gpu_dev_term(dev);
+		xnvme_be_upcie_served_mem_unmap_all(&g_upcie_hip_rte.dmem, state->ctrlr);
+		_hip_ctrlr_term(slot);
 	}
 	_hip_dev_dmem_term(dev);
 
