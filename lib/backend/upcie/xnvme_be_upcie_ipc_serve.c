@@ -1291,7 +1291,7 @@ _reset_ctrlr(uint32_t dev_index)
 	struct ipc_ctrlr *c;
 	uint8_t *bar0;
 	uint64_t cap;
-	int err;
+	int locked, err;
 
 	if ((dev_index >= g_upcie_ipc_nctrlrs) || !g_upcie_ipc_ctrlrs[dev_index].ctrl ||
 	    g_upcie_ipc_ctrlrs[dev_index].ctrl->removed) {
@@ -1327,6 +1327,16 @@ _reset_ctrlr(uint32_t dev_index)
 		return err;
 	}
 
+	/* A release that failed meanwhile cleared Bus Master Enable, possibly after the controller
+	 * completed the commands above. The base stops a client's controllers under its lock, so
+	 * under it the queue pairs are marked lost and Bus Master Enable is set again: a release
+	 * before this has its clear undone, and a release after it finds no stuck queue pair */
+	locked = pthread_mutex_lock(&g_upcie_ipc_srv.lock);
+	if (locked && (locked != EDEADLK)) {
+		XNVME_DEBUG("FAILED: pthread_mutex_lock(); err(%d)", locked);
+		upcie_server_dev_fail(&g_upcie_ipc_srv, dev_index);
+		return -locked;
+	}
 	pthread_mutex_lock(&g_upcie_ipc_lock);
 	for (uint32_t qid = 1; qid < c->nqpairs; ++qid) {
 		if (c->qpairs[qid].conn || c->qpairs[qid].stuck) {
@@ -1337,6 +1347,16 @@ _reset_ctrlr(uint32_t dev_index)
 	c->generation += 1;
 	notice.generation = c->generation;
 	pthread_mutex_unlock(&g_upcie_ipc_lock);
+	err = upcie_device_bus_master_set(&c->ctrl->dev, 1);
+	if (!locked) {
+		pthread_mutex_unlock(&g_upcie_ipc_srv.lock);
+	}
+	if (err) {
+		XNVME_DEBUG("FAILED: setting Bus Master Enable of controller %u; err(%d)",
+			    dev_index, err);
+		upcie_server_dev_fail(&g_upcie_ipc_srv, dev_index);
+		return err;
+	}
 
 	/* Nobody hands back the queue pairs of a client that went, whose delete failed */
 	if (_qpairs_forget(c)) {
