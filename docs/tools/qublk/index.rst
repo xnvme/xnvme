@@ -11,6 +11,11 @@ the Linux ``ublk_drv`` over ``io_uring``, and services them through the
 :ref:`sec-backends-upcie` or **io_uring**, becomes usable as an ordinary block
 device.
 
+qublk exits with an error for the backends of GPU runtimes, those with
+``cuda``, ``hip`` or ``opencl`` in their name, such as ``upcie-cuda`` and
+``upcie-hip``. These backends allocate GPU memory, and ``ublk_drv`` copies the
+data of each request with the CPU. Use ``--be upcie`` for the same controller.
+
 ``REQ_FUA`` and ``REQ_PREFLUSH`` are supported, as are multiple ublk hardware
 queues via ``--nqueues``. Discard and write zeroes are described below.
 

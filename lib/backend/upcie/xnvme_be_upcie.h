@@ -41,8 +41,8 @@ struct xnvme_queue_upcie {
 	void *cq_gpu;            ///< XNVME_QUEUE_P2P_CQ_MIRROR: the CQ the controller writes
 	uint32_t pokes_idle;     ///< Pokes since the last completion
 	int cqmirror_slot;
-	uint64_t cq_reg_offset; ///< 0 when cq_gpu is not registered with the server
-	uint8_t _rvds[120];
+	int doorbells_fd;       ///< External: the doorbell page as a dma-buf, or -1
+	uint8_t _rvds[124];
 };
 XNVME_STATIC_ASSERT(sizeof(struct xnvme_queue_upcie) == XNVME_BE_QUEUE_STATE_NBYTES,
 		    "Incorrect size")
@@ -287,11 +287,62 @@ xnvme_be_upcie_served_mem_unmap_all(struct dmamem *dmem, struct xnvme_be_upcie_c
 
 struct xnvme_buf_reg;
 
+/**
+ * The dmamem a payload at `buf` translates through: that of the dma-bufs registered with
+ * xnvme_buf_register_dmabuf() on the upcie interface where `buf` is in one, else `dmem`
+ */
+struct dmamem *
+xnvme_be_upcie_dmem_of(struct dmamem *dmem, void *buf);
+
+/**
+ * Describe [vaddr, vaddr + nbytes) of the heap or of a registration: host memory, or for a
+ * dma-buf registration, the kind its exporter gives and the offset in the dma-buf
+ */
+void
+xnvme_be_upcie_mem_describe(void *vaddr, size_t nbytes, struct xnvme_mem_info *mem);
+
+/**
+ * The device address of [vaddr, vaddr + nbytes), which must lie in the heap or in one
+ * registration and occupy contiguous device addresses; -EINVAL where it does not
+ */
+int
+xnvme_be_upcie_mem_iova_contiguous(void *vaddr, size_t nbytes, uint64_t *iova);
+
+/**
+ * Where [vaddr, vaddr + nbytes) lies in what the server of `ctrlr` holds: the offset of its
+ * dma-buf registration with the server, and its offset in that; -ENOTSUP where it lies in no
+ * dma-buf registration made with that server
+ */
+int
+xnvme_be_upcie_served_mem_locate(struct xnvme_be_upcie_ctrlr *ctrlr, void *vaddr, size_t nbytes,
+				 uint64_t *desc_offset, uint64_t *offset);
+
+/** The dmamem every payload of `dvec` translates through, as xnvme_be_upcie_dmem_of() gives it;
+ * NULL when they translate through different ones */
+struct dmamem *
+xnvme_be_upcie_dmem_of_iov(struct dmamem *dmem, struct iovec *dvec, size_t dvec_cnt);
+
+/** Give back the dma-bufs the upcie interface registered through `ctrlr`, or all of them where
+ * `ctrlr` is NULL */
+void
+xnvme_be_upcie_dmabufs_term(struct xnvme_be_upcie_ctrlr *ctrlr);
+
 /** Count a registration of `dmem` holding the range, or leave memory in the heap at `heap` be;
  * -ENOENT when the range is to be registered */
 int
 xnvme_be_upcie_buf_reg_ref(struct dmamem *dmem, uint64_t heap, size_t heap_nbytes, void *vaddr,
 			   size_t nbytes);
+
+/** -EBUSY when a registration of `dmem` holds the range but starts below `vaddr`, or starts at
+ * `vaddr` with another size or another dma-buf than `fd`; a dma-buf is registered whole, so either
+ * names another dma-buf */
+int
+xnvme_be_upcie_dmabuf_check_base(struct dmamem *dmem, int fd, void *vaddr, size_t nbytes);
+
+/** Record the dma-buf `fd` with the registration of `dmem` at `vaddr`, for
+ * xnvme_be_upcie_dmabuf_check_base() */
+void
+xnvme_be_upcie_dmabuf_set_ident(struct dmamem *dmem, int fd, void *vaddr, size_t nbytes);
 
 /** Give back a reference of the registration holding `vaddr`; `last` is set to the registration
  * when that was its last, to unregister and remove, and to NULL otherwise */
@@ -312,8 +363,62 @@ xnvme_be_upcie_mem_map_iommu(struct nvme_cplane_iommu_handle *iommu);
 void
 xnvme_be_upcie_buf_regs_term(void);
 
+/**
+ * Translate the metadata buffer `mbuf` of `mbuf_nbytes` to the value of a command's MPTR
+ *
+ * MPTR addresses one physically contiguous buffer. Under DMAMEM_XLATE_LUT, dmamem_va_to_iova()
+ * is defined only inside a registration, and debug builds of uPCIe assert on any other address,
+ * and a registration, such as of a dma-buf, need not be contiguous beyond one granule. The table
+ * is read here as in xnvme_be_upcie_dmem_of(), since the registry's list, which
+ * dmamem_registry_contains() walks, changes under xnvme_buf_unregister() on another device.
+ *
+ * @return 0 on success, -EINVAL when a byte of `mbuf` lies outside the registrations, or the
+ *         granules of `mbuf` are not contiguous in the address space of the device
+ */
+static inline int
+xnvme_be_upcie_mptr(struct dmamem *dmem, void *mbuf, size_t mbuf_nbytes, uint64_t *mptr)
+{
+	const struct dmamem_registry *registry = &dmem->registry;
+	uint64_t va, first, last;
+
+	if (DMAMEM_XLATE_LUT != dmem->translator) {
+		*mptr = dmamem_va_to_iova(dmem, mbuf);
+		return 0;
+	}
+	va    = (uint64_t)(uintptr_t)mbuf;
+	first = va >> registry->gran_shift;
+	last  = (va + (mbuf_nbytes ? mbuf_nbytes : 1) - 1) >> registry->gran_shift;
+	if (!registry->lut_phys || (last < first) || (last >= registry->lut_capacity)) {
+		return -EINVAL;
+	}
+	for (uint64_t slot = first; slot <= last; ++slot) {
+		uint64_t expected =
+			registry->lut_phys[first] + ((slot - first) << registry->gran_shift);
+
+		if (!registry->lut_phys[slot] || (registry->lut_phys[slot] != expected)) {
+			return -EINVAL;
+		}
+	}
+	*mptr = registry->lut_phys[first] + (va & registry->gran_mask);
+
+	return 0;
+}
+
 int
 xnvme_be_upcie_queue_init(struct xnvme_queue *queue, int opts);
+/**
+ * Create the queue pair of a queue whose submission or completion queue the caller placed, see
+ * struct xnvme_queue_opts
+ */
+int
+xnvme_be_upcie_queue_get_info(struct xnvme_queue *queue, struct xnvme_queue_info *info);
+
+/** Delete a queue created with 'external', whose memory is the caller's */
+int
+xnvme_be_upcie_queue_term_external(struct xnvme_queue *queue);
+
+int
+xnvme_be_upcie_queue_init_placed(struct xnvme_queue *queue, const struct xnvme_queue_opts *opts);
 int
 xnvme_be_upcie_queue_term(struct xnvme_queue *queue);
 int

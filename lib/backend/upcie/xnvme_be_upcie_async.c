@@ -49,6 +49,9 @@ xnvme_be_upcie_queue_term(struct xnvme_queue *queue)
 	struct xnvme_queue_upcie *upcie_queue = (void *)queue;
 	struct xnvme_be_upcie_state *state = &xnvme_be_state(queue->base.dev)->upcie_state;
 
+	if (queue->base.opts & XNVME_QUEUE_EXTERNAL) {
+		return xnvme_be_upcie_queue_term_external(queue);
+	}
 	if (g_upcie_rte.connection.alive) {
 		xnvme_be_upcie_cplane_free_qpair(state->ctrlr, &upcie_queue->qpair);
 	} else {
@@ -188,7 +191,7 @@ xnvme_be_upcie_queue_reap(struct xnvme_queue *queue, struct xnvme_cmd_ctx **comp
 
 int
 xnvme_be_upcie_async_cmd_io(struct xnvme_cmd_ctx *ctx, void *dbuf, size_t dbuf_nbytes, void *mbuf,
-			    size_t XNVME_UNUSED(mbuf_nbytes))
+			    size_t mbuf_nbytes)
 {
 	struct xnvme_queue_upcie *upcie_queue = (struct xnvme_queue_upcie *)ctx->async.queue;
 	struct xnvme_be_upcie_state *state = &xnvme_be_state(ctx->dev)->upcie_state;
@@ -223,8 +226,8 @@ xnvme_be_upcie_async_cmd_io(struct xnvme_cmd_ctx *ctx, void *dbuf, size_t dbuf_n
 	cmd->cid = req->cid;
 
 	if (dbuf) {
-		err = nvme_request_prep_command_prps_contig_dmamem(req, state->dmem, dbuf,
-								   dbuf_nbytes, cmd);
+		err = nvme_request_prep_command_prps_contig_dmamem(
+			req, xnvme_be_upcie_dmem_of(state->dmem, dbuf), dbuf, dbuf_nbytes, cmd);
 		if (err) {
 			XNVME_DEBUG("FAILED: prps_contig_dmamem(); err(%d)", err);
 			nvme_request_free(upcie_queue->qpair.rpool, req->cid);
@@ -232,9 +235,12 @@ xnvme_be_upcie_async_cmd_io(struct xnvme_cmd_ctx *ctx, void *dbuf, size_t dbuf_n
 		}
 	}
 	if (mbuf) {
-		cmd->mptr = dmamem_va_to_iova(state->dmem, mbuf);
-		if ((DMAMEM_XLATE_LUT == state->dmem->translator) && !cmd->mptr) {
-			XNVME_DEBUG("FAILED: mbuf(%p) is not in a registered region", mbuf);
+		struct dmamem *mdmem = xnvme_be_upcie_dmem_of(state->dmem, mbuf);
+
+		if (xnvme_be_upcie_mptr(mdmem, mbuf, mbuf_nbytes, &cmd->mptr)) {
+			XNVME_DEBUG("FAILED: mbuf(%p) of %zu bytes is not in one contiguous "
+				    "registration",
+				    mbuf, mbuf_nbytes);
 			nvme_request_free(upcie_queue->qpair.rpool, req->cid);
 			return -EINVAL;
 		}
@@ -253,8 +259,7 @@ xnvme_be_upcie_async_cmd_io(struct xnvme_cmd_ctx *ctx, void *dbuf, size_t dbuf_n
 
 int
 xnvme_be_upcie_async_cmd_iov(struct xnvme_cmd_ctx *ctx, struct iovec *dvec, size_t dvec_cnt,
-			     size_t XNVME_UNUSED(dvec_nbytes), void *mbuf,
-			     size_t XNVME_UNUSED(mbuf_nbytes))
+			     size_t XNVME_UNUSED(dvec_nbytes), void *mbuf, size_t mbuf_nbytes)
 {
 	struct xnvme_queue_upcie *upcie_queue = (struct xnvme_queue_upcie *)ctx->async.queue;
 	struct xnvme_be_upcie_state *state = &xnvme_be_state(ctx->dev)->upcie_state;
@@ -289,8 +294,14 @@ xnvme_be_upcie_async_cmd_iov(struct xnvme_cmd_ctx *ctx, struct iovec *dvec, size
 	cmd->cid = req->cid;
 
 	if (dvec) {
-		err = nvme_request_prep_command_prps_iov_dmamem(req, state->dmem, dvec, dvec_cnt,
-								cmd);
+		struct dmamem *ddmem = xnvme_be_upcie_dmem_of_iov(state->dmem, dvec, dvec_cnt);
+
+		if (!ddmem) {
+			XNVME_DEBUG("FAILED: dvec spans a registered dma-buf and other memory");
+			nvme_request_free(upcie_queue->qpair.rpool, req->cid);
+			return -EINVAL;
+		}
+		err = nvme_request_prep_command_prps_iov_dmamem(req, ddmem, dvec, dvec_cnt, cmd);
 		if (err) {
 			XNVME_DEBUG("FAILED: prps_iov_dmamem(); err(%d)", err);
 			nvme_request_free(upcie_queue->qpair.rpool, req->cid);
@@ -298,9 +309,12 @@ xnvme_be_upcie_async_cmd_iov(struct xnvme_cmd_ctx *ctx, struct iovec *dvec, size
 		}
 	}
 	if (mbuf) {
-		cmd->mptr = dmamem_va_to_iova(state->dmem, mbuf);
-		if ((DMAMEM_XLATE_LUT == state->dmem->translator) && !cmd->mptr) {
-			XNVME_DEBUG("FAILED: mbuf(%p) is not in a registered region", mbuf);
+		struct dmamem *mdmem = xnvme_be_upcie_dmem_of(state->dmem, mbuf);
+
+		if (xnvme_be_upcie_mptr(mdmem, mbuf, mbuf_nbytes, &cmd->mptr)) {
+			XNVME_DEBUG("FAILED: mbuf(%p) of %zu bytes is not in one contiguous "
+				    "registration",
+				    mbuf, mbuf_nbytes);
 			nvme_request_free(upcie_queue->qpair.rpool, req->cid);
 			return -EINVAL;
 		}
@@ -328,6 +342,8 @@ struct xnvme_be_async g_xnvme_be_upcie_async = {
 	.reap = xnvme_be_upcie_queue_reap,
 	.wait = xnvme_be_nosys_queue_wait,
 	.init = xnvme_be_upcie_queue_init,
+	.init_placed = xnvme_be_upcie_queue_init_placed,
+	.get_info = xnvme_be_upcie_queue_get_info,
 	.term = xnvme_be_upcie_queue_term,
 	.get_completion_fd = xnvme_be_nosys_queue_get_completion_fd,
 #else

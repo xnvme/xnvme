@@ -132,8 +132,8 @@ const struct xnvme_be_config g_xnvme_platform_linux_io_uring_bdev = {
 #ifdef XNVME_BE_LIBURING_DMABUF_ENABLED
 const struct xnvme_be_config g_xnvme_platform_linux_io_uring_dmabuf = {
 	.async = &g_xnvme_be_liburing_async_dmabuf,
-	.sync = &g_xnvme_be_linux_sync_nvme,
-	.admin = &g_xnvme_be_linux_admin_nvme,
+	.sync = &g_xnvme_be_liburing_sync_dmabuf,
+	.admin = &g_xnvme_be_liburing_admin_dmabuf,
 	.dev = &g_xnvme_be_liburing_dev_dmabuf,
 	.mem = &g_xnvme_be_liburing_mem_dmabuf,
 	.attr =

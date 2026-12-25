@@ -30,8 +30,44 @@ _hip_ctrlr_term(struct xnvme_be_upcie_hip_ctrlr *slot)
 		/* Unchecked: a server that has gone reclaims on the socket closing */
 		xnvme_be_upcie_cplane_unregister_client_mem(slot->ctrlr, slot->reg_offset);
 	}
+	if (slot->qpool_reg_offset) {
+		xnvme_be_upcie_cplane_unregister_client_mem(slot->ctrlr, slot->qpool_reg_offset);
+	}
+	if (slot->cqpool_reg_offset) {
+		xnvme_be_upcie_cplane_unregister_client_mem(slot->ctrlr, slot->cqpool_reg_offset);
+	}
 
 	memset(slot, 0, sizeof(*slot));
+}
+
+static int
+_hip_heap_init(size_t heap_size)
+{
+	int err;
+
+	err = hipmem_heap_init(&g_upcie_hip_rte.hip_heap, heap_size, &g_upcie_hip_rte.hip_config);
+	if (err) {
+		return err;
+	}
+	err = xnvme_buf_reg_add_xfer(&g_upcie_hip_rte.hip_heap,
+				     (void *)(uintptr_t)g_upcie_hip_rte.hip_heap.vaddr,
+				     g_upcie_hip_rte.hip_heap.size, 0, XNVME_BUF_XFER_HIP);
+	if (err) {
+		hipmem_heap_term(&g_upcie_hip_rte.hip_heap);
+	}
+
+	return err;
+}
+
+static void
+_hip_heap_term(void)
+{
+	struct xnvme_buf_reg *reg = xnvme_buf_reg_any(&g_upcie_hip_rte.hip_heap);
+
+	if (reg) {
+		xnvme_buf_reg_remove(reg);
+	}
+	hipmem_heap_term(&g_upcie_hip_rte.hip_heap);
 }
 
 static void
@@ -44,15 +80,25 @@ _hip_rte_term(void)
 	}
 
 	xnvme_be_upcie_hip_cqmirror_term();
+	/* The last upcie-hip device of each controller deleted its GPU-issued queues when it
+	 * closed; the records left are forgotten here, before xnvme_be_upcie_hip_gpu_term(), see
+	 * xnvme_be_upcie_hip_gpu_ctrlr_term() for which of them are deleted */
+	for (int i = 0; i < XNVME_BE_CREF_MAX_ENTRIES; ++i) {
+		if (g_upcie_hip_rte.ctrlrs[i].ctrlr) {
+			xnvme_be_upcie_hip_gpu_ctrlr_term(g_upcie_hip_rte.ctrlrs[i].ctrlr);
+		}
+	}
+	xnvme_be_upcie_hip_gpu_term();
 	xnvme_be_upcie_served_mem_unmap_all(&g_upcie_hip_rte.dmem, NULL);
 	while ((reg = xnvme_buf_reg_any(&g_upcie_hip_rte.dmem))) {
 		xnvme_buf_reg_remove(reg);
 	}
 	dmamem_destroy(&g_upcie_hip_rte.dmem);
+	g_upcie_hip_rte.cqpool_dmem = 0;
 	for (int i = 0; i < XNVME_BE_CREF_MAX_ENTRIES; ++i) {
 		_hip_ctrlr_term(&g_upcie_hip_rte.ctrlrs[i]);
 	}
-	hipmem_heap_term(&g_upcie_hip_rte.hip_heap);
+	_hip_heap_term();
 
 	g_upcie_hip_rte.is_initialized = 0;
 }
@@ -147,9 +193,9 @@ _hip_rte_init(size_t heap_size, uint32_t gpu_id, struct xnvme_be_upcie_ctrlr *ct
 	const size_t dmabuf_gran = 2UL << 20;
 	heap_size = ((heap_size + dmabuf_gran - 1) / dmabuf_gran) * dmabuf_gran;
 
-	err = hipmem_heap_init(&g_upcie_hip_rte.hip_heap, heap_size, &g_upcie_hip_rte.hip_config);
+	err = _hip_heap_init(heap_size);
 	if (err) {
-		XNVME_DEBUG("FAILED: hipmem_heap_init(); err(%d)", err);
+		XNVME_DEBUG("FAILED: _hip_heap_init(); err(%d)", err);
 		return err;
 	}
 
@@ -173,7 +219,7 @@ _hip_rte_init(size_t heap_size, uint32_t gpu_id, struct xnvme_be_upcie_ctrlr *ct
 			XNVME_DEBUG("FAILED: registering the HIP heap with the server; err(%d)",
 				    err);
 			_hip_ctrlr_term(slot);
-			hipmem_heap_term(&g_upcie_hip_rte.hip_heap);
+			_hip_heap_term();
 			return err;
 		}
 		g_upcie_hip_rte.dmem_is_shared = 1;
@@ -182,7 +228,7 @@ _hip_rte_init(size_t heap_size, uint32_t gpu_id, struct xnvme_be_upcie_ctrlr *ct
 					       xnvme_be_upcie_va_bits());
 		if (err) {
 			XNVME_DEBUG("FAILED: dmamem_from_hip_registry(); err(%d)", err);
-			hipmem_heap_term(&g_upcie_hip_rte.hip_heap);
+			_hip_heap_term();
 			return err;
 		}
 		g_upcie_hip_rte.dmem_is_shared = 1;
@@ -308,13 +354,29 @@ xnvme_be_upcie_hip_dev_open(struct xnvme_dev *dev)
 	 * (queues, PRP lists) stays on the host heap set by the base dev_open. */
 	err = _hip_dev_dmem_init(dev);
 	if (err) {
+		struct xnvme_be_upcie_state *state = &xnvme_be_state(dev)->upcie_state;
+		struct xnvme_be_upcie_hip_ctrlr *slot = _hip_ctrlr_slot_of(state->ctrlr);
+
 		XNVME_DEBUG("FAILED: _hip_dev_dmem_init(); err(%d)", err);
 		if (!atomic_load(&g_hip_ctrlr_count)) {
 			_hip_rte_term();
+		} else if (slot && !slot->ndevs) {
+			/* As xnvme_be_upcie_hip_dev_close() does for the last device of a
+			 * controller */
+			xnvme_be_upcie_served_mem_unmap_all(&g_upcie_hip_rte.dmem, state->ctrlr);
+			_hip_ctrlr_term(slot);
 		}
 		return err;
 	}
 
+	{
+		struct xnvme_be_upcie_state *state = &xnvme_be_state(dev)->upcie_state;
+		struct xnvme_be_upcie_hip_ctrlr *slot = _hip_ctrlr_slot_of(state->ctrlr);
+
+		if (slot) {
+			++slot->ndevs;
+		}
+	}
 	atomic_fetch_add(&g_hip_ctrlr_count, 1);
 	return 0;
 }
@@ -322,6 +384,7 @@ xnvme_be_upcie_hip_dev_open(struct xnvme_dev *dev)
 static int
 xnvme_be_upcie_hip_ctrlr_term(void *handle)
 {
+	xnvme_be_upcie_hip_gpu_ctrlr_term(handle);
 	xnvme_be_upcie_served_mem_unmap_all(&g_upcie_hip_rte.dmem, handle);
 	for (int i = 0; i < XNVME_BE_CREF_MAX_ENTRIES; ++i) {
 		if (g_upcie_hip_rte.ctrlrs[i].ctrlr == handle) {
@@ -335,6 +398,17 @@ xnvme_be_upcie_hip_ctrlr_term(void *handle)
 static void
 xnvme_be_upcie_hip_dev_close(struct xnvme_dev *dev)
 {
+	struct xnvme_be_upcie_state *state = &xnvme_be_state(dev)->upcie_state;
+	struct xnvme_be_upcie_hip_ctrlr *slot = _hip_ctrlr_slot_of(state->ctrlr);
+
+	/* xnvme_be_upcie_hip_ctrlr_term() runs only for a controller that upcie-hip opened, so the
+	 * slot is cleared here; a controller allocated later at the same address would otherwise
+	 * match the slot, and take its doorbells */
+	if (slot && !--slot->ndevs) {
+		xnvme_be_upcie_hip_gpu_dev_term(dev);
+		xnvme_be_upcie_served_mem_unmap_all(&g_upcie_hip_rte.dmem, state->ctrlr);
+		_hip_ctrlr_term(slot);
+	}
 	_hip_dev_dmem_term(dev);
 
 	if (atomic_fetch_sub(&g_hip_ctrlr_count, 1) == 1) {

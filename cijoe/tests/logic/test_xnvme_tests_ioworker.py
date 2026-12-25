@@ -223,7 +223,9 @@ def test_verify_flush(cijoe, device, be_opts, cli_args):
     if "fabrics" in device["labels"]:
         pytest.skip(reason="[fabrics] spdk backend sends no keep-alive during I/O")
 
-    err, state = cijoe.run(f"xnvme test ioworker verify-flush {cli_args}")
+    # --nlb 7 writes the 16 MiB range in commands of eight blocks; one block per
+    # command is 32768 FUA writes on a drive of 512-byte blocks
+    err, state = cijoe.run(f"xnvme test ioworker verify-flush {cli_args} --nlb 7")
     assert not err, state.output()
 
 
@@ -249,12 +251,14 @@ def test_verify_flush_iopoll_rejected(cijoe, device, be_opts, cli_args):
 
     # Control: the same invocation without IOPOLL must succeed, so that the
     # failure below can only be the submission-time rejection
-    err, state = cijoe.run(f"xnvme test ioworker verify-flush {cli_args} --direct 1")
+    err, state = cijoe.run(
+        f"xnvme test ioworker verify-flush {cli_args} --direct 1 --nlb 7"
+    )
     assert not err, state.output()
 
     # IORING_OP_FSYNC has no iopoll-handler; the backend rejects FLUSH on an
     # IOPOLL queue at submission-time, so the run must fail
     err, state = cijoe.run(
-        f"xnvme test ioworker verify-flush {cli_args} --poll_io 1 --direct 1"
+        f"xnvme test ioworker verify-flush {cli_args} --poll_io 1 --direct 1 --nlb 7"
     )
     assert err, state.output()

@@ -9,6 +9,13 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
+#ifdef __linux__
+#include <sys/mman.h>
+#ifdef __linux__
+#include <sys/syscall.h>
+#endif
+#endif
 
 #include <libxnvme.h>
 #include <xnvme_util.h>
@@ -49,6 +56,9 @@ struct xnvmeperf_job {
 	uint8_t *bslot_inuse;
 	struct xnvmeperf_bref *brefs;
 	uint32_t nslots;
+	int cpu_node; ///< NUMA node of the CPU the job's thread runs on; -1 when not known
+	int buf_node; ///< NUMA node of the payload, see xnvme_buf_get_props(); -1 likewise
+	uint64_t buf_page_nbytes; ///< Smallest page size mapping the payload; 0 when not known
 };
 
 struct xnvmeperf_thread {
@@ -61,6 +71,7 @@ struct xnvmeperf_thread {
 	struct xnvme_dev **devs;
 	int ndevs;
 	int done;
+	int err; ///< Set by the thread when it fails before its run; the run then fails with it
 };
 
 #ifndef XNVME_RAND_R_ENABLED
@@ -521,12 +532,37 @@ setup_job(struct xnvmeperf_job *job, struct xnvme_dev *dev, struct xnvmeperf_arg
 	return 0;
 }
 
+static uint64_t
+dmabuf_slice_nbytes(const struct xnvmeperf_args *args)
+{
+	return ((uint64_t)args->iosize + 4095) & ~(uint64_t)4095;
+}
+
+/**
+ * Allocate the payload of the job with the given index among all jobs of the run
+ *
+ * The job index picks the job's slice of an inherited dma-buf, so that each job has its own.
+ */
 static void *
-io_buf_alloc(struct xnvme_dev *dev, const struct xnvmeperf_args *args)
+io_buf_alloc(struct xnvme_dev *dev, const struct xnvmeperf_args *args, int job_idx)
 {
 	void *buf;
 	int err;
 
+	if (args->dmabuf_va) {
+		uint64_t nslices = args->dmabuf_nbytes / dmabuf_slice_nbytes(args);
+		uint64_t slice = (uint64_t)job_idx % nslices;
+
+		// Each job registers the whole dma-buf; the library counts the registrations
+		err = xnvme_buf_register_dmabuf(dev, args->dmabuf_fd, args->dmabuf_va);
+		if (err) {
+			xnvme_cli_perr("Failed: xnvme_buf_register_dmabuf()", err);
+			errno = -err;
+			return NULL;
+		}
+
+		return (char *)args->dmabuf_va + slice * dmabuf_slice_nbytes(args);
+	}
 	if (!args->gpu_buf) {
 		return xnvme_buf_alloc(dev, args->iosize);
 	}
@@ -550,6 +586,10 @@ io_buf_alloc(struct xnvme_dev *dev, const struct xnvmeperf_args *args)
 static void
 io_buf_free(struct xnvme_dev *dev, const struct xnvmeperf_args *args, void *buf)
 {
+	if (args->dmabuf_va) {
+		xnvme_buf_unregister(dev, args->dmabuf_va);
+		return;
+	}
 	if (args->gpu_buf) {
 		xnvme_buf_unregister(dev, buf);
 		xnvmeperf_gpu_buf_free(buf);
@@ -636,6 +676,91 @@ job_bounce_init(struct xnvmeperf_job *job, struct xnvmeperf_args *args)
 	return 0;
 }
 
+/**
+ * The NUMA node of the CPU the calling thread runs on
+ *
+ * @return The node, or -1 where the platform does not say
+ */
+static int
+cpu_numa_node(void)
+{
+#if defined(__linux__) && defined(SYS_getcpu)
+	unsigned int cpu = 0, node = 0;
+
+	if (!syscall(SYS_getcpu, &cpu, &node, NULL)) {
+		return (int)node;
+	}
+#endif
+	return -1;
+}
+
+/**
+ * The NUMA node of the PCIe function behind a device URI, as sysfs gives it
+ *
+ * Takes a PCI address, such as 0000:01:00.0, or a block or generic device node of the
+ * kernel's NVMe driver, such as /dev/nvme0n1 or /dev/ng0n1.
+ *
+ * @return The node, or -1 when the URI names no such device or the kernel does not know
+ */
+static int
+dev_numa_node(const char *uri)
+{
+#ifdef __linux__
+	const char *name = strrchr(uri, '/');
+	char path[256];
+	FILE *fp = NULL;
+	int node = -1;
+
+	if (!strncmp(uri, "/dev/", 5) && name) {
+		snprintf(path, sizeof(path), "/sys/class/block/%s/device/device/numa_node",
+			 name + 1);
+		fp = fopen(path, "r");
+		if (!fp) {
+			snprintf(path, sizeof(path),
+				 "/sys/class/nvme-generic/%s/device/device/numa_node", name + 1);
+			fp = fopen(path, "r");
+		}
+	} else if (!strchr(uri, '/')) {
+		snprintf(path, sizeof(path), "/sys/bus/pci/devices/%s/numa_node", uri);
+		fp = fopen(path, "r");
+	}
+	if (fp) {
+		if (fscanf(fp, "%d", &node) != 1) {
+			node = -1;
+		}
+		fclose(fp);
+	}
+
+	return node;
+#else
+	(void)uri;
+	return -1;
+#endif
+}
+
+/**
+ * Record the NUMA node of the job's CPU and payload, once the thread runs where it will
+ *
+ * The payload is read where the CPU has written it, so that the kernel has placed its pages.
+ */
+static void
+job_locality(struct xnvmeperf_job *job, struct xnvmeperf_args *args)
+{
+	void *payload = job->buf ? job->buf : (job->bbufs ? job->bbufs[0] : NULL);
+	struct xnvme_buf_props props = {0};
+
+	job->cpu_node = cpu_numa_node();
+	job->buf_node = -1;
+	job->buf_page_nbytes = 0;
+	if (payload && !xnvme_buf_get_props(payload, args->iosize, &props)) {
+		job->buf_node = props.numa_node;
+		// A range the CPU cannot access, such as a dma-buf's, maps no pages of the memory
+		if (props.cpu_access != XNVME_BUF_PROP_NO) {
+			job->buf_page_nbytes = props.page_nbytes;
+		}
+	}
+}
+
 static int
 thread_init(struct xnvmeperf_thread *thread, struct xnvmeperf_args *args)
 {
@@ -658,6 +783,24 @@ thread_init(struct xnvmeperf_thread *thread, struct xnvmeperf_args *args)
 			xnvme_cli_perr("Failed: setup_job()", err);
 			return err;
 		}
+	}
+
+	return err;
+}
+
+/**
+ * Allocate and fill the payload of each job of the thread
+ *
+ * Called by the thread once it is pinned, so that the pages a CPU allocator hands out are
+ * first touched, and thereby placed, on the NUMA node of the thread's CPU.
+ */
+static int
+thread_payload_init(struct xnvmeperf_thread *thread, struct xnvmeperf_args *args)
+{
+	int err;
+
+	for (int i = 0; i < thread->ndevs; i++) {
+		struct xnvmeperf_job *job = &thread->jobs[i];
 
 		if (args->buf_host_bounce) {
 			err = job_bounce_init(job, args);
@@ -665,17 +808,28 @@ thread_init(struct xnvmeperf_thread *thread, struct xnvmeperf_args *args)
 				xnvme_cli_perr("Failed: job_bounce_init()", err);
 				return err;
 			}
-		} else {
-			job->buf = io_buf_alloc(job->dev, args);
-			if (!job->buf) {
-				err = -errno;
-				xnvme_cli_perr("Failed: IO buffer allocation", err);
-				return err;
-			}
+			continue;
+		}
+
+		job->buf = io_buf_alloc(job->dev, args, thread->job_start + i);
+		if (!job->buf) {
+			err = -errno;
+			xnvme_cli_perr("Failed: IO buffer allocation", err);
+			return err;
+		}
+
+		// The CPU may be unable to access a dma-buf: no fill
+		if (args->dmabuf_va) {
+			continue;
+		}
+		err = xnvme_buf_fill(job->buf, args->iosize, "anum");
+		if (err) {
+			xnvme_cli_perr("Failed: xnvme_buf_fill()", err);
+			return err;
 		}
 	}
 
-	return err;
+	return 0;
 }
 
 /**
@@ -707,24 +861,20 @@ thread_fn(void *arg)
 	if (args->buf_host_bounce && xnvmeperf_gpu_set_device(args->opts.gpu_id)) {
 		fprintf(stderr, "Error: could not select GPU %u on this thread\n",
 			args->opts.gpu_id);
+		thread->err = -ENODEV;
+		thread->done = 1;
 		return NULL;
 	}
 
-	// Fill each job buffer with a known pattern. xnvme_buf_fill() routes
-	// transparently to device memory (CUDA/HIP) when the buffer is GPU VRAM,
-	// so the GPU-backend P2P path needs no special-casing here. The bounce
-	// ring is read into, so there is nothing to pre-fill.
-	if (!args->buf_host_bounce) {
-		for (int i = 0; i < thread->ndevs; i++) {
-			struct xnvmeperf_job *job = &thread->jobs[i];
+	err = thread_payload_init(thread, args);
+	if (err) {
+		thread->err = err;
+		thread->done = 1;
+		return NULL;
+	}
 
-			err = xnvme_buf_fill(job->buf, args->iosize, "anum");
-			if (err) {
-				xnvme_cli_perr("Failed: xnvme_buf_fill()", err);
-				thread->done = 1;
-				return NULL;
-			}
-		}
+	for (int i = 0; i < thread->ndevs; i++) {
+		job_locality(&thread->jobs[i], args);
 	}
 
 	xnvme_timer_start(&timer);
@@ -813,7 +963,7 @@ thread_fn(void *arg)
 static void
 print_run_args(struct xnvmeperf_args *args, const char *pattern, bool hip)
 {
-	printf("Running xnvme perf with arguments:\n");
+	printf("Running xnvme perf-storage with arguments:\n");
 	printf("- Devices: [");
 	for (int i = 0; i < args->ndevs; i++) {
 		if (i) {
@@ -826,8 +976,8 @@ print_run_args(struct xnvmeperf_args *args, const char *pattern, bool hip)
 	printf("- queues per device: %u\n", args->nqueues);
 	printf("- queue depth: %u\n", args->qdepth);
 	if (hip) {
-		// hip-run has fixed queue placement and none of the options below
-		printf("- sq/cq: VRAM\n");
+		printf("- sq in host memory: %s\n",
+		       (args->queue_opts & XNVME_QUEUE_SQ_HOSTMEM) ? "yes" : "no");
 	} else {
 		printf("- gpu-issued batches per queue: %u\n", args->nbatches);
 		printf("- cq in gpu memory: %s\n",
@@ -841,6 +991,10 @@ print_run_args(struct xnvmeperf_args *args, const char *pattern, bool hip)
 	}
 	if (args->opts.homi_id) {
 		printf("- served by homi: %u\n", args->opts.homi_id);
+	}
+	if (args->dmabuf_va) {
+		printf("- payloads in dma-buf: fd %d, %zu bytes, slices of %" PRIu64 " bytes\n",
+		       args->dmabuf_fd, args->dmabuf_nbytes, dmabuf_slice_nbytes(args));
 	}
 	printf("- io size: %u\n", args->iosize);
 	printf("- runtime: %u\n", args->time);
@@ -860,7 +1014,7 @@ print_run_args(struct xnvmeperf_args *args, const char *pattern, bool hip)
 /**
  * Print a performance results table.
  *
- * @param title    Header string (e.g. "xnvme perf run" or "xnvme perf cuda-run")
+ * @param title    Header string (e.g. "xnvme perf-storage run" or "xnvme perf-storage cuda-run")
  * @param elapsed  Elapsed time in seconds
  * @param uris     Device URI strings
  * @param ndevs    Number of devices
@@ -956,6 +1110,62 @@ print_intermediate_thread_result(struct xnvmeperf_thread *threads, struct xnvmep
 	*prev_completed = completed;
 }
 
+/**
+ * Print, per job, the NUMA nodes of its CPU, its device and its payload, and the page size
+ *
+ * A job whose CPU or payload lies on another node than its device crosses the interconnect
+ * between the nodes on every I/O, which shows as lower IOPS or higher latency. A node that is
+ * not known prints as '-', for example a payload in GPU memory or a device that is not a
+ * PCIe function of this host.
+ */
+static void
+print_locality(struct xnvmeperf_thread *threads, struct xnvmeperf_args *args)
+{
+	int nremote = 0;
+
+	printf("\n NUMA locality\n");
+	printf(" %-6s %-8s %-20s %-11s %-12s %s\n", "CPU", "CPU node", "Device", "Device node",
+	       "Payload node", "Payload pages");
+	for (int t = 0; t < args->ncpus; t++) {
+		struct xnvmeperf_thread *thread = &threads[t];
+
+		for (int j = 0; j < thread->njobs; j++) {
+			struct xnvmeperf_job *job = &thread->jobs[j];
+			const char *uri =
+				args->dev_uris[(thread->job_start + j) / (int)args->nqueues];
+			int dev_node = dev_numa_node(uri);
+			char cpu_s[16] = "-", dev_s[16] = "-", buf_s[16] = "-", pages_s[24] = "-";
+
+			if (job->cpu_node >= 0) {
+				snprintf(cpu_s, sizeof(cpu_s), "%d", job->cpu_node);
+			}
+			if (dev_node >= 0) {
+				snprintf(dev_s, sizeof(dev_s), "%d", dev_node);
+			}
+			if (job->buf_node >= 0) {
+				snprintf(buf_s, sizeof(buf_s), "%d", job->buf_node);
+			}
+			if (job->buf_page_nbytes) {
+				snprintf(pages_s, sizeof(pages_s), "%" PRIu64 " KiB",
+					 job->buf_page_nbytes / 1024);
+			}
+			printf(" %-6" PRIu16 " %-8s %-20s %-11s %-12s %s\n", thread->cpu, cpu_s,
+			       uri, dev_s, buf_s, pages_s);
+
+			if ((dev_node >= 0) &&
+			    (((job->cpu_node >= 0) && (job->cpu_node != dev_node)) ||
+			     ((job->buf_node >= 0) && (job->buf_node != dev_node)))) {
+				nremote++;
+			}
+		}
+	}
+	if (nremote) {
+		printf(" Warning: %d job(s) run with their CPU or payload on another NUMA node "
+		       "than their device\n",
+		       nremote);
+	}
+}
+
 static void
 print_results(struct xnvmeperf_thread *threads, struct xnvmeperf_args *args)
 {
@@ -1015,8 +1225,9 @@ print_results(struct xnvmeperf_thread *threads, struct xnvmeperf_args *args)
 		cpus[d] = cpus_bufs[d];
 	}
 
-	print_perf_results("xnvme perf run", elapsed, args->dev_uris, args->ndevs, iops, mibps,
-			   failed, cpus);
+	print_perf_results("xnvme perf-storage run", elapsed, args->dev_uris, args->ndevs, iops,
+			   mibps, failed, cpus);
+	print_locality(threads, args);
 
 done:
 	if (cpus_bufs) {
@@ -1076,7 +1287,7 @@ xnvmeperf_run(struct xnvmeperf_args *args)
 	struct xnvmeperf_thread *threads = NULL;
 	struct xnvme_dev **devs;
 	pthread_t *tids = NULL;
-	int total_jobs, nthreads, err;
+	int total_jobs, nthreads, err, thread_err = 0;
 
 	// Pre-open all devices, as they can only be opened once.
 	err = xnvmeperf_open_devs(args, &devs);
@@ -1191,6 +1402,17 @@ skip_reporting:
 		pthread_join(tids[i], NULL);
 	}
 
+	for (int i = 0; i < args->ncpus; i++) {
+		if (threads[i].err) {
+			fprintf(stderr, "Failed: thread: %d, err: %d\n", i, threads[i].err);
+			thread_err = thread_err ? thread_err : threads[i].err;
+		}
+	}
+	if (thread_err) {
+		err = err ? err : thread_err;
+		goto term_threads;
+	}
+
 	print_results(threads, args);
 
 	for (int t = 0; t < args->ncpus; t++) {
@@ -1208,6 +1430,10 @@ skip_reporting:
 	}
 
 term_threads:
+	// The job threads allocated on --gpu-id; the GPU runtime's current device is per thread
+	if (args->buf_host_bounce || args->gpu_buf) {
+		xnvmeperf_gpu_set_device(args->opts.gpu_id);
+	}
 	for (int i = 0; i < nthreads; i++) {
 		thread_term(&threads[i]);
 	}
@@ -1276,7 +1502,7 @@ xnvmeperf_verify(struct xnvmeperf_args *args)
 	int unverified = 0, first_err = 0;
 	int err;
 
-	printf("\nxnvme perf verify: iosize=%u, nios=%d\n", args->iosize, nios);
+	printf("\nxnvme perf-storage verify: iosize=%u, nios=%d\n", args->iosize, nios);
 	printf("====================================================================\n");
 
 	err = xnvmeperf_open_devs(args, &devs);
@@ -1600,8 +1826,8 @@ xnvmeperf_cuda_run(struct xnvmeperf_args *args)
 			iops[i] = total_ios / elapsed_s;
 			mibps[i] = (total_ios * args->iosize) / (elapsed_s * 1024.0 * 1024.0);
 		}
-		print_perf_results("xnvme perf cuda-run", elapsed_s, args->dev_uris, args->ndevs,
-				   iops, mibps, failed_per_dev, NULL);
+		print_perf_results("xnvme perf-storage cuda-run", elapsed_s, args->dev_uris,
+				   args->ndevs, iops, mibps, failed_per_dev, NULL);
 	}
 
 	free(completed_per_dev);
@@ -1643,8 +1869,8 @@ xnvmeperf_cuda_verify(struct xnvmeperf_args *args)
 		goto close_devs;
 	}
 
-	printf("\nxnvme perf cuda-verify: iosize: %u, qdepth: %u, nqueues: %u\n", args->iosize,
-	       args->qdepth, args->nqueues);
+	printf("\nxnvme perf-storage cuda-verify: iosize: %u, qdepth: %u, nqueues: %u\n",
+	       args->iosize, args->qdepth, args->nqueues);
 	printf("====================================================================\n");
 
 	err = xnvmeperf_cuda_verify_io(devs, args);
@@ -1830,6 +2056,52 @@ parse_run_args(struct xnvme_cli *cli, struct xnvmeperf_args *args)
 	}
 
 	args->gpu_buf = args->opts.be && (!strcmp(args->opts.be, "io_uring_dmabuf"));
+
+	args->dmabuf_fd = -1;
+	if (cli->given[XNVME_CLI_OPT_DMABUF_FD]) {
+#ifdef __linux__
+		off_t nbytes;
+
+		if (args->gpu_buf || cli->given[XNVME_CLI_OPT_BUF_HOST_BOUNCE]) {
+			err = -EINVAL;
+			xnvme_cli_perr("Error: --dmabuf-fd is the payloads' memory, as "
+				       "--buf-host-bounce and io_uring_dmabuf's are",
+				       err);
+			return err;
+		}
+		args->dmabuf_fd = cli->args.dmabuf_fd;
+		nbytes = lseek(args->dmabuf_fd, 0, SEEK_END);
+		if (nbytes <= 0) {
+			err = nbytes < 0 ? -errno : -EINVAL;
+			xnvme_cli_perr("Error: --dmabuf-fd is no dma-buf this process holds", err);
+			return err;
+		}
+		args->dmabuf_nbytes = (size_t)nbytes;
+		if ((args->dmabuf_nbytes % 4096) ||
+		    (args->dmabuf_nbytes < dmabuf_slice_nbytes(args))) {
+			err = -EINVAL;
+			xnvme_cli_perr(
+				"Error: --dmabuf-fd takes a dma-buf of whole pages, at least "
+				"--iosize rounded up to a page",
+				err);
+			return err;
+		}
+		// addresses for the payloads to be named by, which nothing reads or writes
+		args->dmabuf_va = mmap(NULL, args->dmabuf_nbytes, PROT_NONE,
+				       MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+		if (args->dmabuf_va == MAP_FAILED) {
+			err = -errno;
+			args->dmabuf_va = NULL;
+			xnvme_cli_perr("Error: no addresses for the dma-buf", err);
+			return err;
+		}
+#else
+		err = -ENOTSUP;
+		xnvme_cli_perr("Error: --dmabuf-fd takes a dma-buf, which is a Linux interface",
+			       err);
+		return err;
+#endif
+	}
 
 	if (!cli->args.iopattern) {
 		err = -EINVAL;
@@ -2041,39 +2313,6 @@ sub_cuda_verify(struct xnvme_cli *cli)
 }
 
 static int
-sub_htod_roofline(struct xnvme_cli *cli)
-{
-	struct xnvme_opts opts = {0};
-	uint32_t iosize = cli->args.iosize;
-	uint32_t nslots = cli->args.qdepth ? cli->args.qdepth : 1;
-	uint32_t seconds = cli->args.runtime ? cli->args.runtime : 5;
-	double gbps = 0.0;
-	int err;
-
-	xnvme_opts_set_defaults(&opts);
-
-	xnvme_cli_to_opts(cli, &opts);
-
-	if (!iosize || !xnvme_is_pow2(iosize)) {
-		err = -EINVAL;
-		xnvme_cli_perr("Error: --iosize must be a power of 2", err);
-		return err;
-	}
-
-	printf("xnvmeperf htod-roofline: iosize %u, in-flight %u, runtime %u s, gpu %u\n", iosize,
-	       nslots, seconds, opts.gpu_id);
-
-	err = xnvmeperf_htod_roofline(opts.gpu_id, iosize, nslots, seconds, &gbps);
-	if (err) {
-		xnvme_cli_perr("Failed: xnvmeperf_htod_roofline()", err);
-		return err;
-	}
-
-	printf("\nhost-to-device copy: %.2f GB/s\n", gbps);
-	return 0;
-}
-
-static int
 sub_hip_run(struct xnvme_cli *cli)
 {
 	struct xnvmeperf_args args = {0};
@@ -2137,10 +2376,12 @@ static struct xnvme_cli_sub g_subs[] = {
 	{
 		"run",
 		"Run a benchmark against the given devices",
-		"Run a time-bounded async IO benchmark against one or more NVMe devices.\n"
-		"Devices are distributed across CPU threads pinned by --cpumask or --cpulist.\n"
-		"With --be 'io_uring_dmabuf' the IO buffers are allocated on the GPU given by\n"
-		"--gpu-id and exported as a dma-buf for the kernel to DMA into.",
+		"Run a time-bounded async IO benchmark against one or more NVMe devices. "
+		"Devices are distributed across CPU threads pinned by --cpumask or --cpulist. "
+		"With --be 'io_uring_dmabuf' the IO buffers are allocated on the GPU given by "
+		"--gpu-id and exported as a dma-buf for the kernel to DMA into. With "
+		"--dmabuf-fd they are slices of a dma-buf the process inherited, from any "
+		"exporter, which the CPU never reads or writes.",
 		sub_run,
 		{
 			{XNVME_CLI_OPT_POSA_TITLE, XNVME_CLI_SKIP},
@@ -2164,13 +2405,14 @@ static struct xnvme_cli_sub g_subs[] = {
 			{XNVME_CLI_OPT_REPORT_FREQ, XNVME_CLI_LOPT},
 			{XNVME_CLI_OPT_P2P_CQ_MIRROR, XNVME_CLI_LFLG},
 			{XNVME_CLI_OPT_BUF_HOST_BOUNCE, XNVME_CLI_LFLG},
+			{XNVME_CLI_OPT_DMABUF_FD, XNVME_CLI_LOPT},
 			{XNVME_CLI_OPT_COMPLETION, XNVME_CLI_LOPT},
 		},
 	},
 	{
 		"verify",
 		"Verify data integrity by writing and reading back a known pattern",
-		"For each device: writes --count sequential IOs with a per-LBA pattern,\n"
+		"For each device: writes --count sequential IOs with a per-LBA pattern, "
 		"then reads them back and compares against the expected data.",
 		sub_verify,
 		{
@@ -2194,8 +2436,8 @@ static struct xnvme_cli_sub g_subs[] = {
 	{
 		"cuda-run",
 		"Run a GPU benchmark against the given devices (requires upcie-cuda backend)",
-		"Run a time-bounded GPU NVMe I/O benchmark against one or more devices.\n"
-		"All devices run in parallel: one CUDA block per queue, all queues launched\n"
+		"Run a time-bounded GPU NVMe I/O benchmark against one or more devices. "
+		"All devices run in parallel: one CUDA block per queue, all queues launched "
 		"in a single kernel. All devices must use the same LBA size.",
 		sub_cuda_run,
 		{
@@ -2218,8 +2460,8 @@ static struct xnvme_cli_sub g_subs[] = {
 	{
 		"cuda-verify",
 		"Verify GPU NVMe I/O data integrity (requires upcie-cuda backend)",
-		"Write an LBA-stamped pattern to each device through GPU queues and read\n"
-		"it back, verifying that the data matches. Uses the same queue topology\n"
+		"Write an LBA-stamped pattern to each device through GPU queues and read "
+		"it back, verifying that the data matches. Uses the same queue topology "
 		"as cuda-run so results are directly comparable.",
 		sub_cuda_verify,
 		{
@@ -2234,20 +2476,6 @@ static struct xnvme_cli_sub g_subs[] = {
 			{XNVME_CLI_OPT_GPU_ID, XNVME_CLI_LOPT},
 			{XNVME_CLI_OPT_HOMI_ID, XNVME_CLI_LOPT},
 			{XNVME_CLI_OPT_SQ_HOSTMEM, XNVME_CLI_LFLG},
-		},
-	},
-	{
-		"htod-roofline",
-		"Host-to-device copy bandwidth ceiling (requires a GPU backend build)",
-		"Keep --qdepth pinned copies of --iosize in flight to one GPU for --runtime\n"
-		"seconds and report the delivered host-to-device GB/s. Takes no NVMe devices.",
-		sub_htod_roofline,
-		{
-			{XNVME_CLI_OPT_NON_POSA_TITLE, XNVME_CLI_SKIP},
-			{XNVME_CLI_OPT_IOSIZE, XNVME_CLI_LREQ},
-			{XNVME_CLI_OPT_QDEPTH, XNVME_CLI_LREQ},
-			{XNVME_CLI_OPT_RUNTIME, XNVME_CLI_LREQ},
-			{XNVME_CLI_OPT_GPU_ID, XNVME_CLI_LOPT},
 		},
 	},
 	{
@@ -2269,6 +2497,8 @@ static struct xnvme_cli_sub g_subs[] = {
 			{XNVME_CLI_OPT_ORCH_TITLE, XNVME_CLI_SKIP},
 			{XNVME_CLI_OPT_BE, XNVME_CLI_LOPT},
 			{XNVME_CLI_OPT_GPU_ID, XNVME_CLI_LOPT},
+			{XNVME_CLI_OPT_HOMI_ID, XNVME_CLI_LOPT},
+			{XNVME_CLI_OPT_SQ_HOSTMEM, XNVME_CLI_LFLG},
 		},
 	},
 	{
@@ -2289,21 +2519,17 @@ static struct xnvme_cli_sub g_subs[] = {
 			{XNVME_CLI_OPT_ORCH_TITLE, XNVME_CLI_SKIP},
 			{XNVME_CLI_OPT_BE, XNVME_CLI_LOPT},
 			{XNVME_CLI_OPT_GPU_ID, XNVME_CLI_LOPT},
+			{XNVME_CLI_OPT_HOMI_ID, XNVME_CLI_LOPT},
+			{XNVME_CLI_OPT_SQ_HOSTMEM, XNVME_CLI_LFLG},
 		},
 	},
 };
 
-static struct xnvme_cli g_cli = {
-	.title = "xnvme perf - IO benchmarks against xNVMe devices",
+struct xnvme_cli g_xnvmeperf_storage_cli = {
+	.title = "xnvme perf-storage - I/O benchmarks against NVMe devices",
 	.vcs = XNVME_VCS_TAG,
-	.descr_short = "Run IO benchmarks against xNVMe devices",
+	.descr_short = "Run I/O benchmarks against NVMe devices",
 	.descr_long = "",
 	.subs = g_subs,
 	.nsubs = sizeof g_subs / sizeof(*g_subs),
 };
-
-int
-main(int argc, char **argv)
-{
-	return xnvme_cli_run(&g_cli, argc, argv, XNVME_CLI_INIT_NONE);
-}
