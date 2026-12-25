@@ -331,6 +331,87 @@ def test_cmd_io(cijoe, device, be_opts, cli_args):
     assert not err
 
 
+@xnvme_parametrize(labels=["nvm"], opts=["be", "admin", "sync"])
+def test_cmd_io_write_read(cijoe, device, be_opts, cli_args):
+    """Write the first block from stdin, and read it back, with two contents in turn"""
+
+    if be_opts["sync"] == "ramdisk":
+        pytest.skip(reason="[be=ramdisk] the device ends with the process writing it")
+
+    data_nbytes = _lba_nbytes(cijoe, cli_args)
+    cmd = (
+        f"xnvme cmd-io {cli_args} --namespace-id {device['nsid']}"
+        f" --data-len {data_nbytes}"
+    )
+
+    for char in ("x", "y"):
+        err, _ = cijoe.run(
+            f"printf '{char * data_nbytes}' | {cmd} --opcode 0x01 --write"
+        )
+        assert not err
+
+        err, state = cijoe.run(f"{cmd} --opcode 0x02 --read")
+        assert not err
+        assert state.output().count(f'"{char * 16}"') == data_nbytes // 16
+
+
+@xnvme_parametrize(labels=["dev"], opts=["be", "admin", "sync"])
+def test_cmd_io_read_to_unwritable_file(cijoe, device, be_opts, cli_args):
+    """A read whose data cannot be written to --input-file fails with a message"""
+
+    data_nbytes = _lba_nbytes(cijoe, cli_args)
+
+    err, state = cijoe.run(
+        f"xnvme cmd-io {cli_args} --opcode 0x02 --namespace-id {device['nsid']}"
+        f" --data-len {data_nbytes} --read --input-file /nonexistent/data.out 2>&1"
+    )
+    assert err, state.output()
+    assert "xnvme cmd-io: writing the data failed" in state.output(), state.output()
+
+
+def _oob_nbytes(cijoe, cli_args):
+    """The bytes of metadata per LBA of the namespace, nbytes_oob of 'xnvme info'"""
+
+    err, state = cijoe.run(f"xnvme info {cli_args}")
+    assert not err
+
+    found = re.search(r"^\s*nbytes_oob:\s*(\d+)", state.output(), re.MULTILINE)
+    assert found, state.output()
+
+    return int(found.group(1))
+
+
+@xnvme_parametrize(labels=["meta_sep"], opts=["be", "admin", "sync"])
+def test_cmd_io_write_read_metadata(cijoe, device, be_opts, cli_args):
+    """Write the first block with metadata from a file, and read the metadata back to a file"""
+
+    data_nbytes = _lba_nbytes(cijoe, cli_args)
+    meta_nbytes = _oob_nbytes(cijoe, cli_args)
+    assert meta_nbytes > 0, "the namespace has no metadata"
+
+    cmd = (
+        f"xnvme cmd-io {cli_args} --namespace-id {device['nsid']}"
+        f" --data-len {data_nbytes} --metadata-len {meta_nbytes}"
+    )
+
+    # Twice, with other metadata, so that metadata left by an earlier run cannot pass
+    for _ in range(2):
+        script = "; ".join(
+            [
+                "set -e",
+                "d=$(mktemp -d)",
+                f"head -c {meta_nbytes} /dev/urandom > $d/meta.in",
+                f"head -c {data_nbytes} /dev/zero"
+                f" | {cmd} --opcode 0x01 --write --metadata $d/meta.in",
+                f"{cmd} --opcode 0x02 --read --metadata $d/meta.out > /dev/null",
+                "cmp $d/meta.in $d/meta.out",
+                "rm -r $d",
+            ]
+        )
+        err, state = cijoe.run(f"bash -c '{script}'")
+        assert not err, state.output()
+
+
 @xnvme_parametrize(labels=["dev"], opts=["be", "sync"])
 def test_cmd_io_inactive_nsid(cijoe, device, be_opts, cli_args):
     """A read to an inactive namespace fails with Status Code Type 7 and EINVAL"""
@@ -408,7 +489,7 @@ def test_frontend_help_describes(cijoe):
     """--help says what the program is for, under its usage; its man page takes NAME
     from it"""
 
-    err, state = cijoe.run("xnvme perf --help")
+    err, state = cijoe.run("xnvme perf-storage --help")
     assert not err
     assert re.search(r"^Usage: .*\n\n(?!Where)\S", state.output(), re.MULTILINE)
 
@@ -475,9 +556,11 @@ def test_frontend_examples_help(cijoe):
 def test_frontend_perf_program(cijoe):
     err, state = cijoe.run("xnvme")
     assert not err
-    assert "xnvme perf" in state.output()
+    assert "xnvme perf-storage" in state.output()
+    assert "xnvme perf-buf" in state.output()
+    assert "xnvme perf-xfer" in state.output()
 
-    err, _ = cijoe.run("xnvme perf --help")
+    err, _ = cijoe.run("xnvme perf-storage --help")
     assert not err
 
 

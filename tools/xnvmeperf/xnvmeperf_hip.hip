@@ -354,7 +354,7 @@ xnvmeperf_hip_build_cmds(struct xnvme_dev **devs, int ndevs, uint32_t iosize, ui
  */
 static int
 xnvmeperf_hip_setup(struct xnvme_dev **devs, int ndevs, uint32_t iosize, uint32_t qdepth,
-		    uint32_t nqueues, struct xnvme_hip_queue **h_qps, void ***bufs,
+		    uint32_t nqueues, int queue_opts, struct xnvme_hip_queue **h_qps, void ***bufs,
 		    void ***prp_bufs, uint64_t *h_nblocks)
 {
 	struct xnvme_dev *dev;
@@ -378,7 +378,8 @@ xnvmeperf_hip_setup(struct xnvme_dev **devs, int ndevs, uint32_t iosize, uint32_
 				h_nblocks[qi] = nblocks;
 			}
 
-			err = xnvme_hip_queue_create(dev, (uint16_t)qdepth, 0, &h_qps[qi]);
+			err = xnvme_hip_queue_create(dev, (uint16_t)qdepth, queue_opts,
+						     &h_qps[qi]);
 			if (err) {
 				xnvme_cli_perr("Failed: xnvme_hip_queue_create()", err);
 				return err;
@@ -658,7 +659,7 @@ xnvmeperf_hip_run_io(struct xnvme_dev **devs, const struct xnvmeperf_args *args,
 	}
 
 	err = xnvmeperf_hip_setup(devs, args->ndevs, args->iosize, args->qdepth, args->nqueues,
-				  h_qps, bufs, prp_bufs, nblocks);
+				  args->queue_opts, h_qps, bufs, prp_bufs, nblocks);
 	if (err) {
 		xnvme_cli_perr("Failed: xnvmeperf_hip_setup()", err);
 		goto cleanup;
@@ -803,7 +804,7 @@ xnvmeperf_hip_verify_io(struct xnvme_dev **devs, const struct xnvmeperf_args *ar
 	}
 
 	err = xnvmeperf_hip_setup(devs, args->ndevs, args->iosize, args->qdepth, args->nqueues,
-				  h_qps, bufs, prp_bufs, NULL);
+				  args->queue_opts, h_qps, bufs, prp_bufs, NULL);
 	if (err) {
 		xnvme_cli_perr("Failed: xnvmeperf_hip_setup()", err);
 		goto cleanup;

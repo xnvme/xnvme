@@ -12,9 +12,15 @@ runs a payload against it, and tears it down with SIGINT.
 
 * qublk_teardown(cijoe, mountpoint): remove leftovers from a failed test-case
 
+* answers_read(node): shell lines that end the session unless a read of 'node' completes
+
 * require_cuse(cijoe): skip unless the CUSE ioctl mimic can actually be used
 
 * is_userspace_nvme(be): whether qublk serves the CUSE ioctl mimic on 'be' at all
+
+* reject_at_setup(cijoe, device, be_opts, phrase): expect 'xnvme qublk serve' to fail at setup
+
+* is_gpu_be(be): whether qublk fails on 'be' for allocating GPU memory
 
 * passes_nvme(be_opts): whether the combination carries NVMe commands to the device
 
@@ -85,6 +91,49 @@ def require_cuse(cijoe):
         pytest.skip("qublk's CUSE mimic requires /dev/cuse (modprobe cuse)")
 
 
+GPU_RUNTIMES = ("cuda", "hip", "opencl")
+
+
+def is_gpu_be(be):
+    """Whether 'be' is named after a GPU runtime; qublk fails on such a backend"""
+
+    return any(runtime in be for runtime in GPU_RUNTIMES)
+
+
+def reject_at_setup(cijoe, device, be_opts, phrase, uri=None, args=""):
+    """Run 'xnvme qublk serve' where it must fail at setup; expect 'phrase' in its output"""
+
+    # The error comes before ADD_DEV, so a correct qublk exits on its own
+    # and the session need not wait for a device. A qublk that wrongly went
+    # on to serve is not signalled: on a GPU backend it may not complete
+    # reads, and a signal then hangs it until reboot; see answers_read()
+    script = "\n".join(
+        [
+            "set -u",
+            "modprobe ublk_drv || echo MODPROBE-FAILED",
+            f"if [ -b {UBLK_NODE} ]; then echo PREEXISTING-DEVICE; exit 1; fi",
+            "log=$(mktemp)",
+            'trap "rm -f $log" EXIT',
+            f"xnvme qublk serve {uri or device['uri']} "
+            f"--be {be_opts['be']} --dev-id 0 {args} < /dev/null > $log 2>&1 &",
+            "pid=$!",
+            "for i in $(seq 1 50); do kill -0 $pid 2>/dev/null || break; sleep 0.2; done",
+            "if kill -0 $pid 2>/dev/null; then echo SERVE-TIMED-OUT; cat $log; exit 1; fi",
+            "wait $pid",
+            "rc=$?",
+            "if [ $rc -eq 0 ]; then echo SERVE-PASSED; rc=1; else rc=0; fi",
+            f'grep -q "{phrase}" $log || {{ echo MISSING-REJECTION; rc=1; }}',
+            f"if [ -b {UBLK_NODE} ]; then echo LEFTOVER-DEVICE; rc=1; fi",
+            "cat $log",
+            "exit $rc",
+        ]
+    )
+    # As in qublk_session(): a quoted URI must survive the outer quoting
+    escaped = script.replace("'", "'\\''")
+    err, state = cijoe.run(f"bash -c '{escaped}'")
+    assert not err, state.output()
+
+
 def is_userspace_nvme(be):
     """
     Whether 'be' is one of xNVMe's user-space NVMe drivers, PCIe or fabrics
@@ -151,6 +200,33 @@ def require_fio(cijoe):
         pytest.skip("this case requires fio")
 
 
+def answers_read(node, ticks=DEFAULT_TIMEOUT_TICKS):
+    """
+    Produce the shell lines that end the session with UNANSWERED-READ and status 1,
+    unless one direct read of 'node' completes within 'ticks' of 0.2s; they print $log
+    and leave its removal to the script that created it
+
+    A read that the server never completes sleeps uninterruptibly, and so does every
+    later open of the node, since the kernel's partition scan holds the disk's
+    open_mutex while it waits for a read of its own. Neither 'timeout' nor SIGKILL
+    ends such a reader, so the read runs in the background and is polled. The reader
+    is detached from the output of the session, which cijoe otherwise reads until the
+    reader exits. A read that completes with an error counts as answered; the payload
+    decides what an error means.
+
+    The lines send the server no signal: with a request in flight that the server does
+    not complete, SIGINT and SIGKILL both leave the server and its readers sleeping
+    until the host is rebooted.
+    """
+
+    return [
+        f"dd if={node} of=/dev/null bs=4096 count=1 iflag=direct > /dev/null 2>&1 &",
+        "rd=$!",
+        f"for i in $(seq 1 {ticks}); do kill -0 $rd 2>/dev/null || break; sleep 0.2; done",
+        "if kill -0 $rd 2>/dev/null; then echo UNANSWERED-READ; cat $log; exit 1; fi",
+    ]
+
+
 def qublk_script(uri, be, args, payload, node=UBLK_NODE, nvme=None, mountpoint=None):
     """
     Produce the shell session serving 'node' from the given device
@@ -183,14 +259,19 @@ def qublk_script(uri, be, args, payload, node=UBLK_NODE, nvme=None, mountpoint=N
             # wait while the qublk under test got another id; refuse to start
             f"if [ -b {node} ]; then echo PREEXISTING-DEVICE; exit 1; fi",
             "log=$(mktemp)",
+            'trap "rm -f $log" EXIT',
             f"xnvme qublk serve {uri} --be {be} --dev-id 0 {args} > $log 2>&1 &".replace(
                 "  >", " >"
             ),
             "pid=$!",
             f"for i in $(seq 1 {DEFAULT_TIMEOUT_TICKS}); "
             f"do {ready_test} && break; sleep 0.2; done",
+            # A server whose node exists may not answer a read; qublk_teardown()
+            # decides whether it gets a signal
             f"if ! {{ {ready_test}; }}; then echo {missing_msg}; cat $log; "
-            "kill -INT $pid 2>/dev/null; exit 1; fi",
+            f"[ -b {node} ] || kill -INT $pid 2>/dev/null; exit 1; fi",
+            # A payload on a server that completes no read never returns
+            *answers_read(node),
             "(",
             "set -e",
             *payload,
@@ -201,7 +282,6 @@ def qublk_script(uri, be, args, payload, node=UBLK_NODE, nvme=None, mountpoint=N
             "wait $pid",
             f"if [ -b {node} ]; then echo LEFTOVER-DEVICE; rc=1; fi",
             "cat $log",
-            "rm -f $log",
             "exit $rc",
         ]
     )
@@ -228,6 +308,22 @@ def qublk_teardown(cijoe, mountpoint=None, node=UBLK_NODE):
     if mountpoint:
         cijoe.run(
             f"umount {mountpoint} 2>/dev/null || umount -l {mountpoint} 2>/dev/null || true"
+        )
+
+    # See answers_read() for why a server that does not answer gets no signal
+    script = "\n".join(
+        [
+            "log=/dev/null",
+            f"[ -b {node} ] || exit 0",
+            *answers_read(node),
+        ]
+    )
+    err, _ = cijoe.run(f"bash -c '{script}'")
+    if err:
+        pytest.exit(
+            f"the qublk server of {node} does not complete a read; it is left running "
+            "and the host needs attention before any other test-case can run",
+            returncode=1,
         )
 
     cijoe.run("pkill -INT -x xnvme-qublk || true")
