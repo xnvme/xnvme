@@ -167,11 +167,16 @@ DEVENV_RIGS ?= /opt/systems-devenv/rigs
 rig_file = $(firstword $(wildcard $(abspath $(1)) $(CURDIR)/cijoe/rigs/$(1).toml $(DEVENV_RIGS)/$(1).toml))
 RIG_CONFIGS = $(foreach r,$(RIG),--config $(or $(call rig_file,$(r)),$(error no rig '$(r)'; is this the systems-devenv host container?)))
 
-DEVENV_IMAGE ?= ghcr.io/refenv/systems-devenv/host:v0.21.0
+DEVENV_IMAGE ?= ghcr.io/refenv/systems-devenv/host:v0.25.1
 DEVENV_ENGINE ?= docker
 DEVENV_NAME ?= systems-devenv-$(notdir $(CURDIR))
 DEVENV_HOME ?= $(CURDIR)/.devenv
-DEVENV_CACHE ?= $(HOME)/.cache/systems-devenv
+# A directory per systems-devenv version: the guest images of two versions have the same name,
+# and a newer one would replace an image that a guest of the older version runs on
+DEVENV_CACHE ?= $(HOME)/.cache/systems-devenv/$(lastword $(subst :, ,$(DEVENV_IMAGE)))
+# Rootless Podman drops the user's supplementary groups, among them the group of /dev/kvm,
+# unless told to keep them; Docker has no such option
+DEVENV_ROOTLESS ?= $(shell $(DEVENV_ENGINE) info --format '{{.Host.Security.Rootless}}' 2>/dev/null)
 # A worktree's .git names the git directory of its main checkout, which the
 # container then needs at the same path
 DEVENV_GIT_DIR := $(shell git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)
@@ -211,7 +216,9 @@ devenv-host:
 	@echo "## xNVMe: devenv-host"
 	mkdir -p $(DEVENV_HOME) $(DEVENV_CACHE)
 	$(DEVENV_ENGINE) inspect $(DEVENV_NAME) >/dev/null 2>&1 || \
-		$(DEVENV_ENGINE) run -d --name $(DEVENV_NAME) --privileged --ulimit memlock=-1 -p 127.0.0.1::4200 \
+		$(DEVENV_ENGINE) run -d --name $(DEVENV_NAME) --privileged \
+			$(if $(filter true,$(DEVENV_ROOTLESS)),--group-add keep-groups) \
+			--ulimit memlock=-1 -p 127.0.0.1::4200 \
 			-v $(CURDIR):/tmp/xnvme -v $(DEVENV_HOME):/root \
 			-v $(DEVENV_CACHE):/root/system_imaging -w /tmp/xnvme \
 			$(if $(filter-out $(CURDIR)/.git,$(DEVENV_GIT_DIR)),-v $(DEVENV_GIT_DIR):$(DEVENV_GIT_DIR)) \

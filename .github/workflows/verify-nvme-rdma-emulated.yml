@@ -18,7 +18,7 @@ jobs:
       GUEST_DIR: ubuntu-2610-rocm-amd64
 
     container:
-      image: ghcr.io/refenv/systems-devenv/host:v0.21.0
+      image: ghcr.io/refenv/systems-devenv/host:v0.25.1
       options: --privileged -v /mnt:/mnt
 
     steps:

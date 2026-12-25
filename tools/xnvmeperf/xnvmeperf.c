@@ -826,8 +826,8 @@ print_run_args(struct xnvmeperf_args *args, const char *pattern, bool hip)
 	printf("- queues per device: %u\n", args->nqueues);
 	printf("- queue depth: %u\n", args->qdepth);
 	if (hip) {
-		// hip-run has fixed queue placement and none of the options below
-		printf("- sq/cq: VRAM\n");
+		printf("- sq in host memory: %s\n",
+		       (args->queue_opts & XNVME_QUEUE_SQ_HOSTMEM) ? "yes" : "no");
 	} else {
 		printf("- gpu-issued batches per queue: %u\n", args->nbatches);
 		printf("- cq in gpu memory: %s\n",
@@ -2269,6 +2269,8 @@ static struct xnvme_cli_sub g_subs[] = {
 			{XNVME_CLI_OPT_ORCH_TITLE, XNVME_CLI_SKIP},
 			{XNVME_CLI_OPT_BE, XNVME_CLI_LOPT},
 			{XNVME_CLI_OPT_GPU_ID, XNVME_CLI_LOPT},
+			{XNVME_CLI_OPT_HOMI_ID, XNVME_CLI_LOPT},
+			{XNVME_CLI_OPT_SQ_HOSTMEM, XNVME_CLI_LFLG},
 		},
 	},
 	{
@@ -2289,6 +2291,8 @@ static struct xnvme_cli_sub g_subs[] = {
 			{XNVME_CLI_OPT_ORCH_TITLE, XNVME_CLI_SKIP},
 			{XNVME_CLI_OPT_BE, XNVME_CLI_LOPT},
 			{XNVME_CLI_OPT_GPU_ID, XNVME_CLI_LOPT},
+			{XNVME_CLI_OPT_HOMI_ID, XNVME_CLI_LOPT},
+			{XNVME_CLI_OPT_SQ_HOSTMEM, XNVME_CLI_LFLG},
 		},
 	},
 };

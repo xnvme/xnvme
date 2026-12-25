@@ -14,50 +14,80 @@
 #include <xnvme_be_upcie_hip_cqmirror.h>
 #include <xnvme_be_state.h>
 
+/* Registers the pool of the mirrored CQs with the server, once for each controller */
+static int
+_cqpool_register(struct xnvme_be_upcie_state *state, struct xnvme_be_upcie_hip_ctrlr *slot,
+		 void *pool)
+{
+	const size_t page = (size_t)g_upcie_hip_rte.hip_config.device_pagesize;
+	const struct hostmem_shared_desc *desc = NULL;
+	int dmabuf_fd = -1;
+	hipError_t res;
+	int err;
+
+	if (slot->cqpool_reg_offset) {
+		return 0;
+	}
+	/* Only on a pool aligned to the GPU page does a CQ of at most one page lie in one page */
+	if ((uintptr_t)pool & (page - 1)) {
+		XNVME_DEBUG("FAILED: pool(%p) is not aligned to the GPU page(%zu)", pool, page);
+		return -EINVAL;
+	}
+	res = hipMemGetHandleForAddressRange(&dmabuf_fd, (hipDeviceptr_t)pool,
+					     XNVME_BE_UPCIE_HIP_CQMIRROR_POOL_NBYTES,
+					     hipMemRangeHandleTypeDmaBufFd, 0);
+	if (res != hipSuccess) {
+		XNVME_DEBUG("FAILED: hipMemGetHandleForAddressRange(pool); res(%d)", res);
+		(void)hipGetLastError();
+		return -EIO;
+	}
+	err = xnvme_be_upcie_cplane_register_client_mem(
+		state->ctrlr, dmabuf_fd, XNVME_BE_UPCIE_HIP_CQMIRROR_POOL_NBYTES, (uint32_t)page,
+		&desc, &slot->cqpool_reg_offset);
+	close(dmabuf_fd);
+	if (err) {
+		XNVME_DEBUG("FAILED: registering the pool with the server; err(%d)", err);
+		slot->cqpool_reg_offset = 0;
+	}
+
+	return err;
+}
+
 static int
 _queue_init_served(struct xnvme_queue *queue)
 {
 	struct xnvme_queue_upcie *upcie_queue = (void *)queue;
 	struct xnvme_be_upcie_state *state = &xnvme_be_state(queue->base.dev)->upcie_state;
+	struct xnvme_be_upcie_hip_ctrlr *slot = _hip_ctrlr_slot_of(state->ctrlr);
 	struct dmamem *host = &g_upcie_rte.mem.dmem;
-	const struct hostmem_shared_desc *desc = NULL;
 	uint16_t depth = queue->base.capacity + 1;
-	int dmabuf_fd = -1;
-	hipError_t res;
+	void *pool;
 	int err;
 
+	if (!slot) {
+		XNVME_DEBUG("FAILED: the controller has no upcie-hip slot");
+		return -ENODEV;
+	}
 	upcie_queue->cq_gpu = xnvme_be_upcie_hip_cqmirror_cq_alloc();
 	if (!upcie_queue->cq_gpu) {
 		XNVME_DEBUG("FAILED: allocating GPU memory for the CQ; errno(%d)", errno);
 		return -errno;
 	}
+	pool = xnvme_be_upcie_hip_cqmirror_pool();
 
-	res = hipMemGetHandleForAddressRange(&dmabuf_fd, (hipDeviceptr_t)upcie_queue->cq_gpu,
-					     XNVME_BE_UPCIE_HIP_CQMIRROR_CQ_NBYTES,
-					     hipMemRangeHandleTypeDmaBufFd, 0);
-	if (res != hipSuccess) {
-		XNVME_DEBUG("FAILED: hipMemGetHandleForAddressRange(cq); res(%d)", res);
-		err = -EIO;
-		goto release_cq;
-	}
-
-	err = xnvme_be_upcie_cplane_register_client_mem(
-		state->ctrlr, dmabuf_fd, XNVME_BE_UPCIE_HIP_CQMIRROR_CQ_NBYTES,
-		(uint32_t)g_upcie_hip_rte.hip_config.device_pagesize, &desc,
-		&upcie_queue->cq_reg_offset);
-	close(dmabuf_fd);
+	err = _cqpool_register(state, slot, pool);
 	if (err) {
-		XNVME_DEBUG("FAILED: registering the CQ with the server; err(%d)", err);
 		goto release_cq;
 	}
 
-	err = xnvme_be_upcie_cplane_alloc_qpair_at(state->ctrlr, upcie_queue->cq_reg_offset,
-						   NVME_CPLANE_QUEUE_IN_HEAP, 0, depth,
-						   &upcie_queue->qpair, NULL);
+	err = xnvme_be_upcie_cplane_alloc_qpair_at(
+		state->ctrlr, slot->cqpool_reg_offset, NVME_CPLANE_QUEUE_IN_HEAP,
+		(uint64_t)((uint8_t *)upcie_queue->cq_gpu - (uint8_t *)pool), depth,
+		&upcie_queue->qpair, NULL);
 	if (err) {
 		XNVME_DEBUG("FAILED: asking for a queue of %u with its CQ here; err(%d)", depth,
 			    err);
-		goto unregister_cq;
+		goto release_cq;
 	}
 
 	err = xnvme_be_upcie_hip_cqmirror_attach(host->cpu_va, host->size, upcie_queue->cq_gpu,
@@ -65,15 +95,12 @@ _queue_init_served(struct xnvme_queue *queue)
 	if (err < 0) {
 		XNVME_DEBUG("FAILED: xnvme_be_upcie_hip_cqmirror_attach(); err(%d)", err);
 		xnvme_be_upcie_cplane_free_qpair(state->ctrlr, &upcie_queue->qpair);
-		goto unregister_cq;
+		goto release_cq;
 	}
 	upcie_queue->cqmirror_slot = err;
 
 	return 0;
 
-unregister_cq:
-	xnvme_be_upcie_cplane_unregister_client_mem(state->ctrlr, upcie_queue->cq_reg_offset);
-	upcie_queue->cq_reg_offset = 0;
 release_cq:
 	xnvme_be_upcie_hip_cqmirror_cq_release(upcie_queue->cq_gpu);
 	upcie_queue->cq_gpu = NULL;
@@ -95,6 +122,10 @@ xnvme_be_upcie_hip_queue_init(struct xnvme_queue *queue, int opts)
 	if (!(opts & XNVME_QUEUE_P2P_CQ_MIRROR)) {
 		return xnvme_be_upcie_queue_init(queue, opts);
 	}
+	if (nbytes > XNVME_BE_UPCIE_HIP_CQMIRROR_CQ_NBYTES) {
+		XNVME_DEBUG("FAILED: a CQ of %u entries exceeds its region", depth);
+		return -EINVAL;
+	}
 	/* A GPU-issued queue synchronises the device, which a resident kernel never lets idle */
 	if (xnvme_be_upcie_hip_gpu_nqueues()) {
 		XNVME_DEBUG("FAILED: a GPU-issued queue is open");
@@ -110,12 +141,23 @@ xnvme_be_upcie_hip_queue_init(struct xnvme_queue *queue, int opts)
 		return -errno;
 	}
 
-	err = xnvme_be_upcie_dmamem_map(state->dmem, upcie_queue->cq_gpu, nbytes, &cq_iova);
-	if (err) {
-		XNVME_DEBUG("FAILED: the CQ has no address the controller can reach; err(%d)",
-			    err);
+	if (!g_upcie_hip_rte.cqpool_dmem) {
+		err = xnvme_be_upcie_dmamem_map(state->dmem, xnvme_be_upcie_hip_cqmirror_pool(),
+						XNVME_BE_UPCIE_HIP_CQMIRROR_POOL_NBYTES, NULL);
+		if (err) {
+			XNVME_DEBUG("FAILED: the CQs have no address the controller can reach; "
+				    "err(%d)",
+				    err);
+			goto release_cq;
+		}
+		g_upcie_hip_rte.cqpool_dmem = 1;
+	}
+	if (!xnvme_be_upcie_hip_iova_contiguous(state->dmem, upcie_queue->cq_gpu, nbytes)) {
+		XNVME_DEBUG("FAILED: a CQ of %u entries is not IOVA-contiguous", depth);
+		err = -ERANGE;
 		goto release_cq;
 	}
+	cq_iova = dmamem_va_to_iova(state->dmem, upcie_queue->cq_gpu);
 
 	err = nvme_controller_create_io_qpair_dmamem_cq_iova(
 		state->ctrlr->ctrl, &upcie_queue->qpair, depth, &g_upcie_rte.mem.heap,
@@ -123,7 +165,7 @@ xnvme_be_upcie_hip_queue_init(struct xnvme_queue *queue, int opts)
 		cq_iova);
 	if (err) {
 		XNVME_DEBUG("FAILED: creating a queue of %u; err(%d)", depth, err);
-		goto unmap_cq;
+		goto release_cq;
 	}
 
 	err = xnvme_be_upcie_hip_cqmirror_attach(host->cpu_va, host->size, upcie_queue->cq_gpu,
@@ -140,8 +182,6 @@ delete_qpair:
 	nvme_controller_delete_io_qpair_dmamem(state->ctrlr->ctrl, &upcie_queue->qpair,
 					       &g_upcie_rte.mem.heap, upcie_queue->offsets.sq,
 					       upcie_queue->offsets.cq, upcie_queue->offsets.prp);
-unmap_cq:
-	xnvme_be_upcie_dmamem_unmap(state->dmem, upcie_queue->cq_gpu);
 release_cq:
 	xnvme_be_upcie_hip_cqmirror_cq_release(upcie_queue->cq_gpu);
 	upcie_queue->cq_gpu = NULL;
@@ -168,16 +208,13 @@ xnvme_be_upcie_hip_queue_term(struct xnvme_queue *queue)
 		uint32_t qid = upcie_queue->qpair.qid;
 #endif
 
-		/* Not confirmed deleted: the region stays registered and out of the pool */
+		/* Not confirmed deleted: the region stays out of the pool */
 		err = xnvme_be_upcie_cplane_free_qpair(state->ctrlr, &upcie_queue->qpair);
 		if (err) {
 			XNVME_DEBUG("FAILED: handing back qid %u; err(%d), keeping its GPU memory",
 				    qid, err);
 			return 0;
 		}
-		xnvme_be_upcie_cplane_unregister_client_mem(state->ctrlr,
-							    upcie_queue->cq_reg_offset);
-		upcie_queue->cq_reg_offset = 0;
 		xnvme_be_upcie_hip_cqmirror_cq_release(upcie_queue->cq_gpu);
 		upcie_queue->cq_gpu = NULL;
 
@@ -191,7 +228,6 @@ xnvme_be_upcie_hip_queue_term(struct xnvme_queue *queue)
 			    upcie_queue->qpair.qid, err);
 		return 0;
 	}
-	xnvme_be_upcie_dmamem_unmap(state->dmem, upcie_queue->cq_gpu);
 	xnvme_be_upcie_hip_cqmirror_cq_release(upcie_queue->cq_gpu);
 	upcie_queue->cq_gpu = NULL;
 
