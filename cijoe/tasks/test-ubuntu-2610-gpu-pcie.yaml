@@ -78,8 +78,9 @@ steps:
 # 'xnvme perf verify', the copies between VRAM and host memory of 'xnvme
 # cmd-*', xnvme-test-adm and the CUSE server, the comparison of upcie-hip with
 # a host backend, the deletion of a GPU-issued queue when its upcie-hip device
-# closes beside an upcie device, the release of the doorbells of a controller
-# that upcie opened, and the error of qublk for a GPU backend. '-k hip' keeps
+# closes beside an upcie device, the memory of a GPU-issued queue whose deletion
+# failed, the release of the doorbells of a controller that upcie opened, and
+# the error of qublk for a GPU backend. '-k hip' keeps
 # the cases of upcie-hip and the cases that open upcie-hip as the second
 # backend.
 - name: test_hip_buffers
@@ -104,6 +105,7 @@ steps:
       tests/logic/test_xnvme_tests_dual_be.py::test_idfy_cmp_hip
       tests/logic/test_xnvme_tests_dual_be.py::test_io_cmp_hip
       tests/logic/test_xnvme_tests_dual_be.py::test_hip_queue_deleted_at_close
+      tests/logic/test_xnvme_tests_dual_be.py::test_hip_queue_memory_kept_when_delete_fails
       tests/logic/test_xnvme_tests_dual_be.py::test_hip_doorbells_per_controller
       tests/tools/test_qublk.py::test_run_dd
       --timeout=1800 --timeout-method=thread

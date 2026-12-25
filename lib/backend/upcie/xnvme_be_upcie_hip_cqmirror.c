@@ -385,10 +385,14 @@ xnvme_be_upcie_hip_cqmirror_nactive(void)
 	return nactive;
 }
 
+/*
+ * Runs before the controllers are closed, so a CQ still in use, as one whose deletion failed is,
+ * keeps its memory: the pool is dropped without hipFree(), and a later CQ gets a new pool
+ */
 void
 xnvme_be_upcie_hip_cqmirror_term(void)
 {
-	int prev;
+	int prev, in_use = 0;
 
 	pthread_mutex_lock(&g_cqmirror.lock);
 	if (g_cqmirror.device < 0 || _device_enter(&prev)) {
@@ -402,11 +406,14 @@ xnvme_be_upcie_hip_cqmirror_term(void)
 			g_cqmirror.regions[i].base = NULL;
 		}
 	}
-	memset(g_cqmirror.cqs, 0, sizeof(g_cqmirror.cqs));
-	if (g_cqmirror.pool) {
-		hipFree(g_cqmirror.pool);
-		g_cqmirror.pool = NULL;
+	for (int i = 0; i < XNVME_BE_UPCIE_HIP_CQMIRROR_NSLOTS; ++i) {
+		in_use |= g_cqmirror.cqs[i].in_use;
 	}
+	memset(g_cqmirror.cqs, 0, sizeof(g_cqmirror.cqs));
+	if (g_cqmirror.pool && !in_use) {
+		hipFree(g_cqmirror.pool);
+	}
+	g_cqmirror.pool = NULL;
 	if (g_cqmirror.table) {
 		hipStreamDestroy(g_cqmirror.stream);
 		hipFree(g_cqmirror.table);

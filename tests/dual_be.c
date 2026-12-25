@@ -389,7 +389,102 @@ doorbells_released(struct xnvme_cli *cli, const char *uri)
 
 	return 0;
 }
+
+/**
+ * Delete the queue pair 'qid' at the controller through 'dev', behind the back of the device
+ * that created it
+ */
+static int
+delete_qpair(struct xnvme_dev *dev, uint32_t qid)
+{
+	const struct {
+		uint8_t opc;
+		uint32_t qid_mask;
+	} cmds[] = {
+		{XNVME_SPEC_ADMIN_DELETE_IO_SUBMISSION_QUEUE_OPCODE,
+		 XNVME_SPEC_ADMIN_DELETE_IO_SUBMISSION_QUEUE_CDW10_QID},
+		{XNVME_SPEC_ADMIN_DELETE_IO_COMPLETION_QUEUE_OPCODE,
+		 XNVME_SPEC_ADMIN_DELETE_IO_COMPLETION_QUEUE_CDW10_QID},
+	};
+
+	for (size_t i = 0; i < sizeof(cmds) / sizeof(*cmds); ++i) {
+		struct xnvme_cmd_ctx ctx = {0};
+		int err;
+
+		xnvme_dev_get_cmd_ctx(dev, &ctx);
+		ctx.cmd.common.cdw0 = xnvme_bits_set(
+			ctx.cmd.common.cdw0, XNVME_SPEC_BASE_COMMON_COMMAND_FORMAT_CDW0_OPC,
+			cmds[i].opc);
+		ctx.cmd.common.cdw10 = xnvme_bits_set(ctx.cmd.common.cdw10, cmds[i].qid_mask, qid);
+
+		err = xnvme_cmd_pass_admin(&ctx, NULL, 0, NULL, 0);
+		if (err || xnvme_cmd_ctx_cpl_status(&ctx)) {
+			xnvme_cli_perr("xnvme_cmd_pass_admin(delete)", err ? err : -EIO);
+			xnvme_cmd_ctx_pr(&ctx, XNVME_PR_DEF);
+			return err ? err : -EIO;
+		}
+	}
+
+	return 0;
+}
 #endif
+
+/**
+ * Create a GPU-issued queue on the --alt-be device, upcie-hip, delete it at the controller
+ * through the --be device, upcie, and destroy it, so the deletion of xnvme_hip_queue_destroy()
+ * fails; the CQ of the queue must then still be allocated after --alt-be is closed
+ */
+static int
+sub_hip_queue_lost(struct xnvme_cli *cli)
+{
+#ifdef XNVME_HIP_ENABLED
+	struct xnvme_dev *alt_dev, *dev = cli->args.dev;
+	struct xnvme_hip_queue *queue = NULL;
+	struct hip_queue_head head;
+	hipPointerAttribute_t attr;
+	hipError_t herr;
+	int err;
+
+	err = open_alt(cli, &alt_dev);
+	if (err) {
+		return err;
+	}
+	err = xnvme_hip_queue_create(alt_dev, 32, 0, &queue);
+	if (err) {
+		xnvme_cli_perr("xnvme_hip_queue_create()", err);
+		xnvme_dev_close(alt_dev);
+		return err;
+	}
+	if (hipMemcpy(&head, queue, sizeof(head), hipMemcpyDeviceToHost) != hipSuccess) {
+		err = -EIO;
+		xnvme_cli_perr("hipMemcpy(queue)", err);
+	}
+	if (!err) {
+		err = delete_qpair(dev, head.qid);
+	}
+	xnvme_hip_queue_destroy(alt_dev, queue);
+	xnvme_dev_close(alt_dev);
+	if (err) {
+		return err;
+	}
+
+	herr = hipPointerGetAttributes(&attr, head.cq);
+	(void)hipGetLastError();
+	if ((herr != hipSuccess) || (attr.type != hipMemoryTypeDevice)) {
+		fprintf(stderr, "FAIL: the CQ of qid(%u) is freed; hipError_t(%d)\n", head.qid,
+			herr);
+		return -EIO;
+	}
+	printf("PASS: the CQ of qid(%u), whose deletion failed, is still allocated\n", head.qid);
+
+	return 0;
+#else
+	(void)cli;
+	xnvme_cli_pinf("SKIPPED: xNVMe is built without HIP");
+
+	return 0;
+#endif
+}
 
 /**
  * Keep an upcie-hip device of the first controller open, then open each controller of
@@ -481,6 +576,24 @@ static struct xnvme_cli_sub g_subs[] = {
 		"the controller open. The --be device must then create as many I/O queues\n"
 		"as before --alt-be was opened.",
 		sub_hip_queue_close,
+		{
+			{XNVME_CLI_OPT_POSA_TITLE, XNVME_CLI_SKIP},
+			{XNVME_CLI_OPT_URI, XNVME_CLI_POSA},
+			{XNVME_CLI_OPT_NON_POSA_TITLE, XNVME_CLI_SKIP},
+			{XNVME_CLI_OPT_BE, XNVME_CLI_LREQ},
+			{XNVME_CLI_OPT_ALT_BE, XNVME_CLI_LREQ},
+			{XNVME_CLI_OPT_DEV_NSID, XNVME_CLI_LREQ},
+		},
+	},
+	{
+		"hip-queue-lost",
+		"Fail the deletion of a GPU-issued queue and check its memory is kept",
+		"Create a GPU-issued queue on the --alt-be device, upcie-hip, delete the\n"
+		"queue at the controller through the --be device, upcie, and destroy the\n"
+		"queue, so its deletion fails. After closing --alt-be, the CQ of the queue\n"
+		"must still be allocated GPU memory, since the controller may still write\n"
+		"to the CQ of a queue it did not delete.",
+		sub_hip_queue_lost,
 		{
 			{XNVME_CLI_OPT_POSA_TITLE, XNVME_CLI_SKIP},
 			{XNVME_CLI_OPT_URI, XNVME_CLI_POSA},
