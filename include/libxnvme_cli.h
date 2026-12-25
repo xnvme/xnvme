@@ -136,8 +136,14 @@ struct xnvme_cli_args {
 	uint32_t main_core;
 	const char *core_mask;
 	const char *iova_mode;
+	const char *dmabuf_map; ///< How a server maps a client's dma-buf behind an iommufd
 
 	uint32_t gpu_id; ///< upcie-cuda/upcie-hip: GPU ordinal to use
+	int dmabuf_fd;   ///< A dma-buf the process inherited, for the payloads; see given[]
+	const char *dmabuf_kind;  ///< What --dmabuf-fd holds: host or device memory
+	const char *dmabuf_owner; ///< The PCI address of the device whose memory it holds
+	const char *mib;          ///< Sizes in MiB, separated by commas
+	const char *huge;         ///< Size of the hugetlb pages of host memory: 2M or 1G
 
 	struct xnvme_opts_css css; ///< SPDK controller-setup: do command-set-selection
 
@@ -187,6 +193,7 @@ struct xnvme_cli_args {
 	uint64_t sdlba;
 
 	uint32_t runtime;
+	uint64_t pace_ns; ///< Nanoseconds a polling thread waits after a pass that did work
 	double report_freq;
 	const char *iopattern;
 	const char *completion;
@@ -410,7 +417,21 @@ enum xnvme_cli_opt {
 
 	XNVME_CLI_OPT_ALL_NAMESPACES = 146, ///< XNVME_CLI_OPT_ALL_NAMESPACES
 
-	XNVME_CLI_OPT_END = 147, ///< XNVME_CLI_OPT_END
+	XNVME_CLI_OPT_MIB = 147, ///< XNVME_CLI_OPT_MIB
+
+	XNVME_CLI_OPT_DMABUF_FD = 148, ///< XNVME_CLI_OPT_DMABUF_FD
+
+	XNVME_CLI_OPT_HUGE = 149, ///< XNVME_CLI_OPT_HUGE
+
+	XNVME_CLI_OPT_DMABUF_KIND = 150, ///< XNVME_CLI_OPT_DMABUF_KIND
+
+	XNVME_CLI_OPT_DMABUF_OWNER = 151, ///< XNVME_CLI_OPT_DMABUF_OWNER
+
+	XNVME_CLI_OPT_DMABUF_MAP = 152, ///< XNVME_CLI_OPT_DMABUF_MAP
+
+	XNVME_CLI_OPT_PACE_NS = 153, ///< XNVME_CLI_OPT_PACE_NS
+
+	XNVME_CLI_OPT_END = 154, ///< XNVME_CLI_OPT_END
 };
 
 /**
@@ -609,7 +630,8 @@ xnvme_cli_run(struct xnvme_cli *cli, int argc, char **argv, int opts);
  * @param cli The command-line-interface to parse arguments for
  * @param opts The device-options to fill
  *
- * @return On success, 0 is returned.
+ * @return On success, 0 is returned. On error, negative `errno` is returned: -EINVAL when a
+ * string option does not fit its field of ::xnvme_opts, or --homi-id and --shm_id disagree.
  */
 int
 xnvme_cli_to_opts(const struct xnvme_cli *cli, struct xnvme_opts *opts);
@@ -620,7 +642,7 @@ xnvme_cli_to_opts(const struct xnvme_cli *cli, struct xnvme_opts *opts);
  * A device argument is a URI, optionally followed by a query naming the namespace:
  * "<uri>/?nsid=<nsid>" or "<uri>?nsid=<nsid>", the identifier in decimal or hex. The
  * device-open helpers of xnvme_cli use this, so every tool takes such arguments. It is a
- * convention of the command line only: ::xnvme_dev_open takes the URI without a query.
+ * convention of the command line only: xnvme_dev_open_uri() takes the URI without a query.
  *
  * @param arg The device argument
  * @param uri Set to the URI without the query

@@ -77,7 +77,7 @@ extern "C" {
  *
  * @param dev   An xnvme_dev opened on an ``upcie-cuda`` device
  * @param depth Number of IO slots in the queue
- * @param opts  Queue options, see ::xnvme_queue_opts; 0 for the defaults
+ * @param opts  Queue flags, see ::xnvme_queue_flags; 0 for the defaults
  * @param queue On success, set to a device pointer to the GPU queue
  *
  * @return 0 on success, -ENOTCONN when no ``upcie-cuda`` device is open, another
@@ -114,20 +114,31 @@ xnvme_cuda_bits_get(uint64_t val, uint64_t mask)
 }
 
 /**
+ * 'val' with the bits under 'mask' set to 'bits', as xnvme_bits_set() does, in device code
+ */
+static inline __device__ uint64_t
+xnvme_cuda_bits_set(uint64_t val, uint64_t mask, uint64_t bits)
+{
+	return (val & ~mask) | ((bits * (mask & (~mask + 1))) & mask);
+}
+
+/**
  * Enqueue a command into an NVMe submission queue at a certain index
  *
  * That is, writes it into the submission queue memory. It does **not** increment
- * the tail-pointer or write the tail to the sq-doorbell.
+ * the tail-pointer or write the tail to the sq-doorbell. Each thread that enqueues
+ * must call `__threadfence_system()` after it, before the doorbell is written, since
+ * the fence in xnvme_cuda_sq_update() orders only the stores of the calling thread.
  *
  * @param qp Pointer to the NVMe queue pair to submit command to
  * @param cmd Command to submit
  * @param offset Where to insert the Command in the queue in relation to the tail
  */
 static inline __device__ void
-xnvme_cuda_enqueue_at_i(struct xnvme_cuda_queue *qp, union xnvme_spec_sqe *cmd, uint16_t offset)
+xnvme_cuda_enqueue_at_i(struct xnvme_cuda_queue *qp, union xnvme_cmd_sqe *cmd, uint16_t offset)
 {
-	union xnvme_spec_sqe *sq = (union xnvme_spec_sqe *)qp->sq;
-	uint16_t index           = (qp->tail + offset) % qp->depth;
+	union xnvme_cmd_sqe *sq = (union xnvme_cmd_sqe *)qp->sq;
+	uint16_t index          = (qp->tail + offset) % qp->depth;
 
 	// 16-byte stores cached at L2 only: the L2 combines them into whole sectors,
 	// where narrower stores to a host-memory SQ each cross PCIe on their own
@@ -135,7 +146,7 @@ xnvme_cuda_enqueue_at_i(struct xnvme_cuda_queue *qp, union xnvme_spec_sqe *cmd, 
 	uint4 *dst       = (uint4 *)&sq[index];
 
 #pragma unroll
-	for (unsigned i = 0; i < sizeof(union xnvme_spec_sqe) / sizeof(uint4); i++) {
+	for (unsigned i = 0; i < sizeof(union xnvme_cmd_sqe) / sizeof(uint4); i++) {
 		__stcg(&dst[i], src[i]);
 	}
 }
@@ -153,7 +164,7 @@ static inline __device__ void
 xnvme_cuda_sq_update(struct xnvme_cuda_queue *qp, uint16_t increment)
 {
 	qp->tail = (qp->tail + increment) % qp->depth;
-	__threadfence_system(); // flush sq writes to system DRAM (visible to NVMe DMA)
+	__threadfence_system(); // orders this thread's own SQ writes before the doorbell
 	*(volatile uint32_t *)qp->sqdb = qp->tail;
 }
 
@@ -171,12 +182,13 @@ xnvme_cuda_sq_update(struct xnvme_cuda_queue *qp, uint16_t increment)
  * @return 0 on success, -EAGAIN on timeout
  */
 static inline __device__ int
-xnvme_cuda_reap_at_i(struct xnvme_cuda_queue *qp, int timeout_ms, struct xnvme_spec_cqe *cpl,
-		     uint16_t offset)
+xnvme_cuda_reap_at_i(struct xnvme_cuda_queue *qp, int timeout_ms,
+		     struct xnvme_spec_base_completion_queue_entry *cpl, uint16_t offset)
 {
-	volatile struct xnvme_spec_cqe *cq = (volatile struct xnvme_spec_cqe *)qp->cq;
-	uint16_t index                     = (qp->head + offset) % qp->depth;
-	volatile struct xnvme_spec_cqe *cqe;
+	volatile struct xnvme_spec_base_completion_queue_entry *cq =
+		(volatile struct xnvme_spec_base_completion_queue_entry *)qp->cq;
+	uint16_t index = (qp->head + offset) % qp->depth;
+	volatile struct xnvme_spec_base_completion_queue_entry *cqe;
 	// If this thread's entry is past the CQ wrap point, the controller will
 	// have already flipped its phase tag for that entry.
 	uint8_t expected_phase =
@@ -188,7 +200,8 @@ xnvme_cuda_reap_at_i(struct xnvme_cuda_queue *qp, int timeout_ms, struct xnvme_s
 		cqe = &cq[index];
 
 		if ((cqe->cid < 0xFFFF) &&
-		    (xnvme_cuda_bits_get(cqe->status, XNVME_SPEC_CQE_STATUS_P) ==
+		    (xnvme_cuda_bits_get(cqe->status,
+					 XNVME_SPEC_BASE_COMPLETION_QUEUE_ENTRY_STATUS_P) ==
 		     expected_phase)) {
 			const volatile uint64_t *src = (const volatile uint64_t *)cqe;
 			uint64_t *dst                = (uint64_t *)cpl;
@@ -200,6 +213,60 @@ xnvme_cuda_reap_at_i(struct xnvme_cuda_queue *qp, int timeout_ms, struct xnvme_s
 	} while ((int64_t)clock64() < deadline);
 
 	return -EAGAIN;
+}
+
+/**
+ * Find the completion of command 'cid' among the 'n' entries from the completion queue head
+ *
+ * Waits for each of the 'n' entries in turn to be posted, since the controller posts them in the
+ * order it completes the commands and not the order they were submitted, and copies the one
+ * completing 'cid' to 'cpl'. The wait for all of them together is bounded by 'timeout_ms'. It does
+ * **not** increment the head-pointer or write the head to the cq-doorbell.
+ *
+ * @param qp Pointer to the NVMe queue pair to reap completion from
+ * @param timeout_ms Timeout in milliseconds, for the entries up to the one completing 'cid'
+ * @param cpl The completion, on success
+ * @param cid The command identifier to find
+ * @param n The number of commands submitted and not yet reaped
+ *
+ * @return 0 on success, -EAGAIN on timeout, -ENOENT when none of the 'n' entries completes 'cid'
+ */
+static inline __device__ int
+xnvme_cuda_reap_cid(struct xnvme_cuda_queue *qp, int timeout_ms,
+		    struct xnvme_spec_base_completion_queue_entry *cpl, uint16_t cid, uint16_t n)
+{
+	volatile struct xnvme_spec_base_completion_queue_entry *cq =
+		(volatile struct xnvme_spec_base_completion_queue_entry *)qp->cq;
+	int64_t deadline = (int64_t)clock64() + (int64_t)timeout_ms * (int64_t)qp->clocks_per_ms;
+
+	for (uint16_t k = 0; k < n; ++k) {
+		uint32_t index = (uint32_t)qp->head + k;
+		// An entry past the wrap is posted with the phase tag of the next pass
+		uint8_t phase = (index >= qp->depth) ? (qp->phase ^ 1) : qp->phase;
+		volatile struct xnvme_spec_base_completion_queue_entry *cqe =
+			&cq[index % qp->depth];
+
+		while (xnvme_cuda_bits_get(cqe->status,
+					   XNVME_SPEC_BASE_COMPLETION_QUEUE_ENTRY_STATUS_P) !=
+		       phase) {
+			if ((int64_t)clock64() >= deadline) {
+				return -EAGAIN;
+			}
+		}
+		if (cqe->cid != cid) {
+			continue;
+		}
+		{
+			const volatile uint64_t *src = (const volatile uint64_t *)cqe;
+			uint64_t *dst                = (uint64_t *)cpl;
+
+			dst[0] = src[0];
+			dst[1] = src[1];
+		}
+		return 0;
+	}
+
+	return -ENOENT;
 }
 
 /**
@@ -234,12 +301,15 @@ xnvme_cuda_cq_update(struct xnvme_cuda_queue *qp, uint16_t increment)
  *
  * The function works as follows:
  *   1) Each active thread (tid < batch_size) enqueues its command with
- *      `xnvme_cuda_enqueue_at_i()` where offset == thread index
+ *      `xnvme_cuda_enqueue_at_i()` where offset == thread index, and fences
+ *      it with `__threadfence_system()`, since the fence of thread 0 in
+ *      `xnvme_cuda_sq_update()` does not order the stores of other warps
  *   2) A threadblock barrier ensures all commands are written before continuing
  *   3) **Only** the first thread in the block calls
  *      `xnvme_cuda_sq_update()` with increment == batch_size
- *   4) Each active thread reaps a completion with `xnvme_cuda_reap_at_i()`
- *      where offset == thread index
+ *   4) Each active thread finds the completion of its command with
+ *      `xnvme_cuda_reap_cid()`, since the controller may complete the batch in
+ *      another order than it was submitted
  *   5) A threadblock barrier ensures all completions are reaped before continuing
  *   6) **Only** the first thread in the block calls `xnvme_cuda_cq_update()`
  *      with increment == batch_size
@@ -259,19 +329,23 @@ xnvme_cuda_cq_update(struct xnvme_cuda_queue *qp, uint16_t increment)
  * @param batch_size Number of IOs to submit; threads with tid >= batch_size
  *                   participate in barriers but do not submit or reap
  *
- * @return 0 on success. -EAGAIN on completion timeout. Positive NVMe status
- *         code on device error.
+ * @return 0 on success. -EAGAIN on completion timeout, -ENOENT when the
+ *         completion is not among the batch's. On device error, the positive
+ *         NVMe status: the Status Code Type in bits 10:8 and the Status Code in
+ *         bits 7:0.
  */
 static inline __device__ int
-xnvme_cuda_cmd_io(struct xnvme_cuda_queue *qp, union xnvme_spec_sqe *cmd, size_t tid,
+xnvme_cuda_cmd_io(struct xnvme_cuda_queue *qp, union xnvme_cmd_sqe *cmd, size_t tid,
 		  size_t batch_size)
 {
-	struct xnvme_spec_cqe cpl = {0};
-	int err                   = 0;
+	struct xnvme_spec_base_completion_queue_entry cpl = {0};
+	int err                                           = 0;
 
 	if (tid < batch_size) {
-		cmd->common.cid = tid;
+		cmd->common.cdw0 = (uint32_t)xnvme_cuda_bits_set(
+			cmd->common.cdw0, XNVME_SPEC_BASE_COMMON_COMMAND_FORMAT_CDW0_CID, tid);
 		xnvme_cuda_enqueue_at_i(qp, cmd, tid);
+		__threadfence_system();
 	}
 
 	__syncthreads();
@@ -281,7 +355,7 @@ xnvme_cuda_cmd_io(struct xnvme_cuda_queue *qp, union xnvme_spec_sqe *cmd, size_t
 	}
 
 	if (tid < batch_size) {
-		err = xnvme_cuda_reap_at_i(qp, qp->timeout_ms, &cpl, tid);
+		err = xnvme_cuda_reap_cid(qp, qp->timeout_ms, &cpl, tid, batch_size);
 	}
 
 	__syncthreads();
@@ -294,7 +368,9 @@ xnvme_cuda_cmd_io(struct xnvme_cuda_queue *qp, union xnvme_spec_sqe *cmd, size_t
 		return err;
 	}
 
-	return xnvme_cuda_bits_get(cpl.status, XNVME_SPEC_CQE_STATUS_SC);
+	return xnvme_cuda_bits_get(cpl.status,
+				   XNVME_SPEC_BASE_COMPLETION_QUEUE_ENTRY_STATUS_SCT |
+					   XNVME_SPEC_BASE_COMPLETION_QUEUE_ENTRY_STATUS_SC);
 }
 
 #endif /* __CUDACC__ */

@@ -8,17 +8,26 @@
 #include <xnvme_be.h>
 
 #include <xnvme_be_upcie.h>
-#include <upcie/upcie_hip.h>
-#include <upcie/nvme/nvme_qpair_cuda.h>
+#ifndef __HIP_PLATFORM_AMD__
+#define __HIP_PLATFORM_AMD__
+#endif
+#include <hip/hip_runtime_api.h>
+#include <hsa/hsa_ext_amd.h>
+#include "gpu/hipmem_config.h"
+#include "gpu/hipmem_heap.h"
+#include "gpu/hipmem_dma.h"
+#include "gpu/hipmem_mapping.h"
+#include "gpu/dmamem_hip.h"
+#include "nvme/nvme_qpair_cuda.h"
 
 struct xnvme_be_upcie_ctrlr;
 
 struct xnvme_be_upcie_hip_ctrlr {
 	struct xnvme_be_upcie_ctrlr *ctrlr; ///< NULL when the slot is free
-	uint64_t reg_offset;
 	void *db_bar0;     ///< BAR0 as the host maps it; NULL until a GPU-issued queue needs it
 	void *db_dev;      ///< The doorbell page of BAR0 as a HIP kernel addresses it
 	int db_registered; ///< Whether the doorbell page is ours to hipHostUnregister()
+	int ndevs;         ///< The upcie-hip devices open on the controller
 };
 
 /**
@@ -39,7 +48,9 @@ struct xnvme_be_upcie_hip_rte {
 	int dmem_is_shared;
 	int dmem_in_range;
 	struct xnvme_be_upcie_hip_ctrlr ctrlrs[XNVME_BE_CREF_MAX_ENTRIES];
-	int gpu_id; ///< The GPU the heap and the GPU-issued queues are on
+	int gpu_id;            ///< The GPU the heap and the GPU-issued queues are on
+	int cqpool_registered; ///< Served: whether the pool of the mirrored CQs is registered
+	int heap_registered;   ///< Served: whether the heap is registered with the server
 
 	int is_initialized;
 };
@@ -49,6 +60,17 @@ extern struct xnvme_be_upcie_hip_rte g_upcie_hip_rte;
 /** The number of GPU-issued queues open; changed under xnvme_lock() */
 int
 xnvme_be_upcie_hip_gpu_nqueues(void);
+
+/**
+ * Delete the GPU-issued queues of 'ctrlr' not destroyed, and forget them; one whose delete fails
+ * keeps its region until xnvme_be_upcie_hip_gpu_term()
+ */
+void
+xnvme_be_upcie_hip_gpu_ctrlr_term(struct xnvme_be_upcie_ctrlr *ctrlr);
+
+/** Forget the GPU-issued queues left open, and free the memory they lie in */
+void
+xnvme_be_upcie_hip_gpu_term(void);
 
 static inline struct xnvme_be_upcie_hip_ctrlr *
 _hip_ctrlr_slot_of(struct xnvme_be_upcie_ctrlr *ctrlr)

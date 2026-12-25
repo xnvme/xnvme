@@ -7,6 +7,7 @@
 #ifdef XNVME_BE_UPCIE_CUDA_ENABLED
 #include <xnvme_dev.h>
 #include <xnvme_be_upcie_cplane_client.h>
+#include <xnvme_be_upcie_ipc_client.h>
 #include <xnvme_be_upcie_cuda.h>
 #include <xnvme_be_upcie_cuda_cqmirror.h>
 #include <xnvme_lock.h>
@@ -35,48 +36,6 @@ _cuda_host_sq_find(struct xnvme_cuda_queue *queue)
 	return NULL;
 }
 #include <xnvme_be_state.h>
-
-static int
-_cuda_host_sq_alloc(size_t nbytes, struct _cuda_host_sq *rec, void **sq_dev, uint64_t *sq_iova)
-{
-	const size_t page = 4096;
-	CUresult res;
-	int err;
-
-	rec->nbytes = (nbytes + page - 1) & ~(page - 1);
-
-	err = dmamem_heap_alloc_aligned(&g_upcie_rte.mem.heap, rec->nbytes, page, &rec->offset);
-	if (err) {
-		XNVME_DEBUG("FAILED: dmamem_heap_alloc_aligned(host sq); err(%d)", err);
-		return err;
-	}
-	rec->va = dmamem_heap_at_va(&g_upcie_rte.mem.heap, rec->offset);
-	memset(rec->va, 0, rec->nbytes);
-
-	res = cuMemHostRegister(rec->va, rec->nbytes, CU_MEMHOSTREGISTER_DEVICEMAP);
-	if (res != CUDA_SUCCESS) {
-		XNVME_DEBUG("FAILED: cuMemHostRegister(host sq); res(%d)", res);
-		err = -ENOTSUP;
-		goto free_block;
-	}
-	res = cuMemHostGetDevicePointer((CUdeviceptr *)sq_dev, rec->va, 0);
-	if (res != CUDA_SUCCESS) {
-		XNVME_DEBUG("FAILED: cuMemHostGetDevicePointer(host sq); res(%d)", res);
-		cuMemHostUnregister(rec->va);
-		err = -ENOTSUP;
-		goto free_block;
-	}
-
-	*sq_iova = dmamem_heap_at_iova(&g_upcie_rte.mem.heap, rec->offset);
-
-	return 0;
-
-free_block:
-	dmamem_heap_free(&g_upcie_rte.mem.heap, rec->offset);
-	rec->va = NULL;
-
-	return err;
-}
 
 static int
 _cuda_host_sq_adopt(void *sq_va, size_t nbytes, struct _cuda_host_sq *rec, void **sq_dev)
@@ -113,24 +72,10 @@ _cuda_host_sq_free(struct _cuda_host_sq *rec)
 	}
 	cuMemHostUnregister(rec->va);
 	if (!rec->served) {
-		dmamem_heap_free(&g_upcie_rte.mem.heap, rec->offset);
+		xnvme_be_upcie_heap_free(rec->offset);
 	}
 	free(rec->rpool);
 	memset(rec, 0, sizeof(*rec));
-}
-
-static int
-_cuda_iova_contiguous(struct dmamem *dmem, void *va, size_t nbytes)
-{
-	uint64_t base = dmamem_va_to_iova(dmem, va);
-
-	for (size_t off = 4096; off < nbytes; off += 4096) {
-		if (dmamem_va_to_iova(dmem, (uint8_t *)va + off) != base + off) {
-			return 0;
-		}
-	}
-
-	return 1;
 }
 
 static void
@@ -148,13 +93,9 @@ _cuda_qpair_unwind(struct xnvme_cuda_queue *qpair, struct _cuda_host_sq *host_sq
 }
 
 static void
-_cuda_qpair_release(struct xnvme_dev *dev, struct xnvme_be_upcie_ctrlr *ctrlr, uint32_t qid)
+_cuda_qpair_release(struct xnvme_be_upcie_ctrlr *ctrlr, uint32_t qid)
 {
-	if (g_upcie_rte.connection.alive) {
-		xnvme_be_upcie_cplane_free_qpair_at(ctrlr, qid);
-	} else {
-		xnvme_be_upcie_ctrlr_qpair_delete_id(dev, qid);
-	}
+	xnvme_be_upcie_cplane_free_qpair_at(ctrlr, qid);
 }
 
 static int
@@ -172,6 +113,10 @@ _xnvme_cuda_queue_create(struct xnvme_dev *dev, uint16_t depth, int opts,
 		XNVME_DEBUG("FAILED: a XNVME_QUEUE_P2P_CQ_MIRROR queue is open");
 		return -EBUSY;
 	}
+	/* Only a client of a server creates queues; the process that serves uses its sync pair */
+	if (!g_upcie_rte.connection.alive) {
+		return -ENOTSUP;
+	}
 
 	err = cuMemAlloc((CUdeviceptr *)&qpair, sizeof(struct xnvme_cuda_queue));
 	if (err) {
@@ -187,8 +132,6 @@ _xnvme_cuda_queue_create(struct xnvme_dev *dev, uint16_t depth, int opts,
 		struct xnvme_be_upcie_cuda_ctrlr *slot;
 		struct _cuda_host_sq *host_sq = NULL;
 		struct nvme_qpair served = {0};
-		uint64_t sq_iova = 0;
-		uint64_t heap_base = g_upcie_cuda_rte.cuda_heap.vaddr;
 		int clock_rate_khz = 0;
 		uint32_t qid = 0;
 		CUdevice cu_dev;
@@ -200,8 +143,8 @@ _xnvme_cuda_queue_create(struct xnvme_dev *dev, uint16_t depth, int opts,
 			return -ENOTSUP;
 		}
 
-		/* Served: contiguity across GPU pages cannot be checked here */
-		if (!hostmem && g_upcie_rte.connection.alive &&
+		/* Contiguity across GPU pages cannot be checked here */
+		if (!hostmem &&
 		    sq_nbytes > (size_t)g_upcie_cuda_rte.cuda_heap.config->device_pagesize) {
 			XNVME_DEBUG("FAILED: served SQ of depth(%u) spans GPU pages; use "
 				    "XNVME_QUEUE_SQ_HOSTMEM",
@@ -245,56 +188,30 @@ _xnvme_cuda_queue_create(struct xnvme_dev *dev, uint16_t depth, int opts,
 				_cuda_qpair_unwind(qpair, NULL, _qpair.sq, _qpair.cq);
 				return -EIO;
 			}
-			if (!g_upcie_rte.connection.alive &&
-			    !_cuda_iova_contiguous(state->dmem, _qpair.sq, sq_nbytes)) {
-				XNVME_DEBUG("FAILED: SQ of depth(%u) spans GPU pages at "
-					    "discontiguous IOVAs; use XNVME_QUEUE_SQ_HOSTMEM",
-					    depth);
-				_cuda_qpair_unwind(qpair, NULL, _qpair.sq, _qpair.cq);
-				return -ERANGE;
-			}
 		}
 
-		if (g_upcie_rte.connection.alive) {
-			if (!slot->reg_offset) {
-				XNVME_DEBUG("FAILED: device heap not registered with the server");
-				err = -ENOTCONN;
-			} else if (hostmem) {
-				err = xnvme_be_upcie_cplane_alloc_qpair_at(
-					state->ctrlr, slot->reg_offset, NVME_CPLANE_QUEUE_IN_HEAP,
-					(uint64_t)(uintptr_t)_qpair.cq - heap_base, depth + 1,
-					&served, NULL);
-				if (!err) {
-					qid = served.qid;
-					host_sq->rpool = served.rpool;
-					err = _cuda_host_sq_adopt(served.sq, sq_nbytes, host_sq,
-								  &_qpair.sq);
-					if (err) {
-						xnvme_be_upcie_cplane_free_qpair_at(state->ctrlr,
-										    qid);
-						free(served.rpool);
-						memset(host_sq, 0, sizeof(*host_sq));
-					}
+		if (hostmem) {
+			err = xnvme_be_upcie_cplane_alloc_qpair_at(
+				state->ctrlr, &served, depth + 1, NULL, _qpair.cq, NULL);
+			if (!err) {
+				qid = served.qid;
+				host_sq->rpool = served.rpool;
+				err = _cuda_host_sq_adopt(served.sq, sq_nbytes, host_sq,
+							  &_qpair.sq);
+				if (err) {
+					xnvme_be_upcie_cplane_free_qpair_at(state->ctrlr, qid);
+					free(served.rpool);
+					memset(host_sq, 0, sizeof(*host_sq));
 				}
-			} else {
-				err = xnvme_be_upcie_cplane_alloc_qpair_at(
-					state->ctrlr, slot->reg_offset,
-					(uint64_t)(uintptr_t)_qpair.sq - heap_base,
-					(uint64_t)(uintptr_t)_qpair.cq - heap_base, depth + 1,
-					NULL, &qid);
 			}
 		} else {
-			if (hostmem) {
-				err = _cuda_host_sq_alloc(sq_nbytes, host_sq, &_qpair.sq,
-							  &sq_iova);
-			} else {
-				sq_iova = dmamem_va_to_iova(state->dmem, _qpair.sq);
-			}
-			if (!err) {
-				err = xnvme_be_upcie_ctrlr_qpair_create_at(
-					dev, sq_iova, dmamem_va_to_iova(state->dmem, _qpair.cq),
-					depth + 1, &qid);
-			}
+			struct nvme_ioqpair allocation;
+
+			/* The GPU drives the queues, so the stand-ins in the heap go
+			 * unused */
+			err = xnvme_be_upcie_ipc_client_qpair_alloc_at(
+				state->ctrlr, depth + 1, _qpair.sq, _qpair.cq, &allocation, NULL);
+			qid = err ? 0 : allocation.qid;
 		}
 		if (err) {
 			XNVME_DEBUG("FAILED: creating the queue; err(%d)", err);
@@ -312,7 +229,7 @@ _xnvme_cuda_queue_create(struct xnvme_dev *dev, uint16_t depth, int opts,
 				XNVME_DEBUG("FAILED: the doorbells of queue(%u) lie past the page "
 					    "the GPU reaches",
 					    qid);
-				_cuda_qpair_release(dev, state->ctrlr, qid);
+				_cuda_qpair_release(state->ctrlr, qid);
 				_cuda_qpair_unwind(qpair, host_sq, hostmem ? NULL : _qpair.sq,
 						   _qpair.cq);
 				return -EPROTO;
@@ -334,7 +251,7 @@ _xnvme_cuda_queue_create(struct xnvme_dev *dev, uint16_t depth, int opts,
 		err = cuMemcpyHtoD((CUdeviceptr)qpair, &_qpair, sizeof(_qpair));
 		if (err) {
 			XNVME_DEBUG("FAILED: cuMemcpyHtoD(qpair); CUresult(%d)", err);
-			_cuda_qpair_release(dev, state->ctrlr, qid);
+			_cuda_qpair_release(state->ctrlr, qid);
 			_cuda_qpair_unwind(qpair, host_sq, hostmem ? NULL : _qpair.sq, _qpair.cq);
 			return -EIO;
 		}
@@ -400,7 +317,7 @@ _xnvme_cuda_queue_destroy(struct xnvme_dev *dev, struct xnvme_cuda_queue *queue)
 	if (!cu_err) {
 		struct _cuda_host_sq *host_sq = _cuda_host_sq_find(queue);
 
-		_cuda_qpair_release(dev, state->ctrlr, qpair.qid);
+		_cuda_qpair_release(state->ctrlr, qpair.qid);
 		if (host_sq) {
 			_cuda_host_sq_free(host_sq);
 		} else {

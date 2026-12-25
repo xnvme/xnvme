@@ -102,6 +102,17 @@ runtime; {ref}`sec-tools-qublk` lists what the build requires. On another
 platform, or in a build without the mimic, **homi** still runs, quietly
 skipping the character device for every controller.
 
+A client registers a dma-buf with the server, which makes it reachable by the
+controllers. Behind an iommufd, `--dmabuf-map` sets how: `auto`, the default,
+maps it with `IOMMU_IOAS_MAP_FILE` and otherwise from its physical addresses
+with the `dmabuf_import` and `iommu_map_pa` modules, while `map_file` and
+`map_pa` use one of the two only, so a dma-buf that path does not accept fails
+to register. The server prints the value as `dmabuf_map` once it serves, and
+does not start with `map_file` or `map_pa` for controllers that are not on
+vfio-pci behind an iommufd. Nor does it start with `map_pa` when xNVMe was
+built without `<linux/dmabuf_import.h>` or `<linux/iommu_map_pa.h>`, the
+headers that the DKMS package of the two modules installs.
+
 While it runs, clients connect by passing the same
 `--homi-id`:
 

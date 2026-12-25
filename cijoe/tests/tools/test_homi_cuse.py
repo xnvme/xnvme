@@ -104,14 +104,18 @@ def test_ioctls_alongside_served_clients(cijoe, device, be_opts, cli_args):
     heap = "--device-heap-size 268435456" if gpu else ""
 
     # Every ioctl bounces through a buffer from the server's heap, while one
-    # client allocates buffers and another creates queues from the same heap
+    # client allocates buffers and another creates queues from the same heap;
+    # the ioctls go on in batches, at least one, until both clients have ended
+    identify = (
+        f"xnvme test cuse-admin64-identify identify64 {ctl} --count 100 > /dev/null"
+    )
     err, _ = cijoe.run(
         "set -e; "
-        f"( for i in $(seq 1 500); do xnvme test cuse-admin64-identify identify64 {ctl}"
-        " > /dev/null; done ) & ioctls=$!; "
         f"xnvme test buf buf_alloc_free_threads {cli_args} {heap} --count 2000 & bufs=$!; "
         f"xnvme test threads init_term {cli_args} {heap} --count 100 --qdepth 64"
         " & queues=$!; "
+        f"( {identify}; while kill -0 $bufs 2>/dev/null || kill -0 $queues 2>/dev/null; do"
+        f" {identify}; done ) & ioctls=$!; "
         "wait $ioctls; wait $bufs; wait $queues"
     )
     assert not err
@@ -143,11 +147,19 @@ def test_admin_ioctls_alongside_served_admin(cijoe, device, be_opts, cli_args):
     ioctl = f"xnvme test adm feature-get {ctl} --be {CUSE_BE} --fid 0x4"
     served = f"xnvme test adm feature-get {cli_args} --fid 0x7"
 
+    # The served side issues three batches of 500 commands, and the ioctl side
+    # issues batches of 500 ioctls, at least one, until the served side has
+    # ended. Each process fails on an answer that differs from its first, and
+    # each batch must print what the command alone prints
+    served_batch = (
+        f'out=$({served} --count 500) && test "$out" = "$served_ref" || exit 1'
+    )
+    ioctl_batch = f'out=$({ioctl} --count 500) && test "$out" = "$ioctl_ref" || exit 1'
     err, _ = cijoe.run(
         "set -e; "
         f"ioctl_ref=$({ioctl}); served_ref=$({served}); "
-        f'( for i in $(seq 1 500); do test "$({ioctl})" = "$ioctl_ref"; done ) & ioctls=$!; '
-        f'( for i in $(seq 1 500); do test "$({served})" = "$served_ref"; done ) & clients=$!; '
-        "wait $ioctls; wait $clients"
+        f"( for batch in 1 2 3; do {served_batch}; done ) & clients=$!; "
+        f"( {ioctl_batch}; while kill -0 $clients 2>/dev/null; do {ioctl_batch}; done ) & ioctls=$!; "
+        "wait $clients; wait $ioctls"
     )
     assert not err, "an admin command failed or answered with another's completion"

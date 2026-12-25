@@ -127,6 +127,15 @@ conf_data.set('XNVME_BE_UPCIE_ENABLED', be_upcie)
 if be_upcie
   # uPCIe headers (dmabuf.h: memfd_create + file sealing) need _GNU_SOURCE
   add_project_arguments('-D_GNU_SOURCE', language: 'c')
+  # The device server protocol of the backend and of HOMI; its own wrap names
+  # uPCIe too, and the subproject above provides it
+  upcie_ipc_dep = subproject(
+    'upcie-ipc',
+    version: '>=0.1.0',
+    default_options: ['skip-install=true'],
+  ).get_variable('upcie_ipc_dep')
+else
+  upcie_ipc_dep = dependency('', required: false)
 endif
 
 cuda_dep = dependency(
@@ -343,8 +352,9 @@ conf = configure_file(
   output : 'xnvme_config.h',
 )
 conf_inc = [ include_directories('.') ]
-if is_windows
-  conf_inc += [ include_directories('toolbox' / 'third-party' / 'windows') ]
+# The C libraries of Windows and musl have no sys/queue.h
+if not cc.has_header('sys/queue.h')
+  conf_inc += [ include_directories('toolbox' / 'third-party' / 'bsd') ]
 endif
 if is_darwin
   conf_inc += [ include_directories('toolbox' / 'third-party' / 'macos') ]
@@ -413,6 +423,9 @@ subdir('include')
 
 # Library source
 subdir('lib')
+
+# GPU-support libraries
+subdir('gpu')
 
 # Tests, tools, and code examples
 # NOTE: to update the man-pages, run the Makefile target 'make gen-man-pages'

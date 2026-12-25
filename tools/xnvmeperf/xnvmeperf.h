@@ -44,8 +44,13 @@ struct xnvmeperf_args {
 	enum xnvmeperf_completion completion;
 	int buf_host_bounce;
 	uint8_t gpu_buf; ///< Allocate IO buffers on the GPU; set by --be 'io_uring_dmabuf'
+	struct xnvme_mem_info dmabuf; ///< The payloads' dma-buf, see xnvmeperf_dmabuf_describe()
+	void *dmabuf_va; ///< Addresses reserved for the dma-buf, never accessed; NULL for none
+	size_t dmabuf_nbytes;
 	struct xnvme_opts opts;
 };
+
+extern struct xnvme_cli g_xnvmeperf_storage_cli;
 
 int
 fill_pattern(void *buf, size_t nbytes, uint64_t slba, uint16_t nlb);
@@ -127,5 +132,25 @@ xnvmeperf_hip_verify_io(struct xnvme_dev **XNVME_UNUSED(devs),
 	return -ENOSYS;
 }
 #endif
+
+/**
+ * Describe the dma-buf of --dmabuf-fd in 'mem' as --dmabuf-kind and --dmabuf-owner say
+ *
+ * The dma-buf comes from the parent process, which knows what it holds; xnvmeperf does not
+ * guess it. --dmabuf-kind is required with --dmabuf-fd; --dmabuf-owner is required for 'device'
+ * and not taken for 'host'. Sets 'kind', 'owner' and 'dmabuf_fd' of 'mem'; 'dmabuf_fd' is -1
+ * when --dmabuf-fd is not given.
+ *
+ * @return 0 on success, -EINVAL, with the error printed, for options that do not describe a
+ * dma-buf
+ */
+int
+xnvmeperf_dmabuf_describe(const struct xnvme_cli *cli, struct xnvme_mem_info *mem);
+
+/**
+ * Register the whole dma-buf that 'desc' describes at 'vaddr' with xnvme_buf_register_dmabuf()
+ */
+int
+xnvmeperf_register_dmabuf(struct xnvme_dev *dev, const struct xnvme_mem_info *desc, void *vaddr);
 
 #endif /* __XNVMEPERF_H */

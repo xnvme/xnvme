@@ -18,6 +18,98 @@ Known Issues
 
 See the file named ``ISSUES.rst`` in the root of the repository.
 
+Unreleased
+----------
+
+* API changes
+
+  - ``xnvme_buf_register_dmabuf()`` takes the dma-buf as a ``struct
+    xnvme_mem_info``: its descriptor, address and size, whether it holds host
+    memory or the memory of a device, and the PCI address of that device,
+    which the description of a queue in the dma-buf gives
+  - ``xnvme_dev_event_fd()`` and ``xnvme_dev_event_get()`` are added. They
+    give the events of the controller of a device as a ``struct
+    xnvme_dev_event``: an Asynchronous Event Request completion with the log
+    page it names, or the removal or failure of the controller. The descriptor is readable while an event waits.
+    On ``upcie`` a client of ``xnvme homi serve`` takes the events the
+    server sends; other backends return ``-ENOSYS``
+
+* Backends
+
+  - ``xnvme homi serve`` and its clients on ``upcie`` speak uPCIe's device
+    server protocol, ``upcie_ipc``, at ``/tmp/xnvme-homi-<id>-upcie.sock``.
+    The ``nvme_cplane`` protocol and its socket
+    ``/tmp/xnvme-homi-<id>.sock`` are removed, so a client and a server of
+    different xNVMe releases do not connect. ``xnvme_cplane_server_alive()``,
+    ``xnvme_cplane_get_info()`` and ``xnvme_cplane_get_ctrlr_info()`` keep
+    their signatures and ask the server's status over ``upcie_ipc``
+  - A value the caller leaves in ``opts.spdk_fabrics`` no longer caps the
+    MDTS of the device geometry at 16 KiB. The device's copy of the options
+    starts with the field at zero, and the ``spdk`` backend sets it at every
+    open, also of a controller it reuses
+  - ``struct xnvme_opts`` has ``dmabuf_map``, which sets how a process that
+    serves controllers behind an iommufd maps a client's dma-buf:
+    ``"auto"`` tries ``IOMMU_IOAS_MAP_FILE`` and then the ``dmabuf_import``
+    and ``iommu_map_pa`` modules, ``"map_file"`` and ``"map_pa"`` take one
+    of them only. Opening a controller that is not behind an iommufd with
+    ``"map_file"`` or ``"map_pa"`` returns ``-EINVAL``, and ``"map_pa"``
+    returns ``-ENOTSUP`` in a build without the modules' headers,
+    ``<linux/dmabuf_import.h>`` and ``<linux/iommu_map_pa.h>``
+  - ``xnvme homi serve`` exports the memory buffer of a controller with a
+    CMB to a client that asks for it with ``DEVICE_REGION_EXPORT``, as a
+    dma-buf, in addition to the doorbells
+  - ``xnvme homi serve`` keeps an Asynchronous Event Request in flight on
+    each controller, with the SMART / Health critical warnings and the
+    notices of OAES enabled, and sends each event, with the log page it
+    names, to the clients attached to the controller as the notice
+    ``NVME_IPC_OP_ASYNC_EVENT``
+  - ``xnvme homi serve`` closes a controller whose device is unbound from
+    vfio-pci, at the kernel's request, so the unbind no longer waits for the
+    server to end, and sends ``UPCIE_IPC_DEVICE_EVENT_REMOVED`` to its
+    clients. It marks a controller failed, and sends
+    ``UPCIE_IPC_DEVICE_EVENT_FAILED``, when CSTS reports Controller Fatal
+    Status, or when an admin command does not complete, which before marked
+    it failed without telling the clients
+  - On ``upcie``, a process that opens a controller with ``opts.homi_id``
+    0 serves the controller to itself and sends its commands as a client of
+    ``xnvme homi serve`` does. ``struct xnvme_opts`` has ``homi_owner``,
+    which ``xnvme homi serve`` sets to open its controllers directly; with
+    it set, ``xnvme_queue_init()``, ``xnvme_queue_create()``,
+    ``xnvme_buf_register()`` and ``xnvme_buf_register_dmabuf()`` return
+    ``-ENOTSUP``
+
+* Command line
+
+  - ``xnvme homi serve`` has ``--dmabuf-map auto|map_file|map_pa``, which
+    sets ``opts.dmabuf_map``, and prints the value as ``dmabuf_map`` once
+    it serves
+  - ``xnvme perf-mediate`` is added. ``direct`` and ``mediate`` measure NVMe
+    reads that client threads submit to queue pairs of their own against
+    reads that a server thread checks and submits for them, on controllers
+    on vfio-pci behind an iommufd; ``format`` erases namespace 1 of each
+    controller. It is built on x86_64 with the ``upcie`` backend.
+    ``cijoe/tasks/bench_mediate.yaml`` runs a matrix of measurements
+  - The option ``--pace-ns`` is added to the command-line library, as
+    ``XNVME_CLI_OPT_PACE_NS`` and ``xnvme_cli_args.pace_ns``
+
+* Library and build
+
+  - ``libxnvme-cuda`` and its header ``xnvme_cuda.h`` are added, built with
+    ``with-cuda`` where ``nvcc`` is found, with the pkg-config name
+    ``xnvme-cuda``. ``xnvme_cuda_queue_create()`` places an external queue
+    pair in VRAM with ``xnvme_queue_create()`` for a CUDA kernel to drive,
+    with the functions of ``xnvme_aisio/xnvme_aisio.h``.
+    ``xnvme_cuda_mirror_create()`` fills ``cq`` and ``cq_mirror`` of ``struct
+    xnvme_queue_opts`` for a queue whose completions the controller writes to
+    VRAM and a resident kernel copies to host memory. Both run on ``upcie``
+    for a controller the process opened. ``libxnvme-cuda`` is not built where
+    the ``upcie-cuda`` backend is, since ``libxnvme_cuda.h`` declares
+    ``xnvme_cuda_queue_create()`` and ``struct xnvme_cuda_queue`` otherwise
+  - ``xnvme_aisio/xnvme_aisio.h`` drives an external queue from code on an
+    accelerator; it compiles as C, C++, CUDA, HIP and OpenCL C, without the
+    rest of libxnvme. ``tests/queue_info.c`` keeps the ``cq_mirror`` of a queue
+    with its ``xnvme_aisio_mirror_copy()``
+
 v0.8.1
 ------
 
