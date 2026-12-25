@@ -58,6 +58,19 @@ def get_homi_id():
     return _homi_id if _homi_id else None
 
 
+def skip_if_gpu_doorbells_unsupported(err, state):
+    """Skip when xnvme_hip_queue_create() returned -ENOTSUP, which it does where the
+    GPU driver does not register the doorbell page of the controller's BAR0"""
+
+    output = state.output()
+    if (
+        err
+        and "xnvme_hip_queue_create()" in output
+        and "Operation not supported" in output
+    ):
+        pytest.skip(reason="The GPU driver does not register the doorbell page")
+
+
 def is_nvmet(cijoe, device):
     """Return True when the device is exported by the Linux NVMe target
 

@@ -4,6 +4,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <inttypes.h>
 #include <stdint.h>
 #include <string.h>
 #include <sys/ioctl.h>
@@ -20,8 +21,9 @@ sub_identify64(struct xnvme_cli *cli)
 {
 	struct nvme_passthru_cmd64 cmd = {0};
 	unsigned char data[4096] = {0};
-	uint16_t vid;
-	int fd, err;
+	unsigned char first[4096] = {0};
+	uint16_t vid = 0;
+	int fd, err = 0;
 
 	fd = open(cli->args.uri, O_RDWR);
 	if (fd < 0) {
@@ -30,25 +32,42 @@ sub_identify64(struct xnvme_cli *cli)
 		return err;
 	}
 
-	cmd.opcode = 0x06; // Identify
-	cmd.cdw10 = 1;     // CNS: Identify Controller
-	cmd.addr = (uint64_t)(uintptr_t)data;
-	cmd.data_len = sizeof(data);
+	// With --count, the ioctl is issued that many times on one open
+	for (uint64_t i = 0; i < (cli->args.count ? cli->args.count : 1); ++i) {
+		memset(&cmd, 0, sizeof(cmd));
+		memset(data, 0, sizeof(data));
+		cmd.opcode = 0x06; // Identify
+		cmd.cdw10 = 1;     // CNS: Identify Controller
+		cmd.addr = (uint64_t)(uintptr_t)data;
+		cmd.data_len = sizeof(data);
 
-	err = ioctl(fd, NVME_IOCTL_ADMIN64_CMD, &cmd);
-	if (err < 0) {
-		err = -errno;
-		xnvme_cli_perr("ioctl(NVME_IOCTL_ADMIN64_CMD)", err);
-		close(fd);
-		return err;
+		err = ioctl(fd, NVME_IOCTL_ADMIN64_CMD, &cmd);
+		if (err < 0) {
+			err = -errno;
+			xnvme_cli_perr("ioctl(NVME_IOCTL_ADMIN64_CMD)", err);
+			break;
+		}
+		if (err != 0) {
+			xnvme_cli_pinf("FAILED: NVMe status(0x%x)", err);
+			err = -EIO;
+			break;
+		}
+
+		if (!i) {
+			memcpy(first, data, sizeof(first));
+		} else if (memcmp(data, first, sizeof(first))) {
+			xnvme_cli_pinf("FAILED: ioctl %" PRIu64 " read other data than the first",
+				       i);
+			err = -EIO;
+			break;
+		}
+		memcpy(&vid, data, sizeof(vid));
 	}
 	close(fd);
-	if (err != 0) {
-		xnvme_cli_pinf("FAILED: NVMe status(0x%x)", err);
-		return -EIO;
+	if (err) {
+		return err;
 	}
 
-	memcpy(&vid, data, sizeof(vid));
 	xnvme_cli_pinf("LGTM: Identify Controller via NVME_IOCTL_ADMIN64_CMD, VID(0x%04x)", vid);
 
 	return 0;
@@ -63,6 +82,9 @@ static struct xnvme_cli_sub g_subs[] = {
 		{
 			{XNVME_CLI_OPT_POSA_TITLE, XNVME_CLI_SKIP},
 			{XNVME_CLI_OPT_URI, XNVME_CLI_POSA},
+
+			{XNVME_CLI_OPT_NON_POSA_TITLE, XNVME_CLI_SKIP},
+			{XNVME_CLI_OPT_COUNT, XNVME_CLI_LOPT},
 		},
 	},
 };

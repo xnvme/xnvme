@@ -1,6 +1,6 @@
 import pytest
 
-from ..conftest import xnvme_parametrize
+from ..conftest import get_homi_id, xnvme_parametrize
 
 
 @xnvme_parametrize(labels=["pcie"], opts=["be"])
@@ -28,8 +28,12 @@ def test_gpu_buffers_reach_the_controller_under_vfio(cijoe, device, be_opts, cli
             reason="Requires vfio-pci; under uio the controller uses phys addrs"
         )
 
+    homi_id = get_homi_id()
+    homi_arg = f"--homi-id {homi_id}" if homi_id else ""
+
     err, state = cijoe.run(
-        f"xnvme perf verify {uri} --be {be_opts['be']} --iosize 4096 --count 32"
+        f"xnvme perf verify {uri} --be {be_opts['be']} {homi_arg}"
+        " --iosize 4096 --count 32"
     )
     if err and "Operation not supported" in state.output():
         pytest.skip(
