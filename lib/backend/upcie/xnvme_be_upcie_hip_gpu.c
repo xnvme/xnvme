@@ -236,6 +236,15 @@ _hip_gpu_queue_unwind(struct _hip_gpu_queue *rec)
 	memset(rec, 0, sizeof(*rec));
 }
 
+/* The controller may still use the queue, so its region and SQ are not freed, see
+ * xnvme_be_upcie_hip_gpu_term() */
+static void
+_hip_gpu_queue_lose(struct _hip_gpu_queue *rec)
+{
+	rec->queue = NULL;
+	rec->lost = 1;
+}
+
 /*
  * Deletes the queue pair at the controller and unwinds the record. A delete that fails leaves the
  * queue memory with the controller, so the record is kept as lost and its region is not reused.
@@ -249,8 +258,7 @@ _hip_gpu_queue_release(struct xnvme_be_upcie_state *state, struct _hip_gpu_queue
 	if (err) {
 		XNVME_DEBUG("FAILED: deleting qid(%u); err(%d), keeping its memory", rec->qid,
 			    err);
-		rec->queue = NULL;
-		rec->lost = 1;
+		_hip_gpu_queue_lose(rec);
 		return;
 	}
 	_hip_gpu_queue_unwind(rec);
@@ -533,8 +541,7 @@ xnvme_be_upcie_hip_gpu_ctrlr_term(struct xnvme_be_upcie_ctrlr *ctrlr)
 				XNVME_DEBUG(
 					"FAILED: deleting qid(%u); err(%d), keeping its memory",
 					rec->qid, err);
-				rec->queue = NULL;
-				rec->lost = 1;
+				_hip_gpu_queue_lose(rec);
 				continue;
 			}
 		}
@@ -542,12 +549,29 @@ xnvme_be_upcie_hip_gpu_ctrlr_term(struct xnvme_be_upcie_ctrlr *ctrlr)
 	}
 }
 
+/*
+ * Runs before the controllers are closed, so the region and SQ of a lost queue are not freed: the
+ * pool is dropped without hipFree(), and a later queue gets a new pool. The SQ is unregistered
+ * from HIP all the same, as the controller reaches it by its IOVA.
+ */
 void
 xnvme_be_upcie_hip_gpu_term(void)
 {
+	int lost = 0;
+
 	for (size_t i = 0; i < NQUEUES; ++i) {
-		_hip_host_sq_free(&g_hip_gpu.queues[i]);
-		memset(&g_hip_gpu.queues[i], 0, sizeof(g_hip_gpu.queues[i]));
+		struct _hip_gpu_queue *rec = &g_hip_gpu.queues[i];
+
+		if (rec->lost) {
+			lost = 1;
+			if (rec->hsq && rec->hsq_registered) {
+				hipHostUnregister(rec->hsq);
+			}
+			free(rec->hsq_rpool);
+		} else {
+			_hip_host_sq_free(rec);
+		}
+		memset(rec, 0, sizeof(*rec));
 	}
 	if (g_hip_gpu.pool_registered) {
 		/* Unchecked: a server that has gone reclaims on the socket closing */
@@ -555,7 +579,7 @@ xnvme_be_upcie_hip_gpu_term(void)
 	}
 	/* Called after the HIP dmem dropped its registrations, or before it does, which keeps the
 	 * buffer object alive behind the dma-buf until then */
-	if (g_hip_gpu.pool) {
+	if (g_hip_gpu.pool && !lost) {
 		hipFree(g_hip_gpu.pool);
 	}
 	g_hip_gpu.pool = NULL;
