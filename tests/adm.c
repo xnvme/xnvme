@@ -18,7 +18,7 @@ _sub_idfy(struct xnvme_cli *cli, uint8_t cns, uint16_t cntid, uint8_t nsid, uint
 {
 	struct xnvme_dev *dev = cli->args.dev;
 	struct xnvme_cmd_ctx ctx = {0};
-	union xnvme_spec_idfy *dbuf = NULL;
+	union xnvme_spec_idfy *dbuf = NULL, *host = NULL;
 	size_t dbuf_nbytes = sizeof(*dbuf);
 	int err;
 
@@ -48,17 +48,30 @@ _sub_idfy(struct xnvme_cli *cli, uint8_t cns, uint16_t cntid, uint8_t nsid, uint
 		goto exit;
 	}
 
+	// Printed and dumped from host memory: the CPU cannot access the buffers of a GPU backend
+	host = malloc(dbuf_nbytes);
+	if (!host) {
+		err = -errno;
+		xnvme_cli_perr("malloc()", err);
+		goto exit;
+	}
+	err = xnvme_buf_memcpy(host, dbuf, dbuf_nbytes);
+	if (err) {
+		xnvme_cli_perr("xnvme_buf_memcpy()", err);
+		goto exit;
+	}
+
 	switch (cns) {
 	case XNVME_SPEC_IDFY_NS:
-		xnvme_spec_idfy_ns_pr(&dbuf->ns, XNVME_PR_DEF);
+		xnvme_spec_idfy_ns_pr(&host->ns, XNVME_PR_DEF);
 		break;
 
 	case XNVME_SPEC_IDFY_CTRLR:
-		xnvme_spec_idfy_ctrlr_pr(&dbuf->ctrlr, XNVME_PR_DEF);
+		xnvme_spec_idfy_ctrlr_pr(&host->ctrlr, XNVME_PR_DEF);
 		break;
 
 	case XNVME_SPEC_IDFY_IOCS:
-		xnvme_spec_idfy_cs_pr(&dbuf->cs, XNVME_PR_DEF);
+		xnvme_spec_idfy_cs_pr(&host->cs, XNVME_PR_DEF);
 		break;
 
 	default:
@@ -71,13 +84,14 @@ _sub_idfy(struct xnvme_cli *cli, uint8_t cns, uint16_t cntid, uint8_t nsid, uint
 
 	if (cli->args.data_output) {
 		xnvme_cli_pinf("Dumping to: '%s'", cli->args.data_output);
-		err = xnvme_buf_to_file((char *)dbuf, dbuf_nbytes, cli->args.data_output);
+		err = xnvme_buf_to_file((char *)host, dbuf_nbytes, cli->args.data_output);
 		if (err) {
 			xnvme_cli_perr("xnvme_buf_to_file()", err);
 		}
 	}
 
 exit:
+	free(host);
 	xnvme_buf_free(dev, dbuf);
 
 	return err;
@@ -588,9 +602,8 @@ sub_gfeat(struct xnvme_cli *cli)
 	uint32_t cdw11 = cli->args.cdw[11];
 	void *dbuf = NULL;
 	size_t dbuf_nbytes = cli->args.data_nbytes;
+	uint32_t cdw0 = 0;
 	int err;
-
-	xnvme_dev_get_cmd_ctx(dev, &ctx);
 
 	if (!cli->given[XNVME_CLI_OPT_NSID]) {
 		nsid = xnvme_dev_get_nsid(cli->args.dev);
@@ -613,15 +626,27 @@ sub_gfeat(struct xnvme_cli *cli)
 
 	xnvme_cli_pinf("cmd_gfeat: {nsid: 0x%x, fid: 0x%x, sel: 0x%x}", nsid, fid, sel);
 
-	xnvme_prep_adm_gfeat(&ctx, nsid, fid, sel);
-	ctx.cmd.gfeat.cdw11 = cdw11;
+	// With --count, every answer must equal the first
+	for (uint64_t i = 0; i < (cli->args.count ? cli->args.count : 1); ++i) {
+		xnvme_dev_get_cmd_ctx(dev, &ctx);
+		xnvme_prep_adm_gfeat(&ctx, nsid, fid, sel);
+		ctx.cmd.gfeat.cdw11 = cdw11;
 
-	err = xnvme_cmd_pass_admin(&ctx, dbuf, dbuf_nbytes, NULL, 0x0);
-	if (err || xnvme_cmd_ctx_cpl_status(&ctx)) {
-		xnvme_cli_perr("xnvme_cmd_pass_admin()", err);
-		xnvme_cmd_ctx_pr(&ctx, XNVME_PR_DEF);
-		err = err ? err : -EIO;
-		goto exit;
+		err = xnvme_cmd_pass_admin(&ctx, dbuf, dbuf_nbytes, NULL, 0x0);
+		if (err || xnvme_cmd_ctx_cpl_status(&ctx)) {
+			xnvme_cli_perr("xnvme_cmd_pass_admin()", err);
+			xnvme_cmd_ctx_pr(&ctx, XNVME_PR_DEF);
+			err = err ? err : -EIO;
+			goto exit;
+		}
+		if (!i) {
+			cdw0 = ctx.cpl.cdw0;
+		} else if (ctx.cpl.cdw0 != cdw0) {
+			xnvme_cli_pinf("FAILED: command %" PRIu64 " answered 0x%x, the first 0x%x",
+				       i, ctx.cpl.cdw0, cdw0);
+			err = -EIO;
+			goto exit;
+		}
 	}
 
 	{
@@ -644,7 +669,7 @@ sub_gfeat(struct xnvme_cli *cli)
 exit:
 	if (dbuf)
 		xnvme_buf_free(dev, dbuf);
-	return 0;
+	return err;
 }
 
 static int
@@ -1270,6 +1295,7 @@ static struct xnvme_cli_sub g_subs[] = {
 			{XNVME_CLI_OPT_CDW11, XNVME_CLI_LOPT},
 			{XNVME_CLI_OPT_DATA_OUTPUT, XNVME_CLI_LOPT},
 			{XNVME_CLI_OPT_DATA_NBYTES, XNVME_CLI_LOPT},
+			{XNVME_CLI_OPT_COUNT, XNVME_CLI_LOPT},
 
 			XNVME_CLI_ADMIN_OPTS,
 		},

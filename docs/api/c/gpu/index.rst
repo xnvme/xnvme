@@ -4,6 +4,9 @@ GPU-Resident Queue API
 ######################
 
 The :ref:`sec-backends-upcie-cuda` backend supports GPU-resident NVMe queue pairs via this API.
+The :ref:`sec-backends-upcie-hip` backend has the HIP counterpart in
+``libxnvme_hip.h``, with ``xnvme_hip_`` in place of ``xnvme_cuda_``; see
+:ref:`sec-backends-upcie-hip-gpu`.
 A GPU-resident queue pair lives entirely in CUDA device memory and can be
 passed as a kernel argument so that CUDA threads submit and reap NVMe commands
 without any host involvement after launch.

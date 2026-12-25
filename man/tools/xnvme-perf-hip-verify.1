@@ -49,6 +49,14 @@ xNVMe backend, e.g. 'spdk', 'libvfn', 'upcie'
 For be={upcie-cuda,upcie-hip}, GPU ordinal to use
 .TP
 .B
+[ \fB--homi-id\fP NUM ]
+The HOMI identifier to share controllers under
+.TP
+.B
+[ \fB--sq-hostmem\fP ]
+Submit GPU-issued I/O from host memory (XNVME_QUEUE_SQ_HOSTMEM)
+.TP
+.B
 [ \fB--help\fP ]
 Show usage / help
 .RE
