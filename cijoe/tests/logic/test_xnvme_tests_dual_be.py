@@ -81,6 +81,25 @@ def test_hip_queue_deleted_at_close(cijoe, device, be_opts, cli_args):
 
 
 @xnvme_parametrize(labels=["dev", "hip"], opts=["be"])
+def test_hip_queue_memory_kept_when_delete_fails(cijoe, device, be_opts, cli_args):
+    """A GPU-issued queue whose deletion fails keeps its memory after the last
+    upcie-hip device closes"""
+
+    if be_opts["be"] != "upcie":
+        pytest.skip(reason="Deletes the queue through --be upcie")
+    if get_homi_id():
+        pytest.skip(reason="Deletes the queue at the controller, which a server owns")
+
+    err, state = cijoe.run(
+        f"xnvme test dual-be hip-queue-lost {device['uri']} --be upcie"
+        f" --alt-be upcie-hip --dev-nsid {device['nsid']}"
+    )
+    skip_if_gpu_doorbells_unsupported(err, state)
+    assert not err, state.output()
+    assert "PASS: the CQ of qid" in state.output()
+
+
+@xnvme_parametrize(labels=["dev", "hip"], opts=["be"])
 def test_hip_doorbells_per_controller(cijoe, device, be_opts, cli_args):
     """Closing a controller that upcie opened, while an upcie-hip device of another
     controller keeps the upcie-hip runtime, releases the doorbells of its GPU-issued

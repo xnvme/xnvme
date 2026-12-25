@@ -286,6 +286,15 @@ _hip_gpu_queue_unwind(struct _hip_gpu_queue *rec)
 	memset(rec, 0, sizeof(*rec));
 }
 
+/* The controller may still use the queue, so its region and SQ are not freed, see
+ * xnvme_be_upcie_hip_gpu_term() */
+static void
+_hip_gpu_queue_lose(struct _hip_gpu_queue *rec)
+{
+	rec->queue = NULL;
+	rec->lost = 1;
+}
+
 /*
  * Deletes the queue pair at the controller and unwinds the record. A delete that fails leaves the
  * queue memory with the controller, so the record is kept as lost and its region is not reused.
@@ -304,8 +313,7 @@ _hip_gpu_queue_release(struct xnvme_dev *dev, struct xnvme_be_upcie_state *state
 	if (err) {
 		XNVME_DEBUG("FAILED: deleting qid(%u); err(%d), keeping its memory", rec->qid,
 			    err);
-		rec->queue = NULL;
-		rec->lost = 1;
+		_hip_gpu_queue_lose(rec);
 		return;
 	}
 	_hip_gpu_queue_unwind(rec);
@@ -584,11 +592,12 @@ void
 xnvme_be_upcie_hip_gpu_dev_term(struct xnvme_dev *dev)
 {
 	struct xnvme_be_upcie_state *state = &xnvme_be_state(dev)->upcie_state;
-	int prev;
+	int prev, entered;
 
-	if (_hip_device_enter(&prev)) {
-		XNVME_DEBUG("FAILED: making GPU(%d) current", g_upcie_hip_rte.gpu_id);
-		return;
+	entered = !_hip_device_enter(&prev);
+	if (!entered) {
+		XNVME_DEBUG("FAILED: making GPU(%d) current; keeping the memory of its queues",
+			    g_upcie_hip_rte.gpu_id);
 	}
 	for (size_t i = 0; i < NQUEUES; ++i) {
 		struct _hip_gpu_queue *rec = &g_hip_gpu.queues[i];
@@ -596,10 +605,16 @@ xnvme_be_upcie_hip_gpu_dev_term(struct xnvme_dev *dev)
 		if (rec->ctrlr != state->ctrlr || !rec->queue) {
 			continue;
 		}
-		_hip_gpu_queue_release(dev, state, rec);
+		if (entered) {
+			_hip_gpu_queue_release(dev, state, rec);
+		} else {
+			_hip_gpu_queue_lose(rec);
+		}
 		--g_hip_gpu_nqueues;
 	}
-	_hip_device_leave(prev);
+	if (entered) {
+		_hip_device_leave(prev);
+	}
 }
 
 void
@@ -609,7 +624,7 @@ xnvme_be_upcie_hip_gpu_ctrlr_term(struct xnvme_be_upcie_ctrlr *ctrlr)
 		struct _hip_gpu_queue *rec = &g_hip_gpu.queues[i];
 		int err;
 
-		if (rec->ctrlr != ctrlr) {
+		if ((rec->ctrlr != ctrlr) || rec->lost) {
 			continue;
 		}
 		if (rec->queue) {
@@ -617,21 +632,14 @@ xnvme_be_upcie_hip_gpu_ctrlr_term(struct xnvme_be_upcie_ctrlr *ctrlr)
 		}
 		/* The server keeps a client's queue pairs until they are freed or the client
 		 * disconnects, which closing one of its controllers does not do */
-		if (g_upcie_rte.connection.alive) {
-			if (rec->lost) {
+		if (g_upcie_rte.connection.alive && rec->queue) {
+			err = xnvme_be_upcie_cplane_free_qpair_at(ctrlr, rec->qid);
+			if (err) {
+				XNVME_DEBUG(
+					"FAILED: deleting qid(%u); err(%d), keeping its memory",
+					rec->qid, err);
+				_hip_gpu_queue_lose(rec);
 				continue;
-			}
-			if (rec->queue) {
-				err = xnvme_be_upcie_cplane_free_qpair_at(ctrlr, rec->qid);
-				if (err) {
-					XNVME_DEBUG(
-						"FAILED: deleting qid(%u); err(%d), keeping its "
-						"memory",
-						rec->qid, err);
-					rec->queue = NULL;
-					rec->lost = 1;
-					continue;
-				}
 			}
 		}
 		/* Without a server, closing the controller resets it, which ends its queues */
@@ -639,16 +647,33 @@ xnvme_be_upcie_hip_gpu_ctrlr_term(struct xnvme_be_upcie_ctrlr *ctrlr)
 	}
 }
 
+/*
+ * Runs before the controllers are closed, so the region and SQ of a lost queue are not freed: the
+ * pool is dropped without hipFree(), and a later queue gets a new pool. The SQ is unregistered
+ * from HIP all the same, as the controller reaches it by its IOVA.
+ */
 void
 xnvme_be_upcie_hip_gpu_term(void)
 {
+	int lost = 0;
+
 	for (size_t i = 0; i < NQUEUES; ++i) {
-		_hip_host_sq_free(&g_hip_gpu.queues[i]);
-		memset(&g_hip_gpu.queues[i], 0, sizeof(g_hip_gpu.queues[i]));
+		struct _hip_gpu_queue *rec = &g_hip_gpu.queues[i];
+
+		if (rec->lost) {
+			lost = 1;
+			if (rec->hsq && rec->hsq_registered) {
+				hipHostUnregister(rec->hsq);
+			}
+			free(rec->hsq_rpool);
+		} else {
+			_hip_host_sq_free(rec);
+		}
+		memset(rec, 0, sizeof(*rec));
 	}
 	/* Called after the HIP dmem dropped its registrations, or before it does, which keeps the
 	 * buffer object alive behind the dma-buf until then */
-	if (g_hip_gpu.pool) {
+	if (g_hip_gpu.pool && !lost) {
 		hipFree(g_hip_gpu.pool);
 	}
 	g_hip_gpu.pool = NULL;
