@@ -958,6 +958,42 @@ static struct xnvme_cli_opt_attr xnvme_cli_opts[] = {
 		.descr = "Wait 'NUM' nanoseconds after each polling pass that did work",
 	},
 	{
+		.opt = XNVME_CLI_OPT_PIND,
+		.vtype = XNVME_CLI_OPT_VTYPE_NUM,
+		.name = "pind",
+		.descr = "Program Index",
+	},
+	{
+		.opt = XNVME_CLI_OPT_RSID,
+		.vtype = XNVME_CLI_OPT_VTYPE_NUM,
+		.name = "rsid",
+		.descr = "Memory Range Set ID",
+	},
+	{
+		.opt = XNVME_CLI_OPT_PTYPE,
+		.vtype = XNVME_CLI_OPT_VTYPE_HEX,
+		.name = "ptype",
+		.descr = "Program Type",
+	},
+	{
+		.opt = XNVME_CLI_OPT_CPARAM1,
+		.vtype = XNVME_CLI_OPT_VTYPE_HEX,
+		.name = "cparam1",
+		.descr = "Parameter Data in CDW10-11 of Execute Program",
+	},
+	{
+		.opt = XNVME_CLI_OPT_CPARAM2,
+		.vtype = XNVME_CLI_OPT_VTYPE_HEX,
+		.name = "cparam2",
+		.descr = "Parameter Data in CDW12-13 of Execute Program",
+	},
+	{
+		.opt = XNVME_CLI_OPT_RANGES,
+		.vtype = XNVME_CLI_OPT_VTYPE_STR,
+		.name = "ranges",
+		.descr = "Ranges as 'nsid:start:nbytes', separated by commas",
+	},
+	{
 		.opt = XNVME_CLI_OPT_REPORT_FREQ,
 		.vtype = XNVME_CLI_OPT_VTYPE_FLOAT,
 		.name = "report-freq",
@@ -1981,6 +2017,24 @@ xnvme_cli_assign_arg(struct xnvme_cli *cli, struct xnvme_cli_opt_attr *opt_attr,
 		break;
 	case XNVME_CLI_OPT_PACE_NS:
 		args->pace_ns = num;
+		break;
+	case XNVME_CLI_OPT_PIND:
+		args->pind = num;
+		break;
+	case XNVME_CLI_OPT_RSID:
+		args->rsid = num;
+		break;
+	case XNVME_CLI_OPT_PTYPE:
+		args->ptype = num;
+		break;
+	case XNVME_CLI_OPT_CPARAM1:
+		args->cparam1 = num;
+		break;
+	case XNVME_CLI_OPT_CPARAM2:
+		args->cparam2 = num;
+		break;
+	case XNVME_CLI_OPT_RANGES:
+		args->ranges = arg;
 		break;
 	case XNVME_CLI_OPT_REPORT_FREQ:
 		args->report_freq = fnum;

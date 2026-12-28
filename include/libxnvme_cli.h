@@ -194,6 +194,13 @@ struct xnvme_cli_args {
 
 	uint32_t runtime;
 	uint64_t pace_ns; ///< Nanoseconds a polling thread waits after a pass that did work
+
+	uint32_t pind;      ///< Program Index of a Computational Programs command
+	uint32_t rsid;      ///< Memory Range Set ID of a Computational Programs command
+	uint32_t ptype;     ///< Program Type of Load Program
+	uint64_t cparam1;   ///< CPARAM1 of Execute Program
+	uint64_t cparam2;   ///< CPARAM2 of Execute Program
+	const char *ranges; ///< Ranges as 'nsid:start:nbytes', separated by commas
 	double report_freq;
 	const char *iopattern;
 	const char *completion;
@@ -431,7 +438,19 @@ enum xnvme_cli_opt {
 
 	XNVME_CLI_OPT_PACE_NS = 153, ///< XNVME_CLI_OPT_PACE_NS
 
-	XNVME_CLI_OPT_END = 154, ///< XNVME_CLI_OPT_END
+	XNVME_CLI_OPT_PIND = 154, ///< XNVME_CLI_OPT_PIND
+
+	XNVME_CLI_OPT_RSID = 155, ///< XNVME_CLI_OPT_RSID
+
+	XNVME_CLI_OPT_PTYPE = 156, ///< XNVME_CLI_OPT_PTYPE
+
+	XNVME_CLI_OPT_CPARAM1 = 157, ///< XNVME_CLI_OPT_CPARAM1
+
+	XNVME_CLI_OPT_CPARAM2 = 158, ///< XNVME_CLI_OPT_CPARAM2
+
+	XNVME_CLI_OPT_RANGES = 159, ///< XNVME_CLI_OPT_RANGES
+
+	XNVME_CLI_OPT_END = 160, ///< XNVME_CLI_OPT_END
 };
 
 /**

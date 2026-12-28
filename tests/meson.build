@@ -96,6 +96,8 @@ tests = {
   ],
   'kv.c': [],
   'kvs.c': [],
+  'cp.c': [],
+  'slm.c': [],
   'lblk.c': [
     ['io', ['io', '1GB']],
     ['write_zeroes', ['write_zeroes', '1GB']],
