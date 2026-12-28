@@ -111,6 +111,15 @@ definitions that no specification has: the Data Pointer as the Linux Kernel
 NVMe driver uses it, and the Protection Information of the 16b and 64b
 Guard formats.
 
+The pretty-printers of the definitions of the Computational Programs and
+Subsystem Local Memory command sets are in :ref:`sec-api-c-xnvme_spec_cp_pp`
+and :ref:`sec-api-c-xnvme_spec_slm_pp`. yace emits them as static inline
+functions, so libxnvme holds none of them: a program that includes one of
+these headers compiles the printers that it calls. Each printer takes a
+pointer to a ``struct xnvme_spec_pr_opts``, or ``NULL`` for the default
+output, and the printer of a log page with entries takes the number of bytes
+of the log page that the program read.
+
 In line with this, :ref:`sec-api-c-xnvme_pi` and :ref:`sec-api-c-xnvme_topology`
 provides functions for NVMe operations which are not
 commands. :ref:`sec-api-c-xnvme_pi` has functions for generating and verifying

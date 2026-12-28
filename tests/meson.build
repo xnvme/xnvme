@@ -127,6 +127,7 @@ tests = {
     ['sqe-dwords', ['sqe-dwords']],
     ['fs-masks', ['fs-masks']],
     ['pif-reftag', ['pif-reftag']],
+    ['cp-slm-pp', ['cp-slm-pp']],
   ],
   'threads.c': [
     ['reopen', ['reopen', '1GB', '--count', '5']],

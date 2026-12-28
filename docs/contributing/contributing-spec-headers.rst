@@ -69,9 +69,10 @@ From the root of the repository:
 
 yace writes one header for each document to ``/tmp/spec/xnvme_spec``, named
 by the key of the document, such as ``libxnvme_spec_base.h`` and
-``libxnvme_spec_nvm.h``, and the pretty-printers to ``/tmp/spec/capi``. yace
-fails the run on any diagnostic. ``/tmp/spec/libxnvme_spec_base.status``
-holds the status of the run, ``0 diagnostics``.
+``libxnvme_spec_nvm.h``, and to ``/tmp/spec/capi`` the C sources that yace
+builds and runs to check the headers. yace fails the run on any diagnostic.
+``/tmp/spec/libxnvme_spec_base.status`` holds the status of the run,
+``0 diagnostics``.
 
 The options of the generator, each given as
 ``--generator-option xnvme_spec.<key>=<value>``:
@@ -91,6 +92,36 @@ The options of the generator, each given as
   member counts as a diagnostic, so by default only the entries that a member
   of the structure counts are a flexible array member, and the doc of the
   structure names the others.
+
+Generate the pretty-printers
+----------------------------
+
+yace emits the pretty-printers of the Computational Programs and Subsystem
+Local Memory headers into a header of their own, as static inline functions,
+so that libxnvme holds none of them. One run for each header, from the root of
+the repository, after the headers are in ``include/``:
+
+.. code-block:: bash
+
+   for doc in cp slm; do
+     printf '%s\n' "name: xnvme_spec_$doc" "prefix: xnvme_spec_$doc" \
+       "author: Samsung Electronics Co., Ltd" "license: BSD-3-Clause" \
+       > /tmp/spec_$doc.yaml
+     ~/venvs/spec/bin/yace include/libxnvme_spec_$doc.h -I include \
+       --meta /tmp/spec_$doc.yaml \
+       --emit capi_pp --target-option capi_pp.form=header \
+       --target-option capi_pp.project=xnvme_spec \
+       --output /tmp/spec_pp_$doc
+   done
+
+yace writes ``libxnvme_spec_cp_pp.h`` to ``/tmp/spec_pp_cp/capi_pp``, and
+``libxnvme_spec_slm_pp.h`` to ``/tmp/spec_pp_slm/capi_pp``. yace builds and runs
+a check of the printers in each run, and fails the run when the check fails.
+With ``capi_pp.project``, the printers of both headers take a pointer to
+``struct xnvme_spec_pr_opts``, which the first of the headers that a program
+includes defines. The printer of a structure that ends in counted entries also takes
+the number of bytes of the structure with its entries, and prints the entries
+that the count gives and the bytes hold.
 
 Review the headers
 ------------------
@@ -179,10 +210,12 @@ pretty-printers, while its checks still assert the layout of the member.
 Commit the headers
 ------------------
 
-Copy the headers into ``include/`` unchanged. Add a new header to:
+Copy the headers, and the headers of the pretty-printers, into ``include/``
+unchanged. Add a new header to:
 
 * the list of ``include/meson.build``
-* ``libxnvme.h``
+* ``libxnvme.h``, except a header of pretty-printers, which a program
+  includes for the printers it calls
 * ``INPUT`` in ``docs/tooling/doxy.cfg``
 * the group ``nvme`` of ``NAMESPACES`` in
   ``docs/tooling/xnvme_docs/apigen.py``

@@ -7,6 +7,8 @@
 #include <stddef.h>
 #include <string.h>
 #include <libxnvme.h>
+#include <libxnvme_spec_cp_pp.h>
+#include <libxnvme_spec_slm_pp.h>
 
 /**
  * The masks of each field of bits fit the field, which the structure must still
@@ -282,6 +284,209 @@ sub_pif_reftag(struct xnvme_cli *XNVME_UNUSED(cli))
 	return err;
 }
 
+static void
+put_le(uint8_t *buf, size_t offset, uint64_t value, size_t nbytes)
+{
+	for (size_t i = 0; i < nbytes; ++i) {
+		buf[offset + i] = (uint8_t)(value >> (8 * i));
+	}
+}
+
+/**
+ * Print with 'pr' into a temporary file, and check that what it printed contains each string of
+ * 'has' and none of 'lacks', both lists ending with NULL
+ */
+static int
+printed_has(int (*pr)(FILE *, const void *, size_t), const void *data, size_t nbytes,
+	    const char *const *has, const char *const *lacks, const char *what)
+{
+	static char text[1 << 16];
+	size_t nread;
+	FILE *stream;
+	int err = 0;
+
+	stream = tmpfile();
+	if (!stream) {
+		xnvme_cli_pinf("FAILED: tmpfile(), errno: %d", errno);
+		return -errno;
+	}
+	pr(stream, data, nbytes);
+	rewind(stream);
+	nread = fread(text, 1, sizeof(text) - 1, stream);
+	fclose(stream);
+	text[nread] = '\0';
+
+	for (; *has; ++has) {
+		if (!strstr(text, *has)) {
+			xnvme_cli_pinf("FAILED: %s lacks '%s' in:\n%s", what, *has, text);
+			err = -EINVAL;
+		}
+	}
+	for (; lacks && *lacks; ++lacks) {
+		if (strstr(text, *lacks)) {
+			xnvme_cli_pinf("FAILED: %s has '%s' in:\n%s", what, *lacks, text);
+			err = -EINVAL;
+		}
+	}
+
+	return err;
+}
+
+static int
+pr_cp_idfy_ns(FILE *stream, const void *data, size_t XNVME_UNUSED(nbytes))
+{
+	return xnvme_spec_cp_identify_namespace_fpr(stream, data, NULL);
+}
+
+static int
+pr_cp_programs(FILE *stream, const void *data, size_t nbytes)
+{
+	return xnvme_spec_cp_log_program_list_fpr(stream, data, nbytes, NULL);
+}
+
+static int
+pr_cp_ptypes(FILE *stream, const void *data, size_t nbytes)
+{
+	return xnvme_spec_cp_log_downloadable_program_types_fpr(stream, data, nbytes, NULL);
+}
+
+static int
+pr_cp_rsets(FILE *stream, const void *data, size_t nbytes)
+{
+	return xnvme_spec_cp_log_memory_range_set_list_fpr(stream, data, nbytes, NULL);
+}
+
+static int
+pr_slm_idfy_ns(FILE *stream, const void *data, size_t XNVME_UNUSED(nbytes))
+{
+	return xnvme_spec_slm_identify_namespace_fpr(stream, data, NULL);
+}
+
+static int
+pr_slm_addressable(FILE *stream, const void *data, size_t nbytes)
+{
+	return xnvme_spec_slm_log_host_addressable_namespaces_fpr(stream, data, nbytes, NULL);
+}
+
+// The members that the spec headers mark @reserved, which the printers leave out
+static const char *const g_no_rsvd[] = {"rsvd", NULL};
+
+/**
+ * Print identify data and log pages of the Computational Programs and Subsystem Local Memory
+ * command sets, written byte by byte at the offsets of their figures, with the printers that yace
+ * emits into libxnvme_spec_cp_pp.h and libxnvme_spec_slm_pp.h, which print the entries of a log
+ * page that its count gives and its bytes hold
+ */
+static int
+sub_cp_slm_pp(struct xnvme_cli *XNVME_UNUSED(cli))
+{
+	uint8_t buf[4096];
+	int err = 0;
+
+	// Computational Programs 1.3, Figure 36
+	memset(buf, 0, sizeof(buf));
+	put_le(buf, 0, 4, 2);
+	put_le(buf, 2, 8, 2);
+	put_le(buf, 4, 12, 2);
+	put_le(buf, 6, 16, 1);
+	put_le(buf, 8, 64, 8);
+	put_le(buf, 16, 12, 1);
+	err |= printed_has(pr_cp_idfy_ns, buf, sizeof(buf),
+			   (const char *[]){"xnvme_spec_cp_identify_namespace:\n", "  maxact: 4\n",
+					    "  maxmemrs: 8\n", "  mrsg: 12\n", "  maxmemr: 16\n",
+					    "  maxpb: 64\n", "  lpg: 12\n", NULL},
+			   g_no_rsvd, "the CP Identify Namespace");
+
+	// Computational Programs 1.3, Figures 26 and 27: PEOCC 01b, ACT 1b and PIT 001b
+	memset(buf, 0, sizeof(buf));
+	put_le(buf, 0, 2, 4);
+	put_le(buf, 64, 0x1 | 0x1 << 2 | 0x1 << 3, 1);
+	put_le(buf, 65, 0xC0, 1);
+	put_le(buf, 72, 0x1122334455667788ULL, 8);
+	err |= printed_has(
+		pr_cp_programs, buf, 192,
+		(const char *[]){
+			"  numd: 2\n",
+			"  program: [{\"byte_00\": {\"val\": 13, \"peocc\": 1, \"act\": 1,"
+			" \"pit\": 1}, \"ptype\": 192, \"pid\": 1234605616436508552}, {",
+			NULL},
+		g_no_rsvd, "the Program List");
+	err |= printed_has(pr_cp_programs, buf, 128,
+			   (const char *[]){"\"pid\": 1234605616436508552}]\n", NULL},
+			   (const char *[]){"}, {", "rsvd", NULL},
+			   "the Program List read in part");
+
+	// Computational Programs 1.3, Figures 28 and 30
+	memset(buf, 0, sizeof(buf));
+	put_le(buf, 0, 1, 4);
+	put_le(buf, 32, 0xC1, 1);
+	put_le(buf, 33, 1, 1);
+	put_le(buf, 40, 0xAB, 1);
+	err |= printed_has(
+		pr_cp_ptypes, buf, 64,
+		(const char *[]){"  numd: 1\n",
+				 "  downloadable_program_type_descriptor: [{\"ptype\": 193,"
+				 " \"ver\": 1, \"spt\": [171, 0,",
+				 NULL},
+		g_no_rsvd, "the Downloadable Program Types List");
+
+	// Computational Programs 1.3, Figures 32 to 34: the first set at byte 4
+	memset(buf, 0, sizeof(buf));
+	put_le(buf, 0, 1, 4);
+	put_le(buf, 4, 3, 2);
+	put_le(buf, 6, 2, 4);
+	put_le(buf, 36, 2, 4);
+	put_le(buf, 40, 4096, 4);
+	put_le(buf, 44, 0x1000, 8);
+	put_le(buf, 68, 2, 4);
+	put_le(buf, 72, 512, 4);
+	put_le(buf, 76, 0x3000, 8);
+	err |= printed_has(
+		pr_cp_rsets, buf, 100,
+		(const char *[]){"  numd: 1\n",
+				 "  memory_range_set: [{\"rsid\": 3, \"nmr\": 2,"
+				 " \"memory_range_descriptor\": [{\"mnsid\": 2, \"len\": 4096,"
+				 " \"sb\": 4096}, {\"mnsid\": 2, \"len\": 512,"
+				 " \"sb\": 12288}]}]\n",
+				 NULL},
+		g_no_rsvd, "the Memory Range Set List");
+	err |= printed_has(pr_cp_rsets, buf, 68, (const char *[]){"\"len\": 4096,", NULL},
+			   (const char *[]){"\"len\": 512,", "rsvd", NULL},
+			   "the Memory Range Set List read in part");
+
+	// Subsystem Local Memory 1.3, Figures 29 and 30: VAL is bit 127 of F0
+	memset(buf, 0, sizeof(buf));
+	put_le(buf, 0, 1 << 20, 8);
+	put_le(buf, 9, 4, 4);
+	put_le(buf, 13, 65536, 8);
+	put_le(buf, 21, 4096, 4);
+	put_le(buf, 25, 7, 1);
+	put_le(buf, 527, 0x80, 1);
+	err |= printed_has(pr_slm_idfy_ns, buf, sizeof(buf),
+			   (const char *[]){"xnvme_spec_slm_identify_namespace:\n",
+					    "  nsze: 1048576\n", "  nf: 0\n", "  nowg: 4\n",
+					    "  mcmcl: 65536\n", "  mcmssrl: 4096\n",
+					    "  mcmsrc: 7\n", "  f: [{\"ds\": 0,",
+					    "\"val\": 128}, {\"ds\": 0,", NULL},
+			   g_no_rsvd, "the SLM Identify Namespace");
+
+	// Subsystem Local Memory 1.3, Figures 26 and 27
+	memset(buf, 0, sizeof(buf));
+	put_le(buf, 0, 1, 2);
+	put_le(buf, 16, 5, 4);
+	put_le(buf, 20, 0x1, 1);
+	put_le(buf, 24, 0x100000, 8);
+	err |= printed_has(
+		pr_slm_addressable, buf, 32,
+		(const char *[]){"  n: 1\n",
+				 "  addressable_namespace: [{\"nsid\": 5, \"mat\": {\"val\": 1,"
+				 " \"bara\": 1, \"cxla\": 0}, \"memo\": 1048576}]\n",
+				 NULL},
+		g_no_rsvd, "the Host Addressable Namespaces");
+
+	return err ? -EINVAL : 0;
+}
+
 static struct xnvme_cli_sub g_subs[] = {
 	{
 		"idfy-offsets",
@@ -333,6 +538,16 @@ static struct xnvme_cli_sub g_subs[] = {
 		"Write and read the reference tag of the protection information formats",
 		"Write and read the reference tag of the protection information formats",
 		sub_pif_reftag,
+		{
+			{XNVME_CLI_OPT_NONE, XNVME_CLI_LOPT},
+		},
+	},
+	{
+		"cp-slm-pp",
+		"Print CP and SLM identify data and log pages of known bytes",
+		"Print Computational Programs and Subsystem Local Memory identify data and log "
+		"pages, written at the offsets of their figures, and compare the output",
+		sub_cp_slm_pp,
 		{
 			{XNVME_CLI_OPT_NONE, XNVME_CLI_LOPT},
 		},
