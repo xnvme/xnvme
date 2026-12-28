@@ -17,6 +17,10 @@ xnvme_geo_type_str(int type)
 		return "XNVME_GEO_ZONED";
 	case XNVME_GEO_KV:
 		return "XNVME_GEO_KV";
+	case XNVME_GEO_SLM:
+		return "XNVME_GEO_SLM";
+	case XNVME_GEO_CP:
+		return "XNVME_GEO_CP";
 	default:
 		return "XNVME_GEO_ENOSYS";
 	}

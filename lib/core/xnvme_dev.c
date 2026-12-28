@@ -201,6 +201,43 @@ _kvs_geometry(struct xnvme_dev *dev)
 	return 0;
 }
 
+/**
+ * An SLM namespace is NSZE bytes, addressed by byte; Memory Read and Memory Write take a
+ * Starting Byte rather than an LBA, so nsect holds NSZE and nbytes is 1
+ */
+static int
+_slm_geometry(struct xnvme_dev *dev)
+{
+	struct xnvme_spec_slm_identify_namespace *slm = (void *)&dev->idcss.ns;
+	struct xnvme_geo *geo = &dev->geo;
+
+	if (!slm->nsze) {
+		XNVME_DEBUG("FAILED: idfy-ns(CSI_SLM) has NSZE 0");
+		return -EINVAL;
+	}
+
+	geo->type = XNVME_GEO_SLM;
+	geo->npugrp = 1;
+	geo->npunit = 1;
+	geo->nzone = 1;
+	geo->nsect = slm->nsze;
+	geo->nbytes = 1;
+
+	return 0;
+}
+
+static int
+_cp_geometry(struct xnvme_dev *dev)
+{
+	struct xnvme_geo *geo = &dev->geo;
+
+	///< note: a compute namespace stores no data, so nbytes, lba_nbytes, ssw and tbytes stay
+	///< zero; mdts is setup in derive-geometry
+	geo->type = XNVME_GEO_CP;
+
+	return 0;
+}
+
 static int
 _controller_geometry(struct xnvme_dev *dev)
 {
@@ -415,12 +452,12 @@ _dev_idfy_csi_set(struct xnvme_dev *dev, uint8_t csi, struct dev_idfy_buf *idfy_
  *
  * The namespace declares its command set in the identification descriptors; without a CSI
  * descriptor it is an NVM namespace. The identify data of a declared non-NVM set must be readable
- * and valid, for NVM it is optional. A CSI other than NVM, zoned, FS and KV is kept as declared
- * without reading its identify data.
+ * and valid, for NVM it is optional. A CSI other than NVM, zoned, FS, KV, SLM and CP is kept as
+ * declared without reading its identify data.
  *
  * @return On success, 0 is returned. -EIO is returned when the controller has not answered the
- * identifies of a declared zoned, FS or KV set, and -EINVAL when their data is not valid. Any
- * other negative errno, from a command or a buffer operation, is returned as is.
+ * identifies of a declared zoned, FS, KV, SLM or CP set, and -EINVAL when their data is not
+ * valid. Any other negative errno, from a command or a buffer operation, is returned as is.
  */
 static int
 _dev_idfy_csi(struct xnvme_dev *dev, struct dev_idfy_buf *idfy_ns, struct dev_idfy_buf *idfy_ctrlr)
@@ -437,7 +474,9 @@ _dev_idfy_csi(struct xnvme_dev *dev, struct dev_idfy_buf *idfy_ns, struct dev_id
 
 	if ((csi != XNVME_SPEC_BASE_CSI_NVM_COMMAND_SET) &&
 	    (csi != XNVME_SPEC_BASE_CSI_ZONED_NAMESPACE_COMMAND_SET) &&
-	    (csi != XNVME_SPEC_CSI_FS) && (csi != XNVME_SPEC_BASE_CSI_KEY_VALUE_COMMAND_SET)) {
+	    (csi != XNVME_SPEC_CSI_FS) && (csi != XNVME_SPEC_BASE_CSI_KEY_VALUE_COMMAND_SET) &&
+	    (csi != XNVME_SPEC_BASE_CSI_SUBSYSTEM_LOCAL_MEMORY_COMMAND_SET) &&
+	    (csi != XNVME_SPEC_BASE_CSI_COMPUTATIONAL_PROGRAMS_COMMAND_SET)) {
 		XNVME_DEBUG("INFO: unknown csi: 0x%x", csi);
 		return 0;
 	}
@@ -599,6 +638,20 @@ xnvme_dev_derive_geo(struct xnvme_dev *dev)
 		case XNVME_SPEC_BASE_CSI_KEY_VALUE_COMMAND_SET:
 			if (_kvs_geometry(dev)) {
 				XNVME_DEBUG("FAILED: _kvs_geometry");
+				return -EINVAL;
+			}
+			break;
+
+		case XNVME_SPEC_BASE_CSI_SUBSYSTEM_LOCAL_MEMORY_COMMAND_SET:
+			if (_slm_geometry(dev)) {
+				XNVME_DEBUG("FAILED: _slm_geometry");
+				return -EINVAL;
+			}
+			break;
+
+		case XNVME_SPEC_BASE_CSI_COMPUTATIONAL_PROGRAMS_COMMAND_SET:
+			if (_cp_geometry(dev)) {
+				XNVME_DEBUG("FAILED: _cp_geometry");
 				return -EINVAL;
 			}
 			break;

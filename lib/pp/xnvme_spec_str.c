@@ -37,6 +37,10 @@ xnvme_spec_csi_str(enum xnvme_spec_base_csi eval)
 		return "CSI_ZONED";
 	case XNVME_SPEC_BASE_CSI_KEY_VALUE_COMMAND_SET:
 		return "CSI_KV";
+	case XNVME_SPEC_BASE_CSI_SUBSYSTEM_LOCAL_MEMORY_COMMAND_SET:
+		return "CSI_SLM";
+	case XNVME_SPEC_BASE_CSI_COMPUTATIONAL_PROGRAMS_COMMAND_SET:
+		return "CSI_CP";
 	default:
 		break;
 	}

@@ -110,6 +110,10 @@ geo_type_rejection(enum xnvme_geo_type type)
 	switch (type) {
 	case XNVME_GEO_KV:
 		return "namespace is key-value";
+	case XNVME_GEO_SLM:
+		return "namespace is subsystem local memory";
+	case XNVME_GEO_CP:
+		return "namespace is computational programs";
 	default:
 		return "no namespace geometry";
 	}

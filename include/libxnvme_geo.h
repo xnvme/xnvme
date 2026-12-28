@@ -16,6 +16,8 @@ enum xnvme_geo_type {
 	XNVME_GEO_CONVENTIONAL = 0x1,
 	XNVME_GEO_ZONED        = 0x2,
 	XNVME_GEO_KV           = 0x3,
+	XNVME_GEO_SLM          = 0x4, ///< Subsystem Local Memory: nsect bytes of 1 byte each
+	XNVME_GEO_CP           = 0x5, ///< Computational Programs: no bytes to address
 };
 
 /**
