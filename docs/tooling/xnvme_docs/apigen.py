@@ -41,6 +41,8 @@ NAMESPACES: dict[str, set[str]] = {
         "xnvme_cmd_prep_nvm",
         "xnvme_cmd_prep_zns",
         "xnvme_cmd_prep_kv",
+        "xnvme_cmd_prep_cp",
+        "xnvme_cmd_prep_slm",
         "xnvme_kvs",
         "xnvme_pi",
         "xnvme_spec",

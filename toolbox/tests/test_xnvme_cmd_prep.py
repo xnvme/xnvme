@@ -447,7 +447,8 @@ def test_a_commands_entry_of_a_set_without_preps_stops_the_generator(
     with pytest.raises(
         ValueError,
         match=f"commands: {value} is not of a command set that the preps cover;"
-        " they cover admin, common_io, nvm, zoned_namespace and key_value",
+        " they cover admin, common_io, nvm, zoned_namespace, key_value,"
+        " computational_programs and slm",
     ):
         prep.CmdPrep(tmp_path / "out", options).generate()
 

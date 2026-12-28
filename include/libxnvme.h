@@ -61,6 +61,8 @@ extern "C" {
 #include "libxnvme_cmd_prep_nvm.h"
 #include "libxnvme_cmd_prep_zns.h"
 #include "libxnvme_cmd_prep_kv.h"
+#include "libxnvme_cmd_prep_cp.h"
+#include "libxnvme_cmd_prep_slm.h"
 #include "libxnvme_ver.h"
 #include "libxnvme_file.h"
 #include "libxnvme_cplane.h"

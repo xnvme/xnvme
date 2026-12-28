@@ -9,7 +9,8 @@
 
 #if !defined(XNVME_CMD_PREP_ADM) || !defined(XNVME_CMD_PREP_IO) ||      \
 	!defined(XNVME_CMD_PREP_NVM) || !defined(XNVME_CMD_PREP_ZNS) || \
-	!defined(XNVME_CMD_PREP_KV)
+	!defined(XNVME_CMD_PREP_KV) || !defined(XNVME_CMD_PREP_CP) ||   \
+	!defined(XNVME_CMD_PREP_SLM)
 #error "a header of the command preps does not define its XNVME_CMD_PREP_<SET>"
 #endif
 
@@ -111,6 +112,84 @@ sub_fields(struct xnvme_cli *XNVME_UNUSED(cli))
 
 	struct xnvme_cmd_prep_adm_keep_alive_args ka = {0};
 	CHECK(!xnvme_cmd_prep_adm_keep_alive(&sqe, &ka) && sqe.cdw[0] == 0x18);
+
+	// Computational Programs 1.3, Figures 16 to 21
+	struct xnvme_cmd_prep_cp_execute_program_args ep = {
+		.nsid = 1,
+		.rsid = 0x1234,
+		.pind = 5,
+		.numr = 3,
+		.dlen = 96,
+		.cparam1 = 0x1122334455667788ULL,
+		.cparam2 = 0x99AABBCCDDEEFF00ULL,
+	};
+	CHECK(!xnvme_cmd_prep_cp_execute_program(&sqe, &ep));
+	CHECK(sqe.cdw[0] == 0x01 && sqe.cdw[1] == 1);
+	CHECK(sqe.cdw[2] == 0x12340005 && sqe.cdw[3] == 3 && sqe.cdw[4] == 96);
+	CHECK(sqe.cdw[10] == 0x55667788 && sqe.cdw[11] == 0x11223344);
+	CHECK(sqe.cdw[12] == 0xDDEEFF00 && sqe.cdw[13] == 0x99AABBCC);
+
+	// Computational Programs 1.3, Figures 40, 41, 43 and 44
+	struct xnvme_cmd_prep_adm_load_program_args lpg = {
+		.nsid = 1,
+		.ptype = 0x80,
+		.pind = 2,
+		.psize = 8192,
+		.numb = 4096,
+		.loff = 4096,
+	};
+	CHECK(!xnvme_cmd_prep_adm_load_program(&sqe, &lpg));
+	CHECK(sqe.cdw[0] == 0x85 && sqe.cdw[10] == (0x80u << 16 | 2u));
+	CHECK(sqe.cdw[11] == 8192 && sqe.cdw[14] == 4096 && sqe.cdw[15] == 4096);
+	lpg = (struct xnvme_cmd_prep_adm_load_program_args){.nsid = 1, .sel = 1, .pind = 0xFFFF};
+	CHECK(!xnvme_cmd_prep_adm_load_program(&sqe, &lpg));
+	CHECK(sqe.cdw[10] == (1u << 24 | 0xFFFFu));
+
+	// Computational Programs 1.3, Figure 52
+	struct xnvme_cmd_prep_adm_program_activation_management_args pam = {
+		.nsid = 1,
+		.sel = 1,
+		.pind = 2,
+	};
+	CHECK(!xnvme_cmd_prep_adm_program_activation_management(&sqe, &pam));
+	CHECK(sqe.cdw[0] == 0x88 && sqe.cdw[10] == (1u << 16 | 2u));
+
+	// Computational Programs 1.3, Figures 47 and 48
+	struct xnvme_cmd_prep_adm_memory_range_set_management_args mrs = {
+		.nsid = 1,
+		.rsid = 7,
+		.sel = 1,
+		.numr = 2,
+	};
+	CHECK(!xnvme_cmd_prep_adm_memory_range_set_management(&sqe, &mrs));
+	CHECK(sqe.cdw[0] == 0x89 && sqe.cdw[10] == (7u << 16 | 1u) && sqe.cdw[11] == 2);
+
+	// Subsystem Local Memory 1.3, Figures 9 to 11
+	struct xnvme_cmd_prep_slm_memory_copy_args mc = {
+		.nsid = 2,
+		.len = 0x100002000ULL,
+		.sdaddr = 0x200000040ULL,
+		.desfmt = 4,
+		.nr = 1,
+	};
+	CHECK(!xnvme_cmd_prep_slm_memory_copy(&sqe, &mc));
+	CHECK(sqe.cdw[0] == 0x01 && sqe.cdw[1] == 2);
+	CHECK(sqe.cdw[2] == 0x2000 && sqe.cdw[3] == 1);
+	CHECK(sqe.cdw[10] == 0x40 && sqe.cdw[11] == 2 && sqe.cdw[12] == (4u << 8 | 1u));
+	mc.desfmt = 0x10;
+	CHECK(xnvme_cmd_prep_slm_memory_copy(&sqe, &mc) == -EINVAL);
+
+	// Subsystem Local Memory 1.3, Figures 18 to 25
+	struct xnvme_cmd_prep_slm_memory_read_args mr = {
+		.nsid = 2, .sb = 0x100000004ULL, .rl = 512};
+	CHECK(!xnvme_cmd_prep_slm_memory_read(&sqe, &mr));
+	CHECK(sqe.cdw[0] == 0x02 && sqe.cdw[10] == 4 && sqe.cdw[11] == 1 && sqe.cdw[12] == 512);
+	struct xnvme_cmd_prep_slm_memory_fill_args mf = {.nsid = 2, .sb = 8, .fl = 64};
+	CHECK(!xnvme_cmd_prep_slm_memory_fill(&sqe, &mf));
+	CHECK(sqe.cdw[0] == 0x04 && sqe.cdw[10] == 8 && sqe.cdw[11] == 0 && sqe.cdw[12] == 64);
+	struct xnvme_cmd_prep_slm_memory_write_args mw = {.nsid = 2, .sb = 16, .wl = 4096};
+	CHECK(!xnvme_cmd_prep_slm_memory_write(&sqe, &mw));
+	CHECK(sqe.cdw[0] == 0x05 && sqe.cdw[10] == 16 && sqe.cdw[12] == 4096);
 
 	return err;
 }

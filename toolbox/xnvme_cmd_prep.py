@@ -139,6 +139,8 @@ SETS = {
     "nvm": "nvm",
     "zoned_namespace": "zns",
     "key_value": "kv",
+    "computational_programs": "cp",
+    "slm": "slm",
 }
 
 # The functions that pass a command of a set, after which the backend has set the

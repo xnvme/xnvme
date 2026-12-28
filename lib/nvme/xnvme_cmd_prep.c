@@ -2725,3 +2725,155 @@ xnvme_cmd_prep_kv_exist_sized(union xnvme_cmd_sqe *sqe,
 
 	return 0;
 }
+
+/*
+ * Computational Programs Command Set
+ */
+
+XNVME_STATIC_ASSERT(sizeof(struct xnvme_cmd_prep_cp_execute_program_args) == 32,
+		    "The record has padding")
+
+int
+xnvme_cmd_prep_cp_execute_program_sized(union xnvme_cmd_sqe *sqe,
+					const struct xnvme_cmd_prep_cp_execute_program_args *args,
+					size_t args_nbytes)
+{
+	struct xnvme_cmd_prep_cp_execute_program_args a = {0};
+	int err;
+
+	err = prep_args(&a, sizeof(a), args, args_nbytes, NULL, 0);
+	if (err || !sqe) {
+		return err ? err : -EINVAL;
+	}
+
+	memset(sqe, 0, sizeof(*sqe));
+	sqe->cdw[0] = 0x01;
+
+	prep_bits(sqe, 1, 0, 32, a.nsid);     ///< Namespace Identifier
+	prep_bits(sqe, 2, 16, 16, a.rsid);    ///< Memory Range Set ID
+	prep_bits(sqe, 2, 0, 16, a.pind);     ///< Program Index
+	prep_bits(sqe, 3, 0, 32, a.numr);     ///< Number of Memory Ranges
+	prep_bits(sqe, 4, 0, 32, a.dlen);     ///< DPTR Data Length
+	prep_bits(sqe, 10, 0, 64, a.cparam1); ///< Parameter Data
+	prep_bits(sqe, 12, 0, 64, a.cparam2); ///< Parameter Data
+
+	return 0;
+}
+
+/*
+ * SLM Command Set
+ */
+
+XNVME_STATIC_ASSERT(sizeof(struct xnvme_cmd_prep_slm_memory_copy_args) == 32,
+		    "The record has padding")
+
+int
+xnvme_cmd_prep_slm_memory_copy_sized(union xnvme_cmd_sqe *sqe,
+				     const struct xnvme_cmd_prep_slm_memory_copy_args *args,
+				     size_t args_nbytes)
+{
+	static const uint16_t rsvd[] = {4, 4, 26, 6};
+	struct xnvme_cmd_prep_slm_memory_copy_args a = {0};
+	int err;
+
+	err = prep_args(&a, sizeof(a), args, args_nbytes, rsvd, 2);
+	if (err || !sqe) {
+		return err ? err : -EINVAL;
+	}
+
+	if (a.desfmt >> 4) { ///< Descriptor Format: 4 bits
+		return -EINVAL;
+	}
+
+	memset(sqe, 0, sizeof(*sqe));
+	sqe->cdw[0] = 0x01;
+
+	prep_bits(sqe, 1, 0, 32, a.nsid);    ///< Namespace Identifier
+	prep_bits(sqe, 2, 0, 64, a.len);     ///< Length
+	prep_bits(sqe, 10, 0, 64, a.sdaddr); ///< Starting Destination Address
+	prep_bits(sqe, 12, 8, 4, a.desfmt);  ///< Descriptor Format
+	prep_bits(sqe, 12, 0, 8, a.nr);      ///< Number of Ranges
+
+	return 0;
+}
+
+XNVME_STATIC_ASSERT(sizeof(struct xnvme_cmd_prep_slm_memory_read_args) == 24,
+		    "The record has padding")
+
+int
+xnvme_cmd_prep_slm_memory_read_sized(union xnvme_cmd_sqe *sqe,
+				     const struct xnvme_cmd_prep_slm_memory_read_args *args,
+				     size_t args_nbytes)
+{
+	static const uint16_t rsvd[] = {4, 4, 20, 4};
+	struct xnvme_cmd_prep_slm_memory_read_args a = {0};
+	int err;
+
+	err = prep_args(&a, sizeof(a), args, args_nbytes, rsvd, 2);
+	if (err || !sqe) {
+		return err ? err : -EINVAL;
+	}
+
+	memset(sqe, 0, sizeof(*sqe));
+	sqe->cdw[0] = 0x02;
+
+	prep_bits(sqe, 1, 0, 32, a.nsid); ///< Namespace Identifier
+	prep_bits(sqe, 10, 0, 64, a.sb);  ///< Starting Byte
+	prep_bits(sqe, 12, 0, 32, a.rl);  ///< Read Length
+
+	return 0;
+}
+
+XNVME_STATIC_ASSERT(sizeof(struct xnvme_cmd_prep_slm_memory_fill_args) == 24,
+		    "The record has padding")
+
+int
+xnvme_cmd_prep_slm_memory_fill_sized(union xnvme_cmd_sqe *sqe,
+				     const struct xnvme_cmd_prep_slm_memory_fill_args *args,
+				     size_t args_nbytes)
+{
+	static const uint16_t rsvd[] = {4, 4, 20, 4};
+	struct xnvme_cmd_prep_slm_memory_fill_args a = {0};
+	int err;
+
+	err = prep_args(&a, sizeof(a), args, args_nbytes, rsvd, 2);
+	if (err || !sqe) {
+		return err ? err : -EINVAL;
+	}
+
+	memset(sqe, 0, sizeof(*sqe));
+	sqe->cdw[0] = 0x04;
+
+	prep_bits(sqe, 1, 0, 32, a.nsid); ///< Namespace Identifier
+	prep_bits(sqe, 10, 0, 64, a.sb);  ///< Starting Byte
+	prep_bits(sqe, 12, 0, 32, a.fl);  ///< Fill Length
+
+	return 0;
+}
+
+XNVME_STATIC_ASSERT(sizeof(struct xnvme_cmd_prep_slm_memory_write_args) == 24,
+		    "The record has padding")
+
+int
+xnvme_cmd_prep_slm_memory_write_sized(union xnvme_cmd_sqe *sqe,
+				      const struct xnvme_cmd_prep_slm_memory_write_args *args,
+				      size_t args_nbytes)
+{
+	static const uint16_t rsvd[] = {4, 4, 20, 4};
+	struct xnvme_cmd_prep_slm_memory_write_args a = {0};
+	int err;
+
+	err = prep_args(&a, sizeof(a), args, args_nbytes, rsvd, 2);
+	if (err || !sqe) {
+		return err ? err : -EINVAL;
+	}
+
+	memset(sqe, 0, sizeof(*sqe));
+	sqe->cdw[0] = 0x05;
+
+	prep_bits(sqe, 1, 0, 32, a.nsid); ///< Namespace Identifier
+	prep_bits(sqe, 10, 0, 64, a.sb);  ///< Starting Byte
+	prep_bits(sqe, 12, 0, 32, a.wl);  ///< Write Length
+
+	return 0;
+}

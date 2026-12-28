@@ -25,7 +25,7 @@ From the root of the repository:
 
 The generator writes one header for each command set,
 ``/tmp/prep/xnvme_cmd_prep/libxnvme_cmd_prep_<set>.h``, with ``<set>`` one of
-``adm``, ``io``, ``nvm``, ``zns`` and ``kv``, and one source file,
+``adm``, ``io``, ``nvm``, ``zns``, ``kv``, ``cp`` and ``slm``, and one source file,
 ``/tmp/prep/xnvme_cmd_prep/xnvme_cmd_prep.c``. Copy the headers to
 ``include/`` and the source to ``lib/nvme/``, and format them with
 ``clang-format -i``, as pre-commit does. Add a new header to:

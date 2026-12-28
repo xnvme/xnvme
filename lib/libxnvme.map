@@ -160,6 +160,15 @@
 		xnvme_cmd_prep_kv_delete_sized;
 		xnvme_cmd_prep_kv_exist_sized;
 
+		# libxnvme_cmd_prep_cp.h
+		xnvme_cmd_prep_cp_execute_program_sized;
+
+		# libxnvme_cmd_prep_slm.h
+		xnvme_cmd_prep_slm_memory_copy_sized;
+		xnvme_cmd_prep_slm_memory_read_sized;
+		xnvme_cmd_prep_slm_memory_fill_sized;
+		xnvme_cmd_prep_slm_memory_write_sized;
+
 		# libxnvme_dev.h
 		xnvme_enumerate_action;
 		xnvme_dev;
