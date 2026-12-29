@@ -1,6 +1,6 @@
 # Setup PATH for this session
 $env:PATH = "$env:PATH;$env:ALLUSERSPROFILE\chocolatey\bin"
-$env:PATH = "$env:PATH;$env:SystemDrive\tools\msys64\mingw64\bin"
+$env:PATH = "$env:PATH;$env:SystemDrive\tools\msys64\ucrt64\bin"
 $env:PATH = "$env:PATH;$env:SystemDrive\tools\msys64\usr\bin"
 $env:PATH = "$env:PATH;$env:SystemDrive\tools\msys64\usr\lib"
 $env:PATH = "$env:PATH;$env:SystemDrive\tools\msys64"
@@ -26,7 +26,7 @@ Invoke-Expression ((New-Object System.Net.WebClient).DownloadString('https://com
 choco install msys2 git -y -r
 
 # Use msys2 to install the compilers and other tools
-Start-Process msys2_shell -ArgumentList '-no-start -here -use-full-path -defterm -c "pacman --noconfirm -Syy --needed base-devel mingw-w64-x86_64-toolchain mingw-w64-x86_64-meson mingw-w64-x86_64-python mingw-w64-x86_64-python-pip"' -NoNewWindow -Wait
+Start-Process msys2_shell -ArgumentList '-no-start -here -use-full-path -defterm -c "pacman --noconfirm -Syy --needed base-devel mingw-w64-ucrt-x86_64-toolchain mingw-w64-ucrt-x86_64-meson mingw-w64-ucrt-x86_64-python mingw-w64-ucrt-x86_64-python-pip"' -NoNewWindow -Wait
 
 # Check for existence of required tools
 $tools = @("choco", "git", "gcc", "meson")
