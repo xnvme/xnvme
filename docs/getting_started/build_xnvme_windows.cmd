@@ -7,7 +7,7 @@ Set-ExecutionPolicy Bypass -Scope Process -Force
 .\toolbox\pkgs\windows-2022.ps1
 
 # Setup helper-function to invoke commands inside msys2 environment from Powershell
-function run { param([string]$cmd=$(throw "You must specify a command.")); & msys2_shell -no-start -here -use-full-path -defterm -mingw64 -c "$cmd" }
+function run { param([string]$cmd=$(throw "You must specify a command.")); & msys2_shell -no-start -here -use-full-path -defterm -ucrt64 -c "$cmd" }
 
 # configure xNVMe (adjust this to correct path)
 run "meson setup builddir --prefix=/usr"
