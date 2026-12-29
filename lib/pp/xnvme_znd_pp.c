@@ -4,6 +4,33 @@
 
 #include <libxnvme.h>
 
+static int
+zone_fpr_yaml(FILE *stream, const struct xnvme_spec_zns_zone_descriptor *descr, int indent,
+	      const char *sep)
+{
+	int wrtn = 0;
+
+	wrtn += fprintf(stream, "%*szslba: 0x%016" PRIx64 "%s", indent, "", descr->zslba, sep);
+
+	wrtn += fprintf(stream, "%*swp: 0x%016" PRIx64 "%s", indent, "", descr->wp, sep);
+
+	wrtn += fprintf(stream, "%*szcap: %" PRIu64 "%s", indent, "", descr->zcap, sep);
+
+	wrtn += fprintf(stream, "%*szt: %#" PRIx64 "%s", indent, "",
+			xnvme_bits_get(descr->ztattr, XNVME_SPEC_ZNS_ZONE_DESCRIPTOR_ZTATTR_ZT),
+			sep);
+
+	wrtn += fprintf(stream, "%*szs: %*s%s", indent, "", 17,
+			xnvme_spec_znd_state_str(xnvme_bits_get(
+				descr->zsattr, XNVME_SPEC_ZNS_ZONE_DESCRIPTOR_ZSATTR_ZS)),
+			sep);
+
+	wrtn += fprintf(stream, "%*sza: '0b" XNVME_I8_FMT "'", indent, "",
+			XNVME_I8_TO_STR(descr->za));
+
+	return wrtn;
+}
+
 int
 xnvme_znd_report_fpr(FILE *stream, const struct xnvme_znd_report *report, int flags)
 {
@@ -58,7 +85,7 @@ xnvme_znd_report_fpr(FILE *stream, const struct xnvme_znd_report *report, int fl
 		}
 
 		wrtn += fprintf(stream, "    - {");
-		wrtn += xnvme_spec_znd_descr_fpr_yaml(stream, descr, 0, ", ");
+		wrtn += zone_fpr_yaml(stream, descr, 0, ", ");
 		wrtn += fprintf(stream, "}\n");
 	}
 

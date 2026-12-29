@@ -23,6 +23,20 @@ Unreleased
 
 * API changes
 
+  - libxnvme no longer defines the printers of the structs of the spec
+    headers: the ``_fpr()`` and ``_pr()`` functions of the identify data, log
+    pages, directive data, source ranges and zone descriptors, such as
+    ``xnvme_spec_idfy_ctrlr_pr()`` and ``xnvme_spec_znd_descr_pr()``, and
+    ``xnvme_spec_znd_descr_fpr_yaml()``, ``xnvme_spec_ctrlr_bar_fpr()`` and
+    ``xnvme_spec_ctrlr_bar_pp()``. yace generates a printer of each struct as
+    a static inline function, into ``libxnvme_spec_base_pp.h`` and a header
+    for each other specification, so that
+    ``xnvme_spec_idfy_ctrlr_pr(idfy, XNVME_PR_DEF)`` is
+    ``xnvme_spec_base_identify_controller_pr(idfy, NULL)``.
+    ``xnvme_spec_sqe_fpr()``, ``xnvme_spec_feat_fpr()``,
+    ``xnvme_spec_feat_fdp_events_pr()`` and ``xnvme_spec_drecv_sar_pr()``
+    remain, as they print ``union xnvme_cmd_sqe`` and completion dwords,
+    which have no struct in the spec headers
   - ``xnvme_buf_register_dmabuf()`` takes the dma-buf as a ``struct
     xnvme_mem_info``: its descriptor, address and size, whether it holds host
     memory or the memory of a device, and the PCI address of that device,
