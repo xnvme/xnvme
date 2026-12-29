@@ -4,6 +4,7 @@
 
 #include <errno.h>
 #include <libxnvme.h>
+#include <libxnvme_spec_kv_pp.h>
 
 int
 enumerate_cb(struct xnvme_dev *dev, void *cb_args)
@@ -112,7 +113,7 @@ cmd_idfy_ns(struct xnvme_cli *cli)
 		goto exit;
 	}
 
-	xnvme_spec_kvs_idfy_ns_pr(idfy, XNVME_PR_DEF);
+	xnvme_spec_kv_identify_namespace_pr(idfy, NULL);
 
 	if (cli->args.data_output) {
 		xnvme_cli_pinf("Dumping to: '%s'", cli->args.data_output);

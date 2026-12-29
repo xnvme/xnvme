@@ -1,4 +1,5 @@
 import pytest
+import yaml
 
 from ..conftest import XnvmeDriver, xnvme_parametrize
 
@@ -8,16 +9,30 @@ def test_log_fdp(cijoe, device, be_opts, cli_args):
     if be_opts["admin"] == "block":
         pytest.skip(reason="[admin=block] does not implement fdp log pages")
 
-    err, _ = cijoe.run(
+    err, state = cijoe.run(
         f"xnvme test adm log-fdp-config {cli_args} --lsi 0x1 --data-nbytes 512"
     )
     assert not err
 
+    # Each descriptor is as large as its DSZE gives, and holds NRUH Reclaim Unit
+    # Handle Descriptors
+    printed = yaml.safe_load(state.output())
+    log = printed["xnvme_spec_base_log_fdp_configurations"]
+    numfdpc = log["numfdpc"]
+    descriptors = log["fdp_configuration_descriptor"]
+    assert len(descriptors) == numfdpc + 1, descriptors
+    for desc in descriptors:
+        assert len(desc["reclaim_unit_handle_descriptor"]) == desc["nruh"], desc
+
     err, _ = cijoe.run(f"xnvme test adm log-fdp-stats {cli_args} --lsi 0x1")
     assert not err
 
-    err, _ = cijoe.run(f"xnvme test adm log-ruhu {cli_args} --lsi 0x1 --limit 256")
+    err, state = cijoe.run(f"xnvme test adm log-ruhu {cli_args} --lsi 0x1 --limit 256")
     assert not err
+
+    printed = yaml.safe_load(state.output())
+    ruhu = printed["xnvme_spec_base_log_reclaim_unit_handle_usage"]
+    assert len(ruhu["reclaim_unit_handle_usage_descriptor"]) == min(ruhu["nruh"], 256)
 
     err, _ = cijoe.run(
         # Get host events

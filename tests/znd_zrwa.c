@@ -4,6 +4,7 @@
 
 #include <errno.h>
 #include <libxnvme.h>
+#include <libxnvme_spec_zns_pp.h>
 
 static int
 test_support(struct xnvme_cli *cli)
@@ -25,8 +26,8 @@ test_support(struct xnvme_cli *cli)
 		xnvme_cli_perr("xnvme_dev_get_ns_css()", -err);
 		return err;
 	}
-	xnvme_spec_znd_idfy_ctrlr_pr(ctrlr, XNVME_PR_DEF);
-	xnvme_spec_znd_idfy_ns_pr(ns, XNVME_PR_DEF);
+	xnvme_spec_zns_identify_controller_pr(ctrlr, NULL);
+	xnvme_spec_zns_identify_namespace_pr(ns, NULL);
 
 	if (!xnvme_bits_get(ns->ozcs, XNVME_SPEC_ZNS_IDENTIFY_NAMESPACE_OZCS_ZRWASUP)) {
 		err = -ENOSYS;
@@ -58,8 +59,8 @@ test_idfy(struct xnvme_cli *cli)
 		xnvme_cli_perr("xnvme_dev_get_ns_css()", -err);
 		return err;
 	}
-	xnvme_spec_znd_idfy_ctrlr_pr(ctrlr, XNVME_PR_DEF);
-	xnvme_spec_znd_idfy_ns_pr(ns, XNVME_PR_DEF);
+	xnvme_spec_zns_identify_controller_pr(ctrlr, NULL);
+	xnvme_spec_zns_identify_namespace_pr(ns, NULL);
 
 	xnvme_cli_pinf("ZRWA: LGTM");
 
@@ -97,7 +98,7 @@ _eopen_with_zrwa(struct xnvme_cli *cli, bool zrwaa)
 		}
 	}
 	xnvme_cli_pinf("Using the following zone:");
-	xnvme_spec_znd_descr_pr(&zone, XNVME_PR_DEF);
+	xnvme_spec_zns_zone_descriptor_pr(&zone, NULL);
 
 	struct xnvme_cmd_prep_zns_zone_management_send_args zms = {
 		.nsid = nsid,
@@ -123,7 +124,7 @@ _eopen_with_zrwa(struct xnvme_cli *cli, bool zrwaa)
 	}
 
 	xnvme_cli_pinf("Zone after EOPEN:");
-	xnvme_spec_znd_descr_pr(&after, XNVME_PR_DEF);
+	xnvme_spec_zns_zone_descriptor_pr(&after, NULL);
 	if (xnvme_bits_get(after.za, XNVME_SPEC_ZNS_ZONE_DESCRIPTOR_ZA_ZRWAV) != zrwaa) {
 		err = -EIO;
 		xnvme_cli_pinf("INVALID: ZRWAV of after->za: %" PRIu64 " != zrwav: %d",
@@ -197,7 +198,7 @@ test_flush(struct xnvme_cli *cli)
 		}
 	}
 	xnvme_cli_pinf("Using the following zone:");
-	xnvme_spec_znd_descr_pr(&zone, XNVME_PR_DEF);
+	xnvme_spec_zns_zone_descriptor_pr(&zone, NULL);
 
 	dbuf = xnvme_buf_alloc(dev, dbuf_nbytes);
 	if (!dbuf) {
@@ -344,7 +345,7 @@ test_flush_implicit(struct xnvme_cli *cli)
 		}
 	}
 	xnvme_cli_pinf("Using the following zone:");
-	xnvme_spec_znd_descr_pr(&zone, XNVME_PR_DEF);
+	xnvme_spec_zns_zone_descriptor_pr(&zone, NULL);
 
 	dbuf = xnvme_buf_alloc(dev, dbuf_nbytes);
 	if (!dbuf) {

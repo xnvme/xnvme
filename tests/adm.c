@@ -8,9 +8,14 @@
 #include <stdlib.h>
 #include <string.h>
 #include <libxnvme.h>
+#include <libxnvme_spec_base_pp.h>
+#include <libxnvme_spec_nvm_pp.h>
 
 #define SET_EVENT_TYPES ((uint8_t[]){0x0, 0x1, 0x2, 0x3, 0x80, 0x81})
 #define SET_EVENT_BUF_SIZE sizeof(SET_EVENT_TYPES)
+
+// Each entry of a list prints as a flow mapping, an item of a YAML sequence
+static const struct xnvme_spec_pr_opts g_entry = {.format = XNVME_SPEC_PR_JSON};
 
 static inline int
 _sub_idfy(struct xnvme_cli *cli, uint8_t cns, uint16_t cntid, uint8_t nsid, uint16_t nvmsetid,
@@ -68,15 +73,15 @@ _sub_idfy(struct xnvme_cli *cli, uint8_t cns, uint16_t cntid, uint8_t nsid, uint
 
 	switch (cns) {
 	case XNVME_SPEC_BASE_CNS_NVM_COMMAND_SET_IDENTIFY_NAMESPACE_DATA_STRUCTURE:
-		xnvme_spec_idfy_ns_pr(host, XNVME_PR_DEF);
+		xnvme_spec_nvm_identify_namespace_pr(host, NULL);
 		break;
 
 	case XNVME_SPEC_BASE_CNS_IDENTIFY_CONTROLLER_DATA_STRUCTURE:
-		xnvme_spec_idfy_ctrlr_pr(host, XNVME_PR_DEF);
+		xnvme_spec_base_identify_controller_pr(host, NULL);
 		break;
 
 	case XNVME_SPEC_BASE_CNS_IDENTIFY_IO_COMMAND_SET_DATA_STRUCTURE:
-		xnvme_spec_idfy_cs_pr(host, XNVME_PR_DEF);
+		xnvme_spec_base_identify_io_command_set_pr(host, NULL);
 		break;
 
 	default:
@@ -226,7 +231,7 @@ sub_log_health(struct xnvme_cli *cli)
 		goto exit;
 	}
 
-	xnvme_spec_log_health_pr(log, XNVME_PR_DEF);
+	xnvme_spec_base_log_smart_health_information_pr(log, NULL);
 
 exit:
 	xnvme_buf_free(dev, log);
@@ -284,7 +289,11 @@ sub_log_erri(struct xnvme_cli *cli)
 	}
 
 	printf("# %" PRIu32 " error log page entries:\n", log_nentries);
-	xnvme_spec_log_erri_pr(log, log_nentries, XNVME_PR_DEF);
+	printf("error_information_log_entry:\n");
+	for (uint32_t i = 0; i < log_nentries; ++i) {
+		printf("  - ");
+		xnvme_spec_base_error_information_log_entry_fpr(stdout, &log[i], &g_entry);
+	}
 
 exit:
 	xnvme_buf_free(dev, log);
@@ -337,7 +346,7 @@ sub_log_sanitize(struct xnvme_cli *cli)
 		goto exit;
 	}
 
-	xnvme_spec_log_sanitize_pr(log, XNVME_PR_DEF);
+	xnvme_spec_base_log_sanitize_status_pr(log, NULL);
 
 exit:
 	xnvme_buf_free(dev, log);
@@ -397,7 +406,7 @@ sub_log_fdp_config(struct xnvme_cli *cli)
 		err = err ? err : -EIO;
 		goto exit;
 	}
-	xnvme_spec_log_fdp_conf_pr(log, XNVME_PR_DEF);
+	xnvme_spec_base_log_fdp_configurations_pr(log, log_nbytes, NULL);
 
 exit:
 	xnvme_buf_free(dev, log);
@@ -458,7 +467,7 @@ sub_log_ruhu(struct xnvme_cli *cli)
 	}
 
 	printf("# %" PRIu32 " reclaim unit handle usage:\n", limit);
-	xnvme_spec_log_ruhu_pr(log, limit, XNVME_PR_DEF);
+	xnvme_spec_base_log_reclaim_unit_handle_usage_pr(log, log_nbytes, NULL);
 
 exit:
 	xnvme_buf_free(dev, log);
@@ -513,7 +522,7 @@ sub_log_fdp_stats(struct xnvme_cli *cli)
 		err = err ? err : -EIO;
 		goto exit;
 	}
-	xnvme_spec_log_fdp_stats_pr(log, XNVME_PR_DEF);
+	xnvme_spec_base_log_fdp_statistics_pr(log, NULL);
 
 exit:
 	xnvme_buf_free(dev, log);
@@ -574,7 +583,7 @@ sub_log_fdp_events(struct xnvme_cli *cli)
 	}
 
 	printf("# %" PRIu32 " fdp events log page entries:\n", limit);
-	xnvme_spec_log_fdp_events_pr(log, limit, XNVME_PR_DEF);
+	xnvme_spec_base_log_fdp_events_pr(log, log_nbytes, NULL);
 
 exit:
 	xnvme_buf_free(dev, log);
@@ -1030,7 +1039,18 @@ sub_ruhs(struct xnvme_cli *cli)
 	}
 
 	printf("# %" PRIu32 " reclaim unit handle status:\n", limit);
-	xnvme_spec_ruhs_pr(ruhs, limit, XNVME_PR_DEF);
+	xnvme_spec_base_reclaim_unit_handle_status_pr(ruhs, NULL);
+
+	// The descriptors are of the NVM Command Set, so the Base header has no member for them
+	printf("reclaim_unit_handle_status_descriptor:\n");
+	for (uint32_t i = 0; i < limit && i < ruhs->nruhsd; ++i) {
+		const struct xnvme_spec_nvm_reclaim_unit_handle_status_descriptor *desc =
+			(const void *)(ruhs + 1);
+
+		printf("  - ");
+		xnvme_spec_nvm_reclaim_unit_handle_status_descriptor_fpr(stdout, &desc[i],
+									 &g_entry);
+	}
 
 exit:
 	xnvme_buf_free(dev, ruhs);
@@ -1167,7 +1187,7 @@ show_regs(struct xnvme_cli *cli)
 		return err;
 	}
 
-	xnvme_spec_ctrlr_bar_pp(&bar, XNVME_PR_DEF);
+	xnvme_spec_base_registers_pr(&bar, NULL);
 
 	return 0;
 }

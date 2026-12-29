@@ -4,6 +4,7 @@
 
 #include <errno.h>
 #include <libxnvme.h>
+#include <libxnvme_spec_zns_pp.h>
 
 static int
 sub_sync_read(struct xnvme_cli *cli)
@@ -39,7 +40,7 @@ sub_sync_read(struct xnvme_cli *cli)
 		}
 	}
 	xnvme_cli_pinf("Using the following zone:");
-	xnvme_spec_znd_descr_pr(&zone, XNVME_PR_DEF);
+	xnvme_spec_zns_zone_descriptor_pr(&zone, NULL);
 
 	buf_nbytes = zone.zcap * geo->lba_nbytes;
 
@@ -133,7 +134,7 @@ sub_sync_write(struct xnvme_cli *cli)
 		}
 	}
 	xnvme_cli_pinf("Using the following zone:");
-	xnvme_spec_znd_descr_pr(&zone, XNVME_PR_DEF);
+	xnvme_spec_zns_zone_descriptor_pr(&zone, NULL);
 
 	buf_nbytes = zone.zcap * geo->lba_nbytes;
 
@@ -220,7 +221,7 @@ sub_sync_append(struct xnvme_cli *cli)
 		}
 	}
 	xnvme_cli_pinf("Using the following zone:");
-	xnvme_spec_znd_descr_pr(&zone, XNVME_PR_DEF);
+	xnvme_spec_zns_zone_descriptor_pr(&zone, NULL);
 
 	buf_nbytes = zone.zcap * geo->lba_nbytes;
 

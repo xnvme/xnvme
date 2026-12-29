@@ -4,6 +4,7 @@
 
 #include <errno.h>
 #include <libxnvme.h>
+#include <libxnvme_spec_zns_pp.h>
 
 static int
 test_open_zdptr(struct xnvme_cli *cli)
@@ -97,7 +98,7 @@ test_open_zdptr(struct xnvme_cli *cli)
 
 	xnvme_cli_pinf("Using: {zslba: 0x%016lx, zidx: %zu}", zslba, zidx);
 	xnvme_cli_pinf("Before");
-	xnvme_spec_znd_descr_pr(descr, XNVME_PR_DEF);
+	xnvme_spec_zns_zone_descriptor_pr(descr, NULL);
 
 	struct xnvme_cmd_prep_zns_zone_management_send_args zreset = {
 		.nsid = nsid,
@@ -148,7 +149,7 @@ test_open_zdptr(struct xnvme_cli *cli)
 		XNVME_DEBUG("xnvme_znd_report_get_descr(), zidx: %" PRIu64 " err: %d", zidx, err);
 		return err;
 	}
-	xnvme_spec_znd_descr_pr(descr, XNVME_PR_DEF);
+	xnvme_spec_zns_zone_descriptor_pr(descr, NULL);
 
 	{
 		void *zde_after;

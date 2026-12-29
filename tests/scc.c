@@ -4,6 +4,11 @@
 
 #include <errno.h>
 #include <libxnvme.h>
+#include <libxnvme_spec_base_pp.h>
+#include <libxnvme_spec_nvm_pp.h>
+
+// Each entry of a list prints as a flow mapping, an item of a YAML sequence
+static const struct xnvme_spec_pr_opts g_entry = {.format = XNVME_SPEC_PR_JSON};
 
 /**
  * TODO: add a test, scopy-failure, verifying the following completion-behavior:
@@ -37,8 +42,8 @@ sub_support(struct xnvme_cli *cli)
 		xnvme_cli_perr("xnvme_dev_get_ns()", -err);
 		return err;
 	}
-	xnvme_spec_idfy_ctrlr_pr(ctrlr, XNVME_PR_DEF);
-	xnvme_spec_idfy_ns_pr(ns, XNVME_PR_DEF);
+	xnvme_spec_base_identify_controller_pr(ctrlr, NULL);
+	xnvme_spec_nvm_identify_namespace_pr(ns, NULL);
 
 	if (!xnvme_bits_get(ctrlr->oncs, XNVME_SPEC_BASE_IDENTIFY_CONTROLLER_ONCS_NVMCPYS)) {
 		err = -ENOSYS;
@@ -84,8 +89,8 @@ sub_idfy(struct xnvme_cli *cli)
 		return err;
 	}
 
-	xnvme_spec_idfy_ctrlr_pr(ctrlr, XNVME_PR_DEF);
-	xnvme_spec_idfy_ns_pr(ns, XNVME_PR_DEF);
+	xnvme_spec_base_identify_controller_pr(ctrlr, NULL);
+	xnvme_spec_nvm_identify_namespace_pr(ns, NULL);
 
 	xnvme_cli_pinf("LGTM");
 
@@ -283,7 +288,12 @@ _scopy_helper(struct xnvme_cli *cli, uint64_t tlbas)
 	}
 
 	xnvme_cli_pinf("Copying:");
-	xnvme_spec_nvm_scopy_source_range_pr(range, nr, XNVME_PR_DEF);
+	printf("nr: %" PRIu8 "\n", nr);
+	printf("source_range:\n");
+	for (int i = 0; i <= nr; ++i) {
+		printf("  - ");
+		xnvme_spec_nvm_source_range_fpr(stdout, &range[i], &g_entry);
+	}
 
 	xnvme_cli_pinf("To:");
 	printf("sdlba: 0x%016" PRIx64 "\n", sdlba);

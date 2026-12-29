@@ -1,6 +1,7 @@
 import os
 
 import pytest
+import yaml
 
 from ..conftest import XnvmeDriver, get_homi_id, get_osname, is_nvmet, xnvme_parametrize
 
@@ -150,8 +151,11 @@ def test_log_erri(cijoe, device, be_opts, cli_args):
     if be_opts["admin"] == "ramdisk":
         pytest.skip(reason="[be=ramdisk] does not implement error-log")
 
-    err, _ = cijoe.run(f"xnvme test adm log-erri {cli_args}")
+    err, state = cijoe.run(f"xnvme test adm log-erri {cli_args}")
     assert not err
+
+    entries = yaml.safe_load(state.output())["error_information_log_entry"]
+    assert entries and all("ecnt" in entry for entry in entries), entries
 
 
 @xnvme_parametrize(labels=["dev"], opts=["be", "admin"])

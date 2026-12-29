@@ -4,6 +4,8 @@
 
 #include <errno.h>
 #include <libxnvme.h>
+#include <libxnvme_spec_base_pp.h>
+#include <libxnvme_spec_nvm_pp.h>
 
 int
 enumerate_cb(struct xnvme_dev *dev, void *cb_args)
@@ -110,7 +112,7 @@ sub_idfy(struct xnvme_cli *cli)
 		goto exit;
 	}
 
-	xnvme_spec_idfy_ns_pr(idfy, XNVME_PR_DEF);
+	xnvme_spec_nvm_identify_namespace_pr(idfy, NULL);
 
 	if (cli->args.data_output) {
 		xnvme_cli_pinf("Dumping to: '%s'", cli->args.data_output);
@@ -533,10 +535,10 @@ sub_dir_receive(struct xnvme_cli *cli)
 	case XNVME_SPEC_BASE_DTYPE_IDENTIFY:
 		if (doper ==
 		    XNVME_SPEC_ADMIN_DIRECTIVE_RECEIVE_CDW11_DOPER_DTYPE0H_RETURN_PARAMETERS) {
-			xnvme_spec_drecv_idfy_pr(
+			xnvme_spec_base_identify_directive_return_parameters_pr(
 				(struct xnvme_spec_base_identify_directive_return_parameters *)
 					dbuf,
-				XNVME_PR_DEF);
+				NULL);
 			break;
 		} else {
 			xnvme_cli_perr("invalid directive operation for identify directive", err);
@@ -545,13 +547,13 @@ sub_dir_receive(struct xnvme_cli *cli)
 	case XNVME_SPEC_BASE_DTYPE_STREAMS:
 		switch (doper) {
 		case XNVME_SPEC_ADMIN_DIRECTIVE_RECEIVE_CDW11_DOPER_DTYPE1H_RETURN_PARAMETERS:
-			xnvme_spec_drecv_srp_pr(
+			xnvme_spec_base_streams_directive_return_parameters_pr(
 				(struct xnvme_spec_base_streams_directive_return_parameters *)dbuf,
-				XNVME_PR_DEF);
+				NULL);
 			break;
 		case XNVME_SPEC_ADMIN_DIRECTIVE_RECEIVE_CDW11_DOPER_DTYPE1H_GET_STATUS:
-			xnvme_spec_drecv_sgs_pr((struct xnvme_spec_base_get_status *)dbuf,
-						XNVME_PR_DEF);
+			xnvme_spec_base_get_status_pr((struct xnvme_spec_base_get_status *)dbuf,
+						      NULL);
 			break;
 		case XNVME_SPEC_ADMIN_DIRECTIVE_RECEIVE_CDW11_DOPER_DTYPE1H_ALLOCATE_RESOURCES:
 			xnvme_spec_drecv_sar_pr(ctx.cpl.dw0, XNVME_PR_DEF);

@@ -4,6 +4,11 @@
 
 #include <errno.h>
 #include <libxnvme.h>
+#include <libxnvme_spec_base_pp.h>
+#include <libxnvme_spec_zns_pp.h>
+
+// Each entry of a list prints as a flow mapping, an item of a YAML sequence
+static const struct xnvme_spec_pr_opts g_entry = {.format = XNVME_SPEC_PR_JSON};
 
 int
 enumerate_cb(struct xnvme_dev *dev, void *cb_args)
@@ -111,7 +116,7 @@ cmd_idfy_ctrlr(struct xnvme_cli *cli)
 		goto exit;
 	}
 
-	xnvme_spec_znd_idfy_ctrlr_pr(idfy, XNVME_PR_DEF);
+	xnvme_spec_zns_identify_controller_pr(idfy, NULL);
 
 	if (cli->args.data_output) {
 		xnvme_cli_pinf("Dumping to: '%s'", cli->args.data_output);
@@ -165,7 +170,7 @@ cmd_idfy_ns(struct xnvme_cli *cli)
 		goto exit;
 	}
 
-	xnvme_spec_znd_idfy_ns_pr(idfy, XNVME_PR_DEF);
+	xnvme_spec_zns_identify_namespace_pr(idfy, NULL);
 
 	if (cli->args.data_output) {
 		xnvme_cli_pinf("Dumping to: '%s'", cli->args.data_output);
@@ -249,7 +254,7 @@ cmd_changes(struct xnvme_cli *cli)
 		goto exit;
 	}
 
-	xnvme_spec_znd_log_changes_pr(changes, XNVME_PR_DEF);
+	xnvme_spec_zns_log_changed_zone_list_pr(changes, NULL);
 	err = 0;
 
 exit:
@@ -307,7 +312,11 @@ cmd_errors(struct xnvme_cli *cli)
 	}
 
 	xnvme_cli_pinf("Error-Information-Log has %zu valid entries", nvalid);
-	xnvme_spec_log_erri_pr(log, log_nentries, XNVME_PR_DEF);
+	printf("error_information_log_entry:\n");
+	for (size_t i = 0; i < log_nentries; ++i) {
+		printf("  - ");
+		xnvme_spec_base_error_information_log_entry_fpr(stdout, &log[i], &g_entry);
+	}
 
 exit:
 	xnvme_buf_free(cli->args.dev, log);

@@ -4,6 +4,7 @@
 
 #include <errno.h>
 #include <libxnvme.h>
+#include <libxnvme_spec_zns_pp.h>
 
 #define DEFAULT_QD 8
 
@@ -104,7 +105,7 @@ sub_async_read(struct xnvme_cli *cli)
 	xnvme_queue_set_cb(queue, cb_pool, &cb_args);
 
 	xnvme_cli_pinf("Read uri: '%s', qd: %d", cli->args.uri, qd);
-	xnvme_spec_znd_descr_pr(&zone, XNVME_PR_DEF);
+	xnvme_spec_zns_zone_descriptor_pr(&zone, NULL);
 
 	xnvme_cli_timer_start(cli);
 
@@ -261,7 +262,7 @@ sub_async_write(struct xnvme_cli *cli)
 	xnvme_queue_set_cb(queue, cb_pool, &cb_args);
 
 	xnvme_cli_pinf("Writed uri: '%s', qd: %d", cli->args.uri, qd);
-	xnvme_spec_znd_descr_pr(&zone, XNVME_PR_DEF);
+	xnvme_spec_zns_zone_descriptor_pr(&zone, NULL);
 
 	xnvme_cli_timer_start(cli);
 
@@ -413,7 +414,7 @@ sub_async_append(struct xnvme_cli *cli)
 	xnvme_queue_set_cb(queue, cb_pool, &cb_args);
 
 	xnvme_cli_pinf("Append uri: '%s', qd: %d", cli->args.uri, qd);
-	xnvme_spec_znd_descr_pr(&zone, XNVME_PR_DEF);
+	xnvme_spec_zns_zone_descriptor_pr(&zone, NULL);
 
 	xnvme_cli_timer_start(cli);
 

@@ -171,12 +171,13 @@ def oncs(cijoe, uri, be_opts):
     err, state = cijoe.run(f"xnvme test adm idfy-ctrlr {uri} --be {be_opts['be']}")
     assert not err, f"idfy-ctrlr failed, so ONCS is unknown: {state.output()}"
 
-    flags = re.findall(r"^\s+(dsm|write_zeroes): (\d+)$", state.output(), re.MULTILINE)
-    found = {name: bool(int(value)) for name, value in flags}
-    missing = [name for name in ("dsm", "write_zeroes") if name not in found]
-    assert not missing, f"idfy-ctrlr output lacks the ONCS line(s) {missing}"
+    # ONCS prints as a flow mapping of its fields, NVMDSMSV and NVMWZSV among them
+    flags = re.findall(r"\b(nvmdsmsv|nvmwzsv): (0x[0-9a-f]+)\b", state.output())
+    found = {name: bool(int(value, 16)) for name, value in flags}
+    missing = [name for name in ("nvmdsmsv", "nvmwzsv") if name not in found]
+    assert not missing, f"idfy-ctrlr output lacks the ONCS field(s) {missing}"
 
-    return found["dsm"], found["write_zeroes"]
+    return found["nvmdsmsv"], found["nvmwzsv"]
 
 
 def require_mkfs_xfs(cijoe):
