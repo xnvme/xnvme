@@ -130,6 +130,7 @@ tests = {
     ['fs-masks', ['fs-masks']],
     ['pif-reftag', ['pif-reftag']],
     ['cp-slm-pp', ['cp-slm-pp']],
+    ['base-zns-pp', ['base-zns-pp']],
   ],
   'threads.c': [
     ['reopen', ['reopen', '1GB', '--count', '5']],

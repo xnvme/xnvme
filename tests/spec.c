@@ -7,8 +7,17 @@
 #include <stddef.h>
 #include <string.h>
 #include <libxnvme.h>
+#include <libxnvme_spec_base_pp.h>
+#include <libxnvme_spec_boot_pp.h>
 #include <libxnvme_spec_cp_pp.h>
+#include <libxnvme_spec_kv_pp.h>
+#include <libxnvme_spec_mi_pp.h>
+#include <libxnvme_spec_nvm_pp.h>
+#include <libxnvme_spec_pcie_pp.h>
+#include <libxnvme_spec_rdma_pp.h>
 #include <libxnvme_spec_slm_pp.h>
+#include <libxnvme_spec_tcp_pp.h>
+#include <libxnvme_spec_zns_pp.h>
 
 /**
  * The masks of each field of bits fit the field, which the structure must still
@@ -487,6 +496,137 @@ sub_cp_slm_pp(struct xnvme_cli *XNVME_UNUSED(cli))
 	return err ? -EINVAL : 0;
 }
 
+static int
+pr_idfy_ctrlr(FILE *stream, const void *data, size_t XNVME_UNUSED(nbytes))
+{
+	return xnvme_spec_base_identify_controller_fpr(stream, data, NULL);
+}
+
+static int
+pr_ruhu(FILE *stream, const void *data, size_t nbytes)
+{
+	return xnvme_spec_base_log_reclaim_unit_handle_usage_fpr(stream, data, nbytes, NULL);
+}
+
+static int
+pr_fdp_config(FILE *stream, const void *data, size_t nbytes)
+{
+	return xnvme_spec_base_log_fdp_configurations_fpr(stream, data, nbytes, NULL);
+}
+
+static int
+pr_nid(FILE *stream, const void *data, size_t nbytes)
+{
+	return xnvme_spec_base_namespace_identification_descriptor_fpr(stream, data, nbytes, NULL);
+}
+
+static int
+pr_zone(FILE *stream, const void *data, size_t XNVME_UNUSED(nbytes))
+{
+	return xnvme_spec_zns_zone_descriptor_fpr(stream, data, NULL);
+}
+
+/**
+ * Print structures of the Base and Zoned Namespace specifications, written byte by byte at the
+ * offsets of their figures, with the printers that yace emits into the printer header of each
+ * spec header, which print a field of text as a string; all the printer headers are included
+ */
+static int
+sub_spec_pp(struct xnvme_cli *XNVME_UNUSED(cli))
+{
+	uint8_t buf[4096];
+	int err = 0;
+
+	// Base 2.4, Figure 339: VID, SN, MN, FR, and ONCS with DSM and Write Zeroes
+	memset(buf, 0, sizeof(buf));
+	put_le(buf, 0, 0x144d, 2);
+	memcpy(&buf[4], "S123                ", 20);
+	memcpy(&buf[24], "Model", 5);
+	memcpy(&buf[64], "FW1", 3);
+	put_le(buf, 520, 0x4 | 0x8, 2);
+	err |= printed_has(pr_idfy_ctrlr, buf, sizeof(buf),
+			   (const char *[]){"xnvme_spec_base_identify_controller:\n",
+					    "  vid: 5197\n", "  sn: \"S123                \"\n",
+					    "  mn: \"Model\"\n", "  fr: \"FW1\"\n",
+					    "  oncs: {val: 0xc,", " nvmdsmsv: 0x1, nvmwzsv: 0x1,",
+					    NULL},
+			   g_no_rsvd, "the Identify Controller");
+
+	// Base 2.4, Figures 298 and 299: two Reclaim Unit Handle Usage Descriptors
+	memset(buf, 0, sizeof(buf));
+	put_le(buf, 0, 2, 2);
+	put_le(buf, 8, 1, 1);
+	put_le(buf, 16, 2, 1);
+	err |= printed_has(
+		pr_ruhu, buf, 24,
+		(const char *[]){"  nruh: 2\n",
+				 "  reclaim_unit_handle_usage_descriptor: [{\"ruha\": 1},"
+				 " {\"ruha\": 2}]\n",
+				 NULL},
+		g_no_rsvd, "the Reclaim Unit Handle Usage");
+	err |= printed_has(
+		pr_ruhu, buf, 16,
+		(const char *[]){"  reclaim_unit_handle_usage_descriptor: [{\"ruha\": 1}]\n",
+				 NULL},
+		(const char *[]){"\"ruha\": 2", "rsvd", NULL},
+		"the Reclaim Unit Handle Usage read in part");
+
+	// Base 2.4, Figures 293 to 295: two FDP Configuration Descriptors, as long as their DSZE,
+	// the first with 8 Vendor Specific bytes after its Reclaim Unit Handle Descriptor
+	memset(buf, 0, sizeof(buf));
+	put_le(buf, 0, 1, 2);
+	put_le(buf, 4, 16 + 76 + 68, 4);
+	put_le(buf, 16, 76, 2);
+	put_le(buf, 16 + 3, 8, 1);
+	put_le(buf, 16 + 4, 3, 4);
+	put_le(buf, 16 + 8, 1, 2);
+	put_le(buf, 16 + 64, 0x1, 1);
+	memset(&buf[16 + 68], 0xff, 8);
+	put_le(buf, 92, 68, 2);
+	put_le(buf, 92 + 4, 5, 4);
+	put_le(buf, 92 + 8, 1, 2);
+	put_le(buf, 92 + 64, 0x2, 1);
+	err |= printed_has(pr_fdp_config, buf, 16 + 76 + 68,
+			   (const char *[]){"  numfdpc: 1\n", "\"dsze\": 76,", "\"nrg\": 3,",
+					    "\"ruht\": 1", "\"dsze\": 68,", "\"nrg\": 5,",
+					    "\"ruht\": 2", NULL},
+			   g_no_rsvd, "the FDP Configurations");
+	err |= printed_has(pr_fdp_config, buf, 16 + 76, (const char *[]){"\"dsze\": 76,", NULL},
+			   (const char *[]){"\"dsze\": 68,", "rsvd", NULL},
+			   "the FDP Configurations read in part");
+
+	// Base 2.4, Figure 342: a Namespace Identification Descriptor of a UUID, NIDL 16
+	memset(buf, 0, sizeof(buf));
+	put_le(buf, 0, 0x3, 1);
+	put_le(buf, 1, 16, 1);
+	for (int i = 0; i < 16; ++i) {
+		put_le(buf, 4 + i, 0xa0 + i, 1);
+	}
+	put_le(buf, 4 + 16, 0xee, 1);
+	err |= printed_has(
+		pr_nid, buf, 4 + 16 + 4,
+		(const char *[]){"  nidt: 3\n", "  nidl: 16\n",
+				 "  namespace_identifier: [160, 161, 162, 163, 164, 165, "
+				 "166, 167, 168, 169, 170, 171, 172, 173, 174, 175]\n",
+				 NULL},
+		(const char *[]){"238", "rsvd", NULL}, "the Namespace Identification Descriptor");
+
+	// Zoned Namespace 1.5, Figure 38: a sequential write required zone, implicitly opened
+	memset(buf, 0, sizeof(buf));
+	put_le(buf, 0, 0x2, 1);
+	put_le(buf, 1, 0x2 << 4, 1);
+	put_le(buf, 8, 4096, 8);
+	put_le(buf, 16, 8192, 8);
+	put_le(buf, 24, 8200, 8);
+	err |= printed_has(pr_zone, buf, 64,
+			   (const char *[]){"  ztattr: {val: 0x2, zt: 0x2}\n",
+					    "  zsattr: {val: 0x20, zs: 0x2}\n", "  zcap: 4096\n",
+					    "  zslba: 8192\n", "  wp: 8200\n", NULL},
+			   g_no_rsvd, "the Zone Descriptor");
+
+	return err ? -EINVAL : 0;
+}
+
 static struct xnvme_cli_sub g_subs[] = {
 	{
 		"idfy-offsets",
@@ -548,6 +688,16 @@ static struct xnvme_cli_sub g_subs[] = {
 		"Print Computational Programs and Subsystem Local Memory identify data and log "
 		"pages, written at the offsets of their figures, and compare the output",
 		sub_cp_slm_pp,
+		{
+			{XNVME_CLI_OPT_NONE, XNVME_CLI_LOPT},
+		},
+	},
+	{
+		"base-zns-pp",
+		"Print Base and ZNS structures of known bytes",
+		"Print Base and Zoned Namespace identify data, log pages and zone descriptors, "
+		"written at the offsets of their figures, and compare the output",
+		sub_spec_pp,
 		{
 			{XNVME_CLI_OPT_NONE, XNVME_CLI_LOPT},
 		},

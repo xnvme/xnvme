@@ -96,14 +96,14 @@ The options of the generator, each given as
 Generate the pretty-printers
 ----------------------------
 
-yace emits the pretty-printers of the Computational Programs and Subsystem
-Local Memory headers into a header of their own, as static inline functions,
-so that libxnvme holds none of them. One run for each header, from the root of
-the repository, after the headers are in ``include/``:
+yace emits the pretty-printers of each spec header into a header of their own,
+as static inline functions, so that libxnvme holds none of them. One run for
+each header, from the root of the repository, after the headers are in
+``include/``:
 
 .. code-block:: bash
 
-   for doc in cp slm; do
+   for doc in base boot cp kv mi nvm pcie rdma slm tcp zns; do
      printf '%s\n' "name: xnvme_spec_$doc" "prefix: xnvme_spec_$doc" \
        "author: Samsung Electronics Co., Ltd" "license: BSD-3-Clause" \
        > /tmp/spec_$doc.yaml
@@ -114,14 +114,15 @@ the repository, after the headers are in ``include/``:
        --output /tmp/spec_pp_$doc
    done
 
-yace writes ``libxnvme_spec_cp_pp.h`` to ``/tmp/spec_pp_cp/capi_pp``, and
-``libxnvme_spec_slm_pp.h`` to ``/tmp/spec_pp_slm/capi_pp``. yace builds and runs
-a check of the printers in each run, and fails the run when the check fails.
-With ``capi_pp.project``, the printers of both headers take a pointer to
-``struct xnvme_spec_pr_opts``, which the first of the headers that a program
-includes defines. The printer of a structure that ends in counted entries also takes
-the number of bytes of the structure with its entries, and prints the entries
-that the count gives and the bytes hold.
+yace writes the printers of ``libxnvme_spec_cp.h`` to
+``/tmp/spec_pp_cp/capi_pp/libxnvme_spec_cp_pp.h``, and those of the other
+headers likewise. yace builds and runs a check of the printers in each run,
+and fails the run when the check fails. With ``capi_pp.project``, the printers
+of all the headers take a pointer to ``struct xnvme_spec_pr_opts``, which the
+first of the headers that a program includes defines. The printer of a
+structure that ends in counted entries also takes the number of bytes of the
+structure with its entries, and prints the entries that the count gives and
+the bytes hold.
 
 Review the headers
 ------------------
