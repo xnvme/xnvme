@@ -84,6 +84,18 @@ reserved regions.
     device goes on using the page the child now has. A process that forks
     while memory is registered should map it `MAP_SHARED`, or mark it
     `MADV_DONTFORK`.
+  - A dma-buf is registered with `xnvme_buf_register_dmabuf()` and
+    unregistered with `xnvme_buf_unregister()`. Host memory and a dma-buf
+    registered at overlapping addresses fail with `EBUSY`. The first
+    registration of a dma-buf reserves the translation table of all
+    dma-bufs: one 8-byte entry per 4 KiB of the address space, 256 GiB at the
+    default width of 47 bits. The reservation is `MAP_NORESERVE` and
+    demand-paged, but with `ulimit -v` below it, or with
+    `vm.overcommit_memory=2`, the registration fails with `ENOMEM`.
+    `XNVME_UPCIE_VA_BITS` sets the width of every translation table of the
+    backend, the heap's included, not only this one. A width below 47 works
+    only where every address registered, and without an IOMMU the heap, lies
+    below 2^width, which memory from `mmap()` without an address does not.
 
   `xnvme_buf_get_alignment()` reports the alignment for the case at hand, and
   `ENOSYS` where registering is not possible.

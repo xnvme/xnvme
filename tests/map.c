@@ -517,34 +517,87 @@ test_register_packed_async(struct xnvme_cli *cli)
 	return register_packed(cli, read_lbas_queued);
 }
 
+enum mptr_path {
+	MPTR_SYNC,
+	MPTR_SYNC_IOV,
+	MPTR_QUEUE,
+	MPTR_QUEUE_IOV,
+	MPTR_NPATHS,
+};
+
+static const char *g_mptr_path_names[MPTR_NPATHS] = {"sync", "sync iovec", "queue", "queue iovec"};
+
 /**
- * Write one LBA carrying the given metadata buffer
+ * Write one LBA carrying the given metadata buffer, on the given path
  *
  * @return 0 where the controller accepted it, negative errno where the write
  * was refused, whether by the backend or by the controller.
  */
 static int
-mptr_write(struct xnvme_dev *dev, void *mbuf)
+mptr_write(struct xnvme_dev *dev, enum mptr_path path, void *mbuf, size_t mbuf_nbytes)
 {
 	const struct xnvme_geo *geo = xnvme_dev_get_geo(dev);
-	struct xnvme_cmd_ctx ctx = {0};
+	struct xnvme_cmd_ctx sync_ctx = {0};
+	struct xnvme_cmd_ctx *ctx = &sync_ctx;
+	struct xnvme_queue *queue = NULL;
+	struct read_done done = {0};
+	struct iovec dvec;
 	void *dbuf;
 	int err;
 
-	xnvme_dev_get_cmd_ctx(dev, &ctx);
-
 	dbuf = xnvme_buf_alloc(dev, geo->lba_nbytes);
 	if (!dbuf) {
-		xnvme_cli_perr("xnvme_buf_alloc()", -errno);
-		return -errno;
+		err = -errno;
+		xnvme_cli_perr("xnvme_buf_alloc()", err);
+		return err;
 	}
 	memset(dbuf, 0, geo->lba_nbytes);
+	dvec.iov_base = dbuf;
+	dvec.iov_len = geo->lba_nbytes;
 
-	err = xnvme_nvm_write(&ctx, xnvme_dev_get_nsid(dev), 0x0, 0, dbuf, mbuf);
-	if (!err && xnvme_cmd_ctx_cpl_status(&ctx)) {
+	if ((path == MPTR_QUEUE) || (path == MPTR_QUEUE_IOV)) {
+		err = xnvme_queue_init(dev, 2, 0, &queue);
+		if (err) {
+			xnvme_cli_perr("xnvme_queue_init()", err);
+			goto exit;
+		}
+		ctx = xnvme_queue_get_cmd_ctx(queue);
+		if (!ctx) {
+			err = -ENOMEM;
+			goto exit;
+		}
+		xnvme_cmd_ctx_set_cb(ctx, on_read, &done);
+	} else {
+		xnvme_dev_get_cmd_ctx(dev, ctx);
+	}
+	ctx->cmd.common.opcode = XNVME_SPEC_NVM_OPC_WRITE;
+	ctx->cmd.common.nsid = xnvme_dev_get_nsid(dev);
+	ctx->cmd.nvm.slba = 0;
+	ctx->cmd.nvm.nlb = 0;
+
+	if ((path == MPTR_SYNC_IOV) || (path == MPTR_QUEUE_IOV)) {
+		err = xnvme_cmd_pass_iov(ctx, &dvec, 1, geo->lba_nbytes, mbuf, mbuf_nbytes);
+	} else {
+		err = xnvme_cmd_pass(ctx, dbuf, geo->lba_nbytes, mbuf, mbuf_nbytes);
+	}
+
+	if (queue) {
+		if (err) {
+			xnvme_queue_put_cmd_ctx(queue, ctx);
+			goto exit;
+		}
+		err = xnvme_queue_drain(queue);
+		if (err >= 0) {
+			err = done.done ? done.err : -EIO;
+		}
+	} else if (!err && xnvme_cmd_ctx_cpl_status(ctx)) {
 		err = -EIO;
 	}
 
+exit:
+	if (queue) {
+		xnvme_queue_term(queue);
+	}
 	xnvme_buf_free(dev, dbuf);
 
 	return err;
@@ -560,9 +613,11 @@ mptr_write(struct xnvme_dev *dev, void *mbuf)
  * Writes rather than reads on purpose: without the check a write has the
  * controller read address zero where a read has it write there.
  *
- * The registered buffer goes first as a control. A refusal on its own says
- * nothing, since a namespace carrying no metadata refuses such a write whatever
- * buffer it is given, on any backend.
+ * The registered buffer goes first as a control, on each of the sync and queue
+ * paths with a buffer and with a vector. A refusal on its own says nothing,
+ * since a namespace carrying no metadata refuses such a write whatever buffer
+ * it is given, on any backend; a path that refuses the registered buffer too
+ * is not checked.
  */
 static int
 test_mptr_registration(struct xnvme_cli *cli)
@@ -570,8 +625,9 @@ test_mptr_registration(struct xnvme_cli *cli)
 	struct xnvme_dev *dev = cli->args.dev;
 	const struct xnvme_geo *geo = xnvme_dev_get_geo(dev);
 	size_t mbuf_nbytes = geo->nbytes_oob ? geo->nbytes_oob : 4096;
+	int accepted[MPTR_NPATHS] = {0};
+	int rc = 0, err;
 	void *mbuf;
-	int err;
 
 	mbuf = xnvme_buf_alloc(dev, mbuf_nbytes);
 	if (!mbuf) {
@@ -579,11 +635,13 @@ test_mptr_registration(struct xnvme_cli *cli)
 		return -errno;
 	}
 
-	err = mptr_write(dev, mbuf);
+	for (int path = 0; path < MPTR_NPATHS; ++path) {
+		accepted[path] = !mptr_write(dev, path, mbuf, mbuf_nbytes);
+	}
 	xnvme_buf_free(dev, mbuf);
 
-	if (err) {
-		xnvme_cli_pinf("INCONCLUSIVE: refused with a registered mbuf too, err(%d)", err);
+	if (!accepted[MPTR_SYNC]) {
+		xnvme_cli_pinf("INCONCLUSIVE: refused with a registered mbuf too");
 		xnvme_cli_pinf("the namespace reports nbytes_oob(%u); with none, a write "
 			       "carrying an mptr is refused whatever the buffer is",
 			       geo->nbytes_oob);
@@ -598,17 +656,25 @@ test_mptr_registration(struct xnvme_cli *cli)
 		return -errno;
 	}
 
-	err = mptr_write(dev, mbuf);
+	for (int path = 0; path < MPTR_NPATHS; ++path) {
+		if (!accepted[path]) {
+			xnvme_cli_pinf("SKIPPED: the %s path refused the registered mbuf too",
+				       g_mptr_path_names[path]);
+			continue;
+		}
+		err = mptr_write(dev, path, mbuf, mbuf_nbytes);
+		if (!err) {
+			xnvme_cli_pinf("FAILED: the %s path accepted an unregistered mbuf",
+				       g_mptr_path_names[path]);
+			rc = -EIO;
+			continue;
+		}
+		xnvme_cli_pinf("LGTM: the %s path refused an unregistered mbuf, err(%d)",
+			       g_mptr_path_names[path], err);
+	}
 	free(mbuf);
 
-	if (!err) {
-		xnvme_cli_pinf("FAILED: the command was accepted with an unregistered mbuf");
-		return -EIO;
-	}
-
-	xnvme_cli_pinf("LGTM: accepted with a registered mbuf, refused with err(%d)", err);
-
-	return 0;
+	return rc;
 }
 
 #ifdef XNVME_HIP_ENABLED

@@ -63,7 +63,8 @@ struct xnvme_buf_reg {
 	const void *owner; ///< What the range is registered with, such as an IOMMU context
 	void *vaddr;
 	size_t nbytes;
-	uint64_t priv; ///< For the backend, such as a handle to unregister by
+	uint64_t priv;  ///< For the backend, such as a handle to unregister by
+	uint64_t ident; ///< For a dma-buf, the inode number of its file; 0 for other memory
 	uint32_t refs;
 	struct xnvme_buf_reg *next;
 };
