@@ -107,6 +107,7 @@ struct xnvme_be_upcie_rte_cdev {
 	struct iommufd iommufd;
 	int iommufd_alive; ///< Whether the iommufd handle is open
 	int ioas_alive;    ///< Whether an IOAS is allocated on it
+	int noiommu;       ///< Whether the controllers have no IOMMU and take physical addresses
 };
 
 /** VFIO_TYPE1 mode: one legacy container, the first controller sets the iommu */

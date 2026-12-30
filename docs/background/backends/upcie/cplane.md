@@ -227,6 +227,13 @@ Under the arrangement this replaced, a server stuck in a poll loop blocked
 nobody, because those were reads of shared memory. That is the price of having
 one place where a policy could be applied and of a record that needs no lock.
 
+### Controllers without an IOMMU
+
+A controller on a `noiommu-vfioN` entry takes physical addresses, and the heap
+description carries them only under `uio_pci_generic`. Elsewhere it carries the
+IOVA of the heap, which such a controller would take for a physical address, so
+the server refuses to start for it.
+
 ### GPU clients
 
 A GPU client registers its own device memory and the server describes it to the

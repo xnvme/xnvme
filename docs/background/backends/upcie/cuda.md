@@ -190,9 +190,11 @@ supersedes the `udmabuf-import` package that carried the patched version.
 ## Enforcing IOMMU
 
 Under `uio_pci_generic` the controller consumes physical addresses and the
-registry hands it those. Under `vfio-pci` an IOMMU translates, so every address
-it sees is an IOVA. Device memory cannot get one the way host memory does,
-since `IOMMU_IOAS_MAP_FILE` rejects the dma-bufs the CUDA driver exports.
+registry hands it those. So does a controller on a `noiommu-vfioN` entry, which
+has no IOMMU (see {ref}`sec-backends-upcie-attachment`). Otherwise, under
+`vfio-pci` an IOMMU translates, so every address it sees is an IOVA. Device
+memory cannot get one the way host memory does, since `IOMMU_IOAS_MAP_FILE`
+rejects the dma-bufs the CUDA driver exports.
 
 Where the controller is on `vfio-cdev`, `iommufd` is asked first, since it would
 map the heap once for the whole process and need no out-of-tree module. Current

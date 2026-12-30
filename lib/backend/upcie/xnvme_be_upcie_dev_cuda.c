@@ -355,12 +355,44 @@ _cuda_ctx_init(CUdevice cu_dev)
 	return 0;
 }
 
+/**
+ * Allocate the device heap and map it through iommufd, for controllers without an IOMMU
+ *
+ * They take physical addresses, which iommufd reports where IOMMU_IOAS_MAP_FILE accepts the
+ * dma-buf that the CUDA driver exports. Mainline refuses it.
+ *
+ * @return On success, 0 is returned. On error, negative errno is returned and no heap is left.
+ */
+static int
+_cuda_heap_alloc_and_map_noiommu(size_t heap_size)
+{
+	struct xnvme_be_upcie_cuda_rte *rte = &g_upcie_cuda_rte;
+	int err;
+
+	err = cudamem_heap_alloc(&rte->cuda_heap, heap_size, &rte->cuda_config);
+	if (err) {
+		XNVME_DEBUG("FAILED: cudamem_heap_alloc(); err(%d)", err);
+		return err;
+	}
+
+	err = dmamem_from_cuda_noiommu(&rte->dmem, &rte->cuda_heap, xnvme_be_upcie_va_bits(),
+				       &g_upcie_rte.cdev.iommufd, &rte->noiommu);
+	if (err) {
+		XNVME_DEBUG("FAILED: dmamem_from_cuda_noiommu(); err(%d)", err);
+		cudamem_heap_term(&rte->cuda_heap);
+		return err;
+	}
+
+	return 0;
+}
+
 static int
 _cuda_rte_init(size_t heap_size, uint32_t gpu_id, struct xnvme_be_upcie_ctrlr *ctrlr,
 	       const char *bdf)
 {
 	struct xnvme_be_upcie_cuda_ctrlr *slot;
 	CUdevice cu_dev;
+	int noiommu_mapped = 0;
 	int err;
 
 	slot = _cuda_ctrlr_slot(ctrlr);
@@ -411,16 +443,24 @@ _cuda_rte_init(size_t heap_size, uint32_t gpu_id, struct xnvme_be_upcie_ctrlr *c
 		     g_upcie_cuda_rte.cuda_config.device_pagesize) *
 		    g_upcie_cuda_rte.cuda_config.device_pagesize;
 
-	err = cudamem_heap_init(&g_upcie_cuda_rte.cuda_heap, heap_size,
-				&g_upcie_cuda_rte.cuda_config);
-	if (err) {
-		XNVME_DEBUG("FAILED: cudamem_heap_init(); err(%d)", err);
-		_cuda_ctrlr_term(slot);
-		_cuda_ctx_term();
-		return err;
+	if (!g_upcie_rte.connection.alive && g_upcie_rte.cdev.noiommu) {
+		noiommu_mapped = !_cuda_heap_alloc_and_map_noiommu(heap_size);
+	}
+	/* Also the fallback where the kernel refuses to map the dma-buf */
+	if (!noiommu_mapped) {
+		err = cudamem_heap_init(&g_upcie_cuda_rte.cuda_heap, heap_size,
+					&g_upcie_cuda_rte.cuda_config);
+		if (err) {
+			XNVME_DEBUG("FAILED: cudamem_heap_init(); err(%d)", err);
+			_cuda_ctrlr_term(slot);
+			_cuda_ctx_term();
+			return err;
+		}
 	}
 
-	if (g_upcie_rte.connection.alive) {
+	if (noiommu_mapped) {
+		g_upcie_cuda_rte.dmem_is_shared = 1;
+	} else if (g_upcie_rte.connection.alive) {
 		const struct hostmem_shared_desc *desc = NULL;
 
 		err = xnvme_be_upcie_cplane_register_client_mem(
