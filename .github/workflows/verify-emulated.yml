@@ -65,13 +65,13 @@ jobs:
     # mid-test, dropping device writes. How much is free there differs between
     # runners, so the runner's unused tooling is trimmed first, until 50 GiB are.
     - name: Make room on the runner for the guests and their disk images
-      if: matrix.os == 'debian' || matrix.os == 'freebsd'
+      if: matrix.os == 'debian' || matrix.os == 'freebsd' || matrix.os == 'ubuntu'
       uses: refenv/gha-trim-runner@v1
       with:
         need-gib: 50
 
     - name: Stage artifacts on /mnt
-      if: matrix.os == 'debian' || matrix.os == 'freebsd'
+      if: matrix.os == 'debian' || matrix.os == 'freebsd' || matrix.os == 'ubuntu'
       run: |
         mkdir -p /mnt/system_imaging /mnt/guests
         ln -s /mnt/system_imaging "$HOME/system_imaging"
@@ -116,7 +116,7 @@ jobs:
         dmesg 2>/dev/null | grep -iE "out of memory|oom-kill|killed process" | tail -n 20 || true
 
     - name: Collect guest serial console
-      if: always() && (matrix.os == 'debian' || matrix.os == 'freebsd')
+      if: always() && (matrix.os == 'debian' || matrix.os == 'freebsd' || matrix.os == 'ubuntu')
       run: |
         dst="cijoe/${{ github.job }}-${{ matrix.id }}"
         serial="$HOME/guests/${{ matrix.guest_dir }}/serial.output"

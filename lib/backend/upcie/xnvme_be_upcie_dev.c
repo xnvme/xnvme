@@ -161,7 +161,9 @@ _dmamem_from_memfd_at_host_base(struct dmamem *XNVME_UNUSED(dmem),
  * At an IOVA equal to its address, so memory mapped later at its own address translates alike
  *
  * Where the IOMMU cannot hold that address, or XNVME_UPCIE_HOST_IOVA_BASE says otherwise, at the
- * host IOVA base, and then nothing can be registered.
+ * host IOVA base, and then nothing can be registered. Mapping at any address succeeds in an IOAS
+ * with no device attached, so for an address the IOMMU cannot hold, the attach of the first
+ * controller fails; see _rte_vfio_cdev_heap_to_host_base().
  */
 static int
 _dmamem_from_memfd_heap(struct dmamem *dmem, struct iommufd *iommufd, size_t heap_size,
@@ -375,6 +377,43 @@ _rte_init_vfio_cdev(size_t heap_size)
 				      hugepgsz);
 	if (err) {
 		XNVME_DEBUG("FAILED: _dmamem_from_memfd_heap(); err(%d)", err);
+		return err;
+	}
+	g_upcie_rte.mem.dmem_alive = 1;
+
+	err = dmamem_heap_init(&g_upcie_rte.mem.heap, &g_upcie_rte.mem.dmem, 4096);
+	if (err) {
+		XNVME_DEBUG("FAILED: dmamem_heap_init(); err(%d)", err);
+		return err;
+	}
+	g_upcie_rte.mem.heap_alive = 1;
+
+	return 0;
+}
+
+/**
+ * Move the heap of VFIO_CDEV mode from its address to the host IOVA base
+ *
+ * Mapping at any IOVA succeeds in an IOAS with no device attached, so for a heap at an address the
+ * IOMMU cannot translate, such as one above 2^39 on an IOMMU with 39 address bits, the attach of
+ * the first controller returns -EADDRINUSE. Nothing is allocated from the heap until a
+ * controller is open, so the heap is mapped again at the host IOVA base.
+ */
+static int
+_rte_vfio_cdev_heap_to_host_base(void)
+{
+	const size_t heap_size = g_upcie_rte.mem.dmem.size;
+	int err;
+
+	dmamem_heap_term(&g_upcie_rte.mem.heap);
+	g_upcie_rte.mem.heap_alive = 0;
+	dmamem_destroy(&g_upcie_rte.mem.dmem);
+	g_upcie_rte.mem.dmem_alive = 0;
+
+	err = _dmamem_from_memfd_at_host_base(&g_upcie_rte.mem.dmem, &g_upcie_rte.cdev.iommufd,
+					      heap_size, 2ULL * 1024 * 1024);
+	if (err) {
+		XNVME_DEBUG("FAILED: _dmamem_from_memfd_at_host_base(); err(%d)", err);
 		return err;
 	}
 	g_upcie_rte.mem.dmem_alive = 1;
@@ -744,6 +783,23 @@ xnvme_be_upcie_ctrlr_init(struct xnvme_dev *dev)
 		err = nvme_controller_open_dmamem_vfio(ctrlr->ctrl, &ctrlr->attach.vfio,
 						       &g_upcie_rte.cdev.iommufd,
 						       &g_upcie_rte.mem.heap, cdev_path);
+		if ((err == -EADDRINUSE) && !g_ctrlr_count &&
+		    (g_upcie_rte.mem.dmem.base_iova == (uint64_t)g_upcie_rte.mem.dmem.base_va)) {
+			XNVME_DEBUG("INFO: -EADDRINUSE for the heap at its address; "
+				    "mapping it at the host IOVA base");
+			err = _rte_vfio_cdev_heap_to_host_base();
+			if (!err) {
+				err = nvme_controller_open_dmamem_vfio(
+					ctrlr->ctrl, &ctrlr->attach.vfio,
+					&g_upcie_rte.cdev.iommufd, &g_upcie_rte.mem.heap,
+					cdev_path);
+			}
+		} else if ((err == -EADDRINUSE) && g_ctrlr_count &&
+			   (g_upcie_rte.mem.dmem.base_iova ==
+			    (uint64_t)g_upcie_rte.mem.dmem.base_va)) {
+			XNVME_DEBUG("INFO: -EADDRINUSE for the heap at its address, and another "
+				    "controller uses it there; set XNVME_UPCIE_HOST_IOVA_BASE");
+		}
 		break;
 	case XNVME_BE_UPCIE_MODE_UIO_LUT:
 		err = nvme_controller_open_dmamem_uio(ctrlr->ctrl, &ctrlr->attach.uio,
