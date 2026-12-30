@@ -189,6 +189,47 @@ def test_verify_gpu_metadata(cijoe, device, be_opts, cli_args):
     assert "in a buffer of its own" in output, "the namespace has no separate metadata"
 
 
+@xnvme_parametrize(labels=["pcie"], opts=["be"])
+@pytest.mark.parametrize("qdepth", [32, 64])
+def test_cuda_run_randread(cijoe, device, be_opts, cli_args, qdepth):
+    """A CUDA kernel keeps reads in flight on GPU-resident queues, and none fails;
+    at --qdepth 64 the kernel submits and reaps in two groups of 32"""
+
+    if be_opts["be"] != "upcie-cuda":
+        pytest.skip(reason="cuda-run drives GPU-resident queues of upcie-cuda")
+
+    homi_id = get_homi_id()
+    homi_arg = f"--homi-id {homi_id}" if homi_id else ""
+
+    err, state = cijoe.run(
+        f"xnvme perf cuda-run --iopattern randread --qdepth {qdepth} --iosize 4096"
+        f" --runtime 3 {homi_arg} {device['uri']}"
+    )
+    assert not err, state.output()
+
+    total = [line.split() for line in state.output().splitlines() if "Total:" in line]
+    assert total, state.output()
+    assert float(total[-1][1]) > 0 and int(total[-1][3]) == 0, state.output()
+
+
+@xnvme_parametrize(labels=["pcie", "nvm"], opts=["be"])
+def test_cuda_verify(cijoe, device, be_opts, cli_args):
+    """A CUDA kernel writes an LBA-stamped pattern and reads back the same data"""
+
+    if be_opts["be"] != "upcie-cuda":
+        pytest.skip(reason="cuda-verify drives GPU-resident queues of upcie-cuda")
+
+    homi_id = get_homi_id()
+    homi_arg = f"--homi-id {homi_id}" if homi_id else ""
+
+    err, state = cijoe.run(
+        f"xnvme perf cuda-verify --iosize 4096 --qdepth 32 --nqueues 2"
+        f" {homi_arg} {device['uri']}"
+    )
+    assert not err, state.output()
+    assert " 0 mismatches" in state.output(), state.output()
+
+
 @xnvme_parametrize(labels=["pcie", "nvm"], opts=["be"])
 def test_run_qdepth_past_the_pool_is_refused(cijoe, device, be_opts, cli_args):
     """A queue deeper than the 1024 commands uPCIe tracks per queue is refused"""
