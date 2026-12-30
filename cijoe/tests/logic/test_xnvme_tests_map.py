@@ -110,16 +110,7 @@ def test_mem_map_iova_pa(cijoe, device, be_opts, cli_args):
     assert "'xnvme_buf_register()': {errno: -95" in state.output()
 
 
-@xnvme_parametrize(labels=["pcie"], opts=["be"])
-def test_mptr_registration(cijoe, device, be_opts, cli_args):
-    """
-    Metadata memory the backend has no record of is refused, not submitted.
-
-    The subcommand writes with a registered mbuf first and an unregistered one
-    second, reporting itself inconclusive where the namespace has no
-    out-of-band space, since such a namespace refuses either write.
-    """
-
+def _mptr_registration(cijoe, device, be_opts, cli_args, conclusive=False):
     # uPCIe translates through the registry only where the device consumes
     # physical addresses. Behind an IOMMU the address comes from the mapping
     # instead, so there is nothing for an unregistered buffer to fail to
@@ -136,11 +127,35 @@ def test_mptr_registration(cijoe, device, be_opts, cli_args):
             )
 
     err, state = cijoe.run(f"xnvme test map mptr_registration {cli_args}")
-    if "INCONCLUSIVE" in state.output():
+    if conclusive:
+        # Every path must accept the registered mbuf, or the check of that path did not run
+        assert "INCONCLUSIVE" not in state.output(), state.output()
+        assert "SKIPPED:" not in state.output(), state.output()
+    elif "INCONCLUSIVE" in state.output():
         pytest.skip(
             reason="namespace has no out-of-band space; mptr is refused regardless"
         )
     assert not err
+
+
+@xnvme_parametrize(labels=["pcie"], opts=["be"])
+def test_mptr_registration(cijoe, device, be_opts, cli_args):
+    """
+    Metadata memory the backend has no record of is refused, not submitted.
+
+    The subcommand writes with a registered mbuf first and an unregistered one
+    second, reporting itself inconclusive where the namespace has no
+    out-of-band space, since such a namespace refuses either write.
+    """
+
+    _mptr_registration(cijoe, device, be_opts, cli_args)
+
+
+@xnvme_parametrize(labels=["meta_sep"], opts=["be"])
+def test_mptr_registration_meta_sep(cijoe, device, be_opts, cli_args):
+    """test_mptr_registration on a namespace with separate metadata, where it is conclusive"""
+
+    _mptr_registration(cijoe, device, be_opts, cli_args, conclusive=True)
 
 
 @xnvme_parametrize(labels=["pcie"], opts=["be"])

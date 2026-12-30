@@ -16,10 +16,16 @@
 /**
  * Allocate `nbytes` from the heap on a client's behalf, reporting its heap offset
  *
+ * Below 2 MiB it comes from a granule of client payloads, apart from queue memory.
+ *
+ * @param align A power of two the offset is a multiple of; 0 for 64 bytes
+ * @param alloc_nbytes Set to what the allocation took, where not NULL
+ *
  * @return 0 on success, negative errno on error
  */
 int
-xnvme_be_upcie_cplane_serve_buf_alloc(size_t nbytes, uint64_t *offset);
+xnvme_be_upcie_cplane_serve_buf_alloc(size_t nbytes, size_t align, uint64_t *offset,
+				      uint64_t *alloc_nbytes);
 
 /**
  * Free a heap allocation made by xnvme_be_upcie_cplane_serve_buf_alloc()
@@ -35,13 +41,26 @@ struct xnvme_be_upcie_cplane_registration {
 	int attached;
 	int map_fd; ///< -1 where the mode needs none
 	uint64_t map_handle;
-	int region; ///< -1 when there is none
-	int dev;    ///< The device of the range it was made through
+	int region;   ///< -1 when there is none
+	int dev;      ///< The device of the range it was made through
+	int file_map; ///< -1 when IOMMU_IOAS_MAP_FILE did not map it
+
+	/** The server's copy of the description; clients can write the one in the heap */
+	struct hostmem_shared_desc *desc;
 };
 
+/**
+ * Register a dma-buf for the devices to reach
+ *
+ * @param access UPCIE_IPC_DMA_MAP_FLAG_READ and UPCIE_IPC_DMA_MAP_FLAG_WRITE, the access the
+ *               devices get where an IOMMU translates; at least one of them
+ *
+ * @return 0 on success, -EINVAL for an access of neither or of other bits, negative errno on
+ *         error
+ */
 int
 xnvme_be_upcie_cplane_serve_register_mem(int dmabuf_fd, uint64_t nbytes, uint32_t page_size,
-					 const char *bdf,
+					 uint32_t access, const char *bdf,
 					 struct xnvme_be_upcie_cplane_registration *out);
 
 /** Idempotent: `reg` is reset to hold nothing */

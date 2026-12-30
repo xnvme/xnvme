@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 #include <libxnvme.h>
+#include <xnvme_cmd.h>
 #include <xnvme_be.h>
 #include <xnvme_be_nosys.h>
 #ifdef XNVME_BE_UPCIE_ENABLED
@@ -10,6 +11,7 @@
 #include <xnvme_queue.h>
 #include <xnvme_be_upcie.h>
 #include <xnvme_be_upcie_cplane_client.h>
+#include <xnvme_be_upcie_ipc_client.h>
 #include <xnvme_be_state.h>
 
 int
@@ -25,15 +27,13 @@ xnvme_be_upcie_queue_init(struct xnvme_queue *queue, int opts)
 		return -ENOTSUP;
 	}
 
-	if (g_upcie_rte.connection.alive) {
-		err = xnvme_be_upcie_cplane_alloc_qpair(state->ctrlr, &upcie_queue->qpair,
-							queue->base.capacity + 1);
-	} else {
-		err = nvme_controller_create_io_qpair_dmamem(
-			state->ctrlr->ctrl, &upcie_queue->qpair, queue->base.capacity + 1,
-			&g_upcie_rte.mem.heap, &upcie_queue->offsets.sq, &upcie_queue->offsets.cq,
-			&upcie_queue->offsets.prp);
+	/* Only a client of a server creates queues; the process that serves uses its sync pair */
+	if (!g_upcie_rte.connection.alive) {
+		return -ENOTSUP;
 	}
+
+	err = xnvme_be_upcie_cplane_alloc_qpair(state->ctrlr, &upcie_queue->qpair,
+						queue->base.capacity + 1, &upcie_queue->lost_seen);
 	if (err) {
 		XNVME_DEBUG("FAILED: creating a queue of %u; err(%d)", queue->base.capacity + 1,
 			    err);
@@ -49,14 +49,10 @@ xnvme_be_upcie_queue_term(struct xnvme_queue *queue)
 	struct xnvme_queue_upcie *upcie_queue = (void *)queue;
 	struct xnvme_be_upcie_state *state = &xnvme_be_state(queue->base.dev)->upcie_state;
 
-	if (g_upcie_rte.connection.alive) {
-		xnvme_be_upcie_cplane_free_qpair(state->ctrlr, &upcie_queue->qpair);
-	} else {
-		nvme_controller_delete_io_qpair_dmamem(
-			state->ctrlr->ctrl, &upcie_queue->qpair, &g_upcie_rte.mem.heap,
-			upcie_queue->offsets.sq, upcie_queue->offsets.cq,
-			upcie_queue->offsets.prp);
+	if (queue->base.opts & XNVME_QUEUE_EXTERNAL) {
+		return xnvme_be_upcie_queue_term_external(queue);
 	}
+	xnvme_be_upcie_cplane_free_qpair(state->ctrlr, &upcie_queue->qpair);
 
 	return 0;
 }
@@ -120,8 +116,7 @@ xnvme_be_upcie_queue_poke(struct xnvme_queue *queue, uint32_t max)
 		return reaped;
 	}
 
-	return g_upcie_rte.connection.alive ? xnvme_be_upcie_cplane_queue_poke_idle(upcie_queue)
-					    : 0;
+	return xnvme_be_upcie_cplane_queue_poke_idle(upcie_queue);
 }
 
 /**
@@ -181,14 +176,12 @@ xnvme_be_upcie_queue_reap(struct xnvme_queue *queue, struct xnvme_cmd_ctx **comp
 		return 0;
 	}
 
-	return g_upcie_rte.connection.alive ? xnvme_be_upcie_cplane_queue_reap_idle(
-						      upcie_queue, completions, max, ncompleted)
-					    : 0;
+	return xnvme_be_upcie_cplane_queue_reap_idle(upcie_queue, completions, max, ncompleted);
 }
 
 int
 xnvme_be_upcie_async_cmd_io(struct xnvme_cmd_ctx *ctx, void *dbuf, size_t dbuf_nbytes, void *mbuf,
-			    size_t XNVME_UNUSED(mbuf_nbytes))
+			    size_t mbuf_nbytes)
 {
 	struct xnvme_queue_upcie *upcie_queue = (struct xnvme_queue_upcie *)ctx->async.queue;
 	struct xnvme_be_upcie_state *state = &xnvme_be_state(ctx->dev)->upcie_state;
@@ -201,15 +194,17 @@ xnvme_be_upcie_async_cmd_io(struct xnvme_cmd_ctx *ctx, void *dbuf, size_t dbuf_n
 		return -EBUSY;
 	}
 
-	switch (ctx->cmd.common.opcode) {
+	switch (xnvme_cmd_sqe_get_opc(&ctx->cmd)) {
 	case XNVME_SPEC_FS_OPC_READ:
-		ctx->cmd.nvm.slba = ctx->cmd.nvm.slba >> ctx->dev->geo.ssw;
-		ctx->cmd.common.opcode = XNVME_SPEC_NVM_OPC_READ;
+		xnvme_cmd_sqe_set_cdw10_11(&ctx->cmd, xnvme_cmd_sqe_get_cdw10_11(&ctx->cmd) >>
+							      ctx->dev->geo.ssw);
+		xnvme_cmd_sqe_set_opc(&ctx->cmd, XNVME_SPEC_NVM_READ_OPCODE);
 		break;
 
 	case XNVME_SPEC_FS_OPC_WRITE:
-		ctx->cmd.nvm.slba = ctx->cmd.nvm.slba >> ctx->dev->geo.ssw;
-		ctx->cmd.common.opcode = XNVME_SPEC_NVM_OPC_WRITE;
+		xnvme_cmd_sqe_set_cdw10_11(&ctx->cmd, xnvme_cmd_sqe_get_cdw10_11(&ctx->cmd) >>
+							      ctx->dev->geo.ssw);
+		xnvme_cmd_sqe_set_opc(&ctx->cmd, XNVME_SPEC_NVM_WRITE_OPCODE);
 		break;
 	}
 
@@ -223,8 +218,8 @@ xnvme_be_upcie_async_cmd_io(struct xnvme_cmd_ctx *ctx, void *dbuf, size_t dbuf_n
 	cmd->cid = req->cid;
 
 	if (dbuf) {
-		err = nvme_request_prep_command_prps_contig_dmamem(req, state->dmem, dbuf,
-								   dbuf_nbytes, cmd);
+		err = nvme_request_prep_command_prps_contig(
+			req, xnvme_be_upcie_dmem_of(state->dmem, dbuf), dbuf, dbuf_nbytes, cmd);
 		if (err) {
 			XNVME_DEBUG("FAILED: prps_contig_dmamem(); err(%d)", err);
 			nvme_request_free(upcie_queue->qpair.rpool, req->cid);
@@ -232,14 +227,25 @@ xnvme_be_upcie_async_cmd_io(struct xnvme_cmd_ctx *ctx, void *dbuf, size_t dbuf_n
 		}
 	}
 	if (mbuf) {
-		cmd->mptr = dmamem_va_to_iova(state->dmem, mbuf);
-		if ((DMAMEM_XLATE_LUT == state->dmem->translator) && !cmd->mptr) {
-			XNVME_DEBUG("FAILED: mbuf(%p) is not in a registered region", mbuf);
+		struct dmamem *mdmem = xnvme_be_upcie_dmem_of(state->dmem, mbuf);
+
+		if (xnvme_be_upcie_mptr(mdmem, mbuf, mbuf_nbytes, &cmd->mptr)) {
+			XNVME_DEBUG("FAILED: mbuf(%p) of %zu bytes is not in one contiguous "
+				    "registration",
+				    mbuf, mbuf_nbytes);
 			nvme_request_free(upcie_queue->qpair.rpool, req->cid);
 			return -EINVAL;
 		}
 	}
 
+	/* The doorbells are of a controller that the server no longer holds, or of a queue that a
+	 * reset or a removal took from the controller */
+	if (__atomic_load_n(&g_upcie_rte.connection.gone, __ATOMIC_RELAXED) ||
+	    (xnvme_be_upcie_ipc_client_lost((uint32_t)state->ctrlr->index) !=
+	     upcie_queue->lost_seen)) {
+		nvme_request_free(upcie_queue->qpair.rpool, req->cid);
+		return -ENXIO;
+	}
 	err = nvme_qpair_enqueue(&upcie_queue->qpair, cmd);
 	if (err) {
 		XNVME_DEBUG("FAILED: nvme_qpair_enqueue(); err(%d)", err);
@@ -253,8 +259,7 @@ xnvme_be_upcie_async_cmd_io(struct xnvme_cmd_ctx *ctx, void *dbuf, size_t dbuf_n
 
 int
 xnvme_be_upcie_async_cmd_iov(struct xnvme_cmd_ctx *ctx, struct iovec *dvec, size_t dvec_cnt,
-			     size_t XNVME_UNUSED(dvec_nbytes), void *mbuf,
-			     size_t XNVME_UNUSED(mbuf_nbytes))
+			     size_t XNVME_UNUSED(dvec_nbytes), void *mbuf, size_t mbuf_nbytes)
 {
 	struct xnvme_queue_upcie *upcie_queue = (struct xnvme_queue_upcie *)ctx->async.queue;
 	struct xnvme_be_upcie_state *state = &xnvme_be_state(ctx->dev)->upcie_state;
@@ -267,15 +272,17 @@ xnvme_be_upcie_async_cmd_iov(struct xnvme_cmd_ctx *ctx, struct iovec *dvec, size
 		return -EBUSY;
 	}
 
-	switch (ctx->cmd.common.opcode) {
+	switch (xnvme_cmd_sqe_get_opc(&ctx->cmd)) {
 	case XNVME_SPEC_FS_OPC_READ:
-		ctx->cmd.nvm.slba = ctx->cmd.nvm.slba >> ctx->dev->geo.ssw;
-		ctx->cmd.common.opcode = XNVME_SPEC_NVM_OPC_READ;
+		xnvme_cmd_sqe_set_cdw10_11(&ctx->cmd, xnvme_cmd_sqe_get_cdw10_11(&ctx->cmd) >>
+							      ctx->dev->geo.ssw);
+		xnvme_cmd_sqe_set_opc(&ctx->cmd, XNVME_SPEC_NVM_READ_OPCODE);
 		break;
 
 	case XNVME_SPEC_FS_OPC_WRITE:
-		ctx->cmd.nvm.slba = ctx->cmd.nvm.slba >> ctx->dev->geo.ssw;
-		ctx->cmd.common.opcode = XNVME_SPEC_NVM_OPC_WRITE;
+		xnvme_cmd_sqe_set_cdw10_11(&ctx->cmd, xnvme_cmd_sqe_get_cdw10_11(&ctx->cmd) >>
+							      ctx->dev->geo.ssw);
+		xnvme_cmd_sqe_set_opc(&ctx->cmd, XNVME_SPEC_NVM_WRITE_OPCODE);
 		break;
 	}
 
@@ -289,8 +296,14 @@ xnvme_be_upcie_async_cmd_iov(struct xnvme_cmd_ctx *ctx, struct iovec *dvec, size
 	cmd->cid = req->cid;
 
 	if (dvec) {
-		err = nvme_request_prep_command_prps_iov_dmamem(req, state->dmem, dvec, dvec_cnt,
-								cmd);
+		struct dmamem *ddmem = xnvme_be_upcie_dmem_of_iov(state->dmem, dvec, dvec_cnt);
+
+		if (!ddmem) {
+			XNVME_DEBUG("FAILED: dvec spans a registered dma-buf and other memory");
+			nvme_request_free(upcie_queue->qpair.rpool, req->cid);
+			return -EINVAL;
+		}
+		err = nvme_request_prep_command_prps_iov(req, ddmem, dvec, dvec_cnt, cmd);
 		if (err) {
 			XNVME_DEBUG("FAILED: prps_iov_dmamem(); err(%d)", err);
 			nvme_request_free(upcie_queue->qpair.rpool, req->cid);
@@ -298,14 +311,25 @@ xnvme_be_upcie_async_cmd_iov(struct xnvme_cmd_ctx *ctx, struct iovec *dvec, size
 		}
 	}
 	if (mbuf) {
-		cmd->mptr = dmamem_va_to_iova(state->dmem, mbuf);
-		if ((DMAMEM_XLATE_LUT == state->dmem->translator) && !cmd->mptr) {
-			XNVME_DEBUG("FAILED: mbuf(%p) is not in a registered region", mbuf);
+		struct dmamem *mdmem = xnvme_be_upcie_dmem_of(state->dmem, mbuf);
+
+		if (xnvme_be_upcie_mptr(mdmem, mbuf, mbuf_nbytes, &cmd->mptr)) {
+			XNVME_DEBUG("FAILED: mbuf(%p) of %zu bytes is not in one contiguous "
+				    "registration",
+				    mbuf, mbuf_nbytes);
 			nvme_request_free(upcie_queue->qpair.rpool, req->cid);
 			return -EINVAL;
 		}
 	}
 
+	/* The doorbells are of a controller that the server no longer holds, or of a queue that a
+	 * reset or a removal took from the controller */
+	if (__atomic_load_n(&g_upcie_rte.connection.gone, __ATOMIC_RELAXED) ||
+	    (xnvme_be_upcie_ipc_client_lost((uint32_t)state->ctrlr->index) !=
+	     upcie_queue->lost_seen)) {
+		nvme_request_free(upcie_queue->qpair.rpool, req->cid);
+		return -ENXIO;
+	}
 	err = nvme_qpair_enqueue(&upcie_queue->qpair, cmd);
 	if (err) {
 		XNVME_DEBUG("FAILED: nvme_qpair_enqueue(); err(%d)", err);
@@ -328,6 +352,8 @@ struct xnvme_be_async g_xnvme_be_upcie_async = {
 	.reap = xnvme_be_upcie_queue_reap,
 	.wait = xnvme_be_nosys_queue_wait,
 	.init = xnvme_be_upcie_queue_init,
+	.init_placed = xnvme_be_upcie_queue_init_placed,
+	.get_info = xnvme_be_upcie_queue_get_info,
 	.term = xnvme_be_upcie_queue_term,
 	.get_completion_fd = xnvme_be_nosys_queue_get_completion_fd,
 #else

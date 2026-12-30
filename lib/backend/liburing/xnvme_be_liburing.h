@@ -12,6 +12,8 @@ extern struct xnvme_be_async g_xnvme_be_liburing_async_dmabuf;
 extern struct xnvme_be_async g_xnvme_be_liburing_async_ucmd;
 extern struct xnvme_be_dev g_xnvme_be_liburing_dev_dmabuf;
 extern struct xnvme_be_mem g_xnvme_be_liburing_mem_dmabuf;
+extern struct xnvme_be_sync g_xnvme_be_liburing_sync_dmabuf;
+extern struct xnvme_be_admin g_xnvme_be_liburing_admin_dmabuf;
 
 #ifdef XNVME_BE_LIBURING_ENABLED
 #include <liburing.h>

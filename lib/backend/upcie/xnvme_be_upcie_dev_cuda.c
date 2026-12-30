@@ -14,7 +14,7 @@
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <xnvme_dev.h>
-#include <xnvme_be_upcie_cplane_client.h>
+#include <xnvme_be_upcie_ipc_client.h>
 #include <xnvme_be_upcie_cuda.h>
 #include <xnvme_be_upcie_cuda_cqmirror.h>
 #include <upcie/experimental/iommu_map_pa.h>
@@ -47,10 +47,6 @@ _cuda_ctrlr_term(struct xnvme_be_upcie_cuda_ctrlr *slot)
 		}
 		close(slot->db_dom_fd - 1);
 	}
-	if (slot->reg_offset) {
-		/* Unchecked: a server that has gone reclaims on the socket closing */
-		xnvme_be_upcie_cplane_unregister_client_mem(slot->ctrlr, slot->reg_offset);
-	}
 
 	memset(slot, 0, sizeof(*slot));
 }
@@ -72,6 +68,37 @@ _cuda_ctx_term(void)
 	g_upcie_cuda_rte.cu_ctx_retained = 0;
 }
 
+static int
+_cuda_heap_init(size_t heap_size)
+{
+	int err;
+
+	err = cudamem_heap_init(&g_upcie_cuda_rte.cuda_heap, heap_size,
+				&g_upcie_cuda_rte.cuda_config);
+	if (err) {
+		return err;
+	}
+	err = xnvme_buf_reg_add_xfer(&g_upcie_cuda_rte.cuda_heap,
+				     (void *)(uintptr_t)g_upcie_cuda_rte.cuda_heap.vaddr,
+				     g_upcie_cuda_rte.cuda_heap.size, 0, XNVME_BUF_XFER_CUDA);
+	if (err) {
+		cudamem_heap_term(&g_upcie_cuda_rte.cuda_heap);
+	}
+
+	return err;
+}
+
+static void
+_cuda_heap_term(void)
+{
+	struct xnvme_buf_reg *reg = xnvme_buf_reg_any(&g_upcie_cuda_rte.cuda_heap);
+
+	if (reg) {
+		xnvme_buf_reg_remove(reg);
+	}
+	cudamem_heap_term(&g_upcie_cuda_rte.cuda_heap);
+}
+
 static void
 _cuda_rte_term(void)
 {
@@ -82,7 +109,6 @@ _cuda_rte_term(void)
 	}
 
 	xnvme_be_upcie_cuda_cqmirror_term();
-	xnvme_be_upcie_served_mem_unmap_all(&g_upcie_cuda_rte.dmem, NULL);
 	for (int i = 0; i < XNVME_BE_CREF_MAX_ENTRIES; ++i) {
 		_cuda_ctrlr_term(&g_upcie_cuda_rte.ctrlrs[i]);
 	}
@@ -91,7 +117,13 @@ _cuda_rte_term(void)
 		xnvme_buf_reg_remove(reg);
 	}
 	dmamem_destroy(&g_upcie_cuda_rte.dmem);
-	cudamem_heap_term(&g_upcie_cuda_rte.cuda_heap);
+	if (g_upcie_cuda_rte.heap_registered) {
+		/* Unchecked: a server that has gone reclaims on the socket closing */
+		xnvme_be_upcie_ipc_client_unregister(
+			(void *)(uintptr_t)g_upcie_cuda_rte.cuda_heap.vaddr);
+		g_upcie_cuda_rte.heap_registered = 0;
+	}
+	_cuda_heap_term();
 	_cuda_ctx_term();
 
 	g_upcie_cuda_rte.is_initialized = 0;
@@ -277,27 +309,12 @@ static int
 _cuda_ctrlr_init(struct xnvme_be_upcie_cuda_ctrlr *slot, struct xnvme_be_upcie_ctrlr *ctrlr,
 		 const char *bdf)
 {
-	void *bar0 = g_upcie_rte.connection.alive ? ctrlr->bar0 : ctrlr->ctrl->func.bars[0].region;
-	size_t bar0_nbytes =
-		g_upcie_rte.connection.alive ? ctrlr->bar0_nbytes : ctrlr->ctrl->func.bars[0].size;
+	void *bar0 =
+		g_upcie_rte.connection.alive ? ctrlr->bar0 : ctrlr->ctrl->dev.func.bars[0].region;
+	size_t bar0_nbytes = g_upcie_rte.connection.alive ? ctrlr->bar0_nbytes
+							  : ctrlr->ctrl->dev.func.bars[0].size;
 	CUcontext prev;
 	int err;
-
-	/* Already registered when run again for doorbells the GPU could not reach */
-	if (g_upcie_rte.connection.alive && !slot->reg_offset) {
-		const struct hostmem_shared_desc *desc = NULL;
-
-		err = xnvme_be_upcie_cplane_register_client_mem(
-			ctrlr, g_upcie_cuda_rte.cuda_heap.dmabuf.fd,
-			g_upcie_cuda_rte.cuda_heap.size,
-			(uint32_t)g_upcie_cuda_rte.cuda_config.device_pagesize, &desc,
-			&slot->reg_offset);
-		if (err) {
-			XNVME_DEBUG("FAILED: registering the CUDA heap for %s; err(%d)", bdf, err);
-			memset(slot, 0, sizeof(*slot));
-			return err;
-		}
-	}
 
 	cuCtxPushCurrent(g_upcie_cuda_rte.cu_ctx);
 	err = _cuda_doorbells_init(slot, bar0, bar0_nbytes, bdf);
@@ -411,42 +428,31 @@ _cuda_rte_init(size_t heap_size, uint32_t gpu_id, struct xnvme_be_upcie_ctrlr *c
 		     g_upcie_cuda_rte.cuda_config.device_pagesize) *
 		    g_upcie_cuda_rte.cuda_config.device_pagesize;
 
-	err = cudamem_heap_init(&g_upcie_cuda_rte.cuda_heap, heap_size,
-				&g_upcie_cuda_rte.cuda_config);
+	err = _cuda_heap_init(heap_size);
 	if (err) {
-		XNVME_DEBUG("FAILED: cudamem_heap_init(); err(%d)", err);
+		XNVME_DEBUG("FAILED: _cuda_heap_init(); err(%d)", err);
 		_cuda_ctrlr_term(slot);
 		_cuda_ctx_term();
 		return err;
 	}
 
 	if (g_upcie_rte.connection.alive) {
-		const struct hostmem_shared_desc *desc = NULL;
-
-		err = xnvme_be_upcie_cplane_register_client_mem(
-			ctrlr, g_upcie_cuda_rte.cuda_heap.dmabuf.fd,
-			g_upcie_cuda_rte.cuda_heap.size,
-			(uint32_t)g_upcie_cuda_rte.cuda_config.device_pagesize, &desc,
-			&slot->reg_offset);
-		if (!err) {
-			if (_cuda_doorbells_init(slot, ctrlr->bar0, ctrlr->bar0_nbytes, bdf)) {
-				XNVME_DEBUG("FAILED: no doorbell mapping the GPU can reach");
-			}
-			err = xnvme_be_upcie_dmem_from_desc(
-				&g_upcie_cuda_rte.dmem,
-				(void *)(uintptr_t)g_upcie_cuda_rte.cuda_heap.vaddr, desc,
-				DMAMEM_BACKING_CUDAMEM,
-				(uint32_t)g_upcie_cuda_rte.cuda_config.device_pagesize);
-		}
+		/* The server maps it for every controller it serves, translated in mem.dmem */
+		err = xnvme_be_upcie_ipc_client_register(
+			(void *)(uintptr_t)g_upcie_cuda_rte.cuda_heap.vaddr,
+			g_upcie_cuda_rte.cuda_heap.size, g_upcie_cuda_rte.cuda_heap.dmabuf.fd);
 		if (err) {
 			XNVME_DEBUG("FAILED: registering the CUDA heap with the server; err(%d)",
 				    err);
 			_cuda_ctrlr_term(slot);
-			cudamem_heap_term(&g_upcie_cuda_rte.cuda_heap);
+			_cuda_heap_term();
 			_cuda_ctx_term();
 			return err;
 		}
-		g_upcie_cuda_rte.dmem_is_shared = 1;
+		g_upcie_cuda_rte.heap_registered = 1;
+		if (_cuda_doorbells_init(slot, ctrlr->bar0, ctrlr->bar0_nbytes, bdf)) {
+			XNVME_DEBUG("FAILED: no doorbell mapping the GPU can reach");
+		}
 	} else if (!xnvme_be_upcie_iova_range_required()) {
 		err = dmamem_from_cuda_registry(&g_upcie_cuda_rte.dmem,
 						&g_upcie_cuda_rte.cuda_heap,
@@ -454,14 +460,14 @@ _cuda_rte_init(size_t heap_size, uint32_t gpu_id, struct xnvme_be_upcie_ctrlr *c
 		if (err) {
 			XNVME_DEBUG("FAILED: dmamem_from_cuda_registry(); err(%d)", err);
 			_cuda_ctrlr_term(slot);
-			cudamem_heap_term(&g_upcie_cuda_rte.cuda_heap);
+			_cuda_heap_term();
 			_cuda_ctx_term();
 			return err;
 		}
 		g_upcie_cuda_rte.dmem_is_shared = 1;
 	} else if (g_upcie_rte.mode == XNVME_BE_UPCIE_MODE_VFIO_CDEV) {
 		err = dmamem_from_cuda_iommufd(&g_upcie_cuda_rte.dmem, &g_upcie_cuda_rte.cuda_heap,
-					       &g_upcie_rte.cdev.iommufd);
+					       &g_upcie_rte.aspace.iommufd);
 		if (err) {
 			XNVME_DEBUG("FAILED: dmamem_from_cuda_iommufd(); err(%d); mapping "
 				    "per controller instead",
@@ -472,8 +478,8 @@ _cuda_rte_init(size_t heap_size, uint32_t gpu_id, struct xnvme_be_upcie_ctrlr *c
 	}
 
 	if (!g_upcie_rte.connection.alive &&
-	    _cuda_doorbells_init(slot, ctrlr->ctrl->func.bars[0].region,
-				 ctrlr->ctrl->func.bars[0].size, bdf)) {
+	    _cuda_doorbells_init(slot, ctrlr->ctrl->dev.func.bars[0].region,
+				 ctrlr->ctrl->dev.func.bars[0].size, bdf)) {
 		XNVME_DEBUG("FAILED: no doorbell mapping the GPU can reach");
 	}
 
@@ -488,6 +494,10 @@ _cuda_dev_dmem_init(struct xnvme_dev *dev)
 	struct xnvme_be_upcie_state *state = &xnvme_be_state(dev)->upcie_state;
 	int err;
 
+	if (g_upcie_rte.connection.alive) {
+		state->dmem = g_upcie_rte.mem.dmem;
+		return 0;
+	}
 	if (g_upcie_cuda_rte.dmem_is_shared && !g_upcie_cuda_rte.dmem_in_range) {
 		state->dmem = &g_upcie_cuda_rte.dmem;
 		return 0;
@@ -602,7 +612,6 @@ xnvme_be_upcie_cuda_ctrlr_term(void *handle)
 {
 	struct xnvme_be_upcie_cuda_ctrlr *slot = _cuda_ctrlr_slot_of(handle);
 
-	xnvme_be_upcie_served_mem_unmap_all(&g_upcie_cuda_rte.dmem, handle);
 	if (slot) {
 		_cuda_ctrlr_term(slot);
 	}
@@ -630,6 +639,8 @@ struct xnvme_be_dev g_xnvme_be_upcie_dev_cuda = {
 	.id = "upcie-cuda",
 	.ctrlr_init = xnvme_be_upcie_ctrlr_init,
 	.ctrlr_term = xnvme_be_upcie_cuda_ctrlr_term,
+	.event_fd = xnvme_be_upcie_dev_event_fd,
+	.event_get = xnvme_be_upcie_dev_event_get,
 #else
 	.dev_open = xnvme_be_nosys_dev_open,
 	.dev_close = xnvme_be_nosys_dev_close,

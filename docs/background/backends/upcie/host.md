@@ -35,10 +35,14 @@ IOMMU's aperture, typically 48 bits, and stay clear of the device-memory window
 (see `XNVME_UPCIE_IOVA_BASE`).
 
 Where the heap does not fit there, as behind an IOMMU of 39 bits, it is mapped
-at 4 GiB instead, and nothing can be registered. Setting
-`XNVME_UPCIE_HOST_IOVA_BASE` maps it at the IOVA given, with the same
-consequence. That suits a process that registers nothing, behind an IOMMU whose
-page table grows deeper with the highest IOVA mapped, as an AMD IOMMU's does:
+at 4 GiB instead, and nothing can be registered. Through iommufd, the heap
+moves only while no controller is open; a later controller behind such an
+IOMMU, opened while the heap is at its address, fails with `EADDRINUSE`.
+Through type1, the heap is mapped once, when the first controller attaches,
+and does not move afterwards. Setting `XNVME_UPCIE_HOST_IOVA_BASE` maps it at
+the IOVA given, and then nothing can be registered either. That suits a
+process that registers nothing, behind an IOMMU whose page table grows deeper
+with the highest IOVA mapped, as an AMD IOMMU's does:
 
 ```bash
 XNVME_UPCIE_HOST_IOVA_BASE=0x100000000  # 4 GiB
@@ -48,6 +52,76 @@ The heap then has to end below the device-memory window, and stay clear of the
 reserved regions.
 
 `uio_pci_generic` is unaffected, as its DMA addresses are physical.
+
+(sec-backends-upcie-host-placed)=
+
+## Queues in memory the caller provides
+
+`xnvme_queue_create()` creates an I/O queue pair whose submission queue, at
+`sq`, or completion queue, at `cq`, lies in memory of the caller's: the heap,
+from `xnvme_buf_alloc()`, memory registered with `xnvme_buf_register()`, or a
+dma-buf registered with `xnvme_buf_register_dmabuf()`. Each queue starts on a
+4096-byte boundary and occupies contiguous device addresses; anything else
+returns `EINVAL`. The controller is given the device address of each placed
+queue, and xNVMe submits and reaps through it as through a queue of its own.
+The heap still holds a submission and a completion queue for the pair, which
+xNVMe does not use.
+
+With `cq_mirror`, the controller writes completions to `cq` and the CPU reads
+them at `cq_mirror`. The caller keeps `cq_mirror` a copy of `cq`, as a kernel
+on a GPU does for a completion queue in GPU memory.
+
+A client of a server (`--homi-id`) has the server create the queue pair. The
+client names each queue by the server's heap allocation or the registration
+through that server that it lies in, and the server translates the address.
+
+With `external`, xNVMe creates the queue pair at `sq` and `cq` and submits and
+reaps nothing on it; another device, such as a GPU, drives it with what
+`xnvme_queue_get_info()` describes: the queue identifier, depth and doorbell
+offsets, the controller's CAP, VS and CSTS, and the memory of the two queues
+and of the page of doorbells. The page of doorbells is given as this process's
+mapping of BAR0, and, where vfio-pci exports it (Linux 6.19 and later), as a
+dma-buf in `doorbells.dmabuf_fd`, otherwise -1. Queue memory in a registered
+dma-buf is described by its offset in the dma-buf and by the `kind` and
+`owner` of the `struct xnvme_mem_info` that the dma-buf was registered with;
+`dmabuf_fd` is -1, as xNVMe keeps no descriptor of a registered dma-buf. A
+client of a server has the server create an external pair in the same way, and
+asks the server for the doorbell dma-buf.
+
+`xnvme_aisio/xnvme_aisio.h` is the code that drives an external queue from the
+other device. It compiles as C, C++, CUDA, HIP and OpenCL C without the rest
+of libxnvme, and links to nothing. `xnvme_aisio_queue_check()` decides from
+the description whether the device reaches the queue: its own memory, the
+memory of another device whose dma-buf it imports, host memory its runtime
+maps, and the doorbells through a mapping of its own or the doorbell dma-buf.
+`xnvme_aisio_queue_init()` fills a `struct xnvme_aisio_queue` from the
+description and the addresses at which the device reaches the queue memory and
+the doorbells. Code on the device writes submission queue entries with
+`xnvme_aisio_sq_write()`, rings the tail doorbell with
+`xnvme_aisio_sq_ring()`, finds the completion of a command by its identifier
+with `xnvme_aisio_cq_find()`, and rings the head doorbell with
+`xnvme_aisio_cq_advance()`; `xnvme_aisio_io_group()` does all four for a group
+of threads that each submit a command. `xnvme_aisio_mirror_copy()` is the loop
+that keeps `cq_mirror` of a queue the CPU drives. What the header takes from
+each compiler, the qualifiers, the fence before a doorbell, the clock and the
+barrier of a group, is in `xnvme_aisio/xnvme_aisio_target.h`, where a caller
+can replace it. On OpenCL C the fence is `mem_fence(CLK_GLOBAL_MEM_FENCE)`,
+which the specification does not say orders a store to a queue before the
+store to a doorbell across PCIe; that it does on a given device is unverified.
+
+`libxnvme-cuda`, built with `with-cuda` where `nvcc` is found, does both for
+an NVIDIA GPU. `xnvme_cuda_queue_create()` places a queue pair in VRAM with
+`xnvme_queue_create()` and `external`, registered as the GPU's device memory,
+returns `-ENOTSUP` when `xnvme_aisio_queue_check()` decides from the queue's
+description that the GPU does not reach it, and otherwise gives a `struct
+xnvme_aisio_queue` for a kernel to drive with the functions of
+`xnvme_aisio/xnvme_aisio.h`, for example `xnvme_aisio_io_group()`. CUDA cannot
+import the doorbell dma-buf, so the library maps BAR0 from sysfs, which takes
+`CAP_SYS_ADMIN`, and, where the GPU's IOMMU domain translates, maps the
+doorbell page into that domain with the `iommu_map_pa` module.
+`xnvme_cuda_mirror_create()` fills `cq` and `cq_mirror` of `struct
+xnvme_queue_opts` and keeps the copy with a resident kernel. The examples
+`xnvme example cuda-initiated` and `xnvme example cuda-assisted` show the two.
 
 (sec-backends-upcie-host-limitations)=
 
@@ -84,6 +158,18 @@ reserved regions.
     device goes on using the page the child now has. A process that forks
     while memory is registered should map it `MAP_SHARED`, or mark it
     `MADV_DONTFORK`.
+  - A dma-buf is registered with `xnvme_buf_register_dmabuf()` and
+    unregistered with `xnvme_buf_unregister()`. Host memory and a dma-buf
+    registered at overlapping addresses fail with `EBUSY`. The first
+    registration of a dma-buf reserves the translation table of all
+    dma-bufs: one 8-byte entry per 4 KiB of the address space, 256 GiB at the
+    default width of 47 bits. The reservation is `MAP_NORESERVE` and
+    demand-paged, but with `ulimit -v` below it, or with
+    `vm.overcommit_memory=2`, the registration fails with `ENOMEM`.
+    `XNVME_UPCIE_VA_BITS` sets the width of every translation table of the
+    backend, the heap's included, not only this one. A width below 47 works
+    only where every address registered, and without an IOMMU the heap, lies
+    below 2^width, which memory from `mmap()` without an address does not.
 
   `xnvme_buf_get_alignment()` reports the alignment for the case at hand, and
   `ENOSYS` where registering is not possible.

@@ -5,9 +5,11 @@ doc: |
   The guest boots the compute-node-emulated rig, an NVMe controller and a port
   for the rocjitsu GPU behind one PCIe switch. This plugs in the GPU, which
   the guest's amdgpu brings up, checks that the controller can move data in
-  and out of VRAM through the kernel, and then runs the tests labelled hip
-  against the controller, driven from user space with its buffers in VRAM,
+  and out of VRAM through the kernel, and then runs the tests of the queues
+  that a HIP kernel drives and of the upcie-hip backend's buffers in VRAM,
   and those of io_uring_dmabuf, which does IO on VRAM through the kernel.
+  Last, it runs the tests of dma-bufs of host memory that udmabuf exports, on
+  upcie directly and through a homi server, and on io_uring_dmabuf.
 
 steps:
 - name: facts
@@ -31,17 +33,90 @@ steps:
     lsblk -no NAME,SERIAL | grep {{ config.rig.devices.nvme0.serial }}
     rocjitsu-guest-check iouring-vram /dev/$(lsblk -dno NAME,SERIAL | awk '$2=="{{ config.rig.devices.nvme0.serial }}" && $1 ~ /n1$/ {print $1}')
 
-- name: test_hip
+# The queues a HIP kernel drives: it submits the commands, writes the
+# doorbells and reads the completions. Also the queues of the CPU whose
+# completions upcie-hip mirrors into VRAM, and the errors for a CPU queue
+# deeper than upcie-hip tracks and for a GPU queue deeper than its region of
+# the queue pool. '-k upcie-hip' keeps the cases of upcie-hip.
+- name: test_hip_gpu_queues
   uses: core.testrunner
   with:
-    args: '-k "hip" tests --timeout=1800 --timeout-method=thread'
+    args: >-
+      -k upcie-hip
+      tests/examples/test_xnvme_hip.py
+      tests/tools/test_xnvmeperf.py::test_hip_run
+      tests/tools/test_xnvmeperf.py::test_hip_verify
+      tests/tools/test_xnvmeperf.py::test_run_p2p_cq_mirror_nqueues
+      tests/tools/test_xnvmeperf.py::test_verify_gpu_p2p_cq_mirror
+      tests/tools/test_xnvmeperf.py::test_run_qdepth_past_the_pool_is_refused
+      tests/tools/test_xnvmeperf.py::test_hip_run_qdepth_past_the_region_returns_einval
+      tests/logic/test_xnvme_tests_async_intf.py::test_init_io_term_p2p_cq_mirror
+      --timeout=1800 --timeout-method=thread
     random_order: false
 
-# Again as clients of a homi server; kvs, dual_be and qublk take no --homi-id
-- name: test_hip_homi
+# Again as clients of a homi server, where the doorbell page is the server's,
+# HIP memory and a udmabuf inside it are registered through the server, and a
+# queue in GPU memory must fit a GPU page. Also a homi server that serves on
+# upcie-hip
+- name: test_hip_gpu_queues_homi
   uses: core.testrunner
   with:
-    args: '-k "hip and not (kvs or dual_be or qublk)" tests --homi-id 42 --timeout=1800 --timeout-method=thread'
+    args: >-
+      -k upcie-hip
+      tests/examples/test_xnvme_hip.py
+      tests/tools/test_xnvmeperf.py::test_hip_run
+      tests/tools/test_xnvmeperf.py::test_hip_verify
+      tests/tools/test_xnvmeperf.py::test_run_p2p_cq_mirror_nqueues
+      tests/tools/test_xnvmeperf.py::test_verify_gpu_p2p_cq_mirror
+      tests/tools/test_xnvmeperf.py::test_hip_run_served_sq_past_a_gpu_page
+      tests/logic/test_xnvme_tests_async_intf.py::test_init_io_term_p2p_cq_mirror
+      tests/logic/test_xnvme_tests_dmabuf.py::test_dmabuf_udmabuf_inside_hip
+      tests/logic/test_xnvme_tests_map.py::test_hip_register_placement
+      tests/tools/test_homi_upcie_ipc.py::test_upcie_ipc_client_reconnects_once_a_server_returns
+      --homi-id 42 --timeout=1800 --timeout-method=thread
+    random_order: false
+
+# The buffers of upcie-hip in VRAM, on I/O that the CPU submits: the buffer
+# helpers, HIP memory and host memory registered with xNVMe, the payload and
+# metadata of 'xnvme perf verify', the copies between VRAM and host memory of
+# 'xnvme cmd-*', xnvme-test-adm and the CUSE server, the comparison of
+# upcie-hip with a host backend, the deletion of a GPU-issued queue when its
+# upcie-hip device closes beside an upcie device, the memory of a GPU-issued
+# queue whose deletion failed, the release of the doorbells of a controller that
+# upcie opened, the error of qublk for a GPU backend, and the HIP runtime of
+# host-memory processes. '-k hip' keeps the cases of upcie-hip, the cases that
+# open upcie-hip as the second backend, and the tests of the HIP runtime on the
+# host-memory backends.
+- name: test_hip_buffers
+  uses: core.testrunner
+  with:
+    args: >-
+      -k hip
+      tests/logic/test_xnvme_tests_buf.py::test_buf_helpers
+      tests/logic/test_xnvme_tests_buf.py::test_buf_props
+      tests/logic/test_xnvme_tests_buf.py::test_buf_alloc_free
+      tests/logic/test_xnvme_tests_map.py::test_hip_register_packed
+      tests/tools/test_xnvmeperf.py::test_perf_buf_register_host
+      tests/examples/test_xnvme_mem_map.py::test_hip_mem_map
+      tests/tools/test_xnvmeperf.py::test_verify_gpu_payload
+      tests/tools/test_xnvmeperf.py::test_verify_gpu_metadata
+      tests/tools/test_xnvme.py::test_cmd_admin
+      tests/tools/test_xnvme.py::test_cmd_io
+      tests/tools/test_xnvme.py::test_cmd_io_write_read
+      tests/tools/test_xnvme.py::test_cmd_io_write_read_metadata
+      tests/tools/test_xnvme.py::test_cmd_io_read_to_unwritable_file
+      tests/logic/test_xnvme_tests_adm.py::test_idfy
+      tests/logic/test_xnvme_tests_adm.py::test_idfy_ctrlr
+      tests/logic/test_xnvme_tests_adm.py::test_idfy_ns
+      tests/tools/test_homi_cuse.py::test_idfy_ctrlr
+      tests/logic/test_xnvme_tests_dual_be.py::test_idfy_cmp_hip
+      tests/logic/test_xnvme_tests_dual_be.py::test_io_cmp_hip
+      tests/logic/test_xnvme_tests_dual_be.py::test_hip_queue_deleted_at_close
+      tests/logic/test_xnvme_tests_dual_be.py::test_hip_queue_memory_kept_when_delete_fails
+      tests/logic/test_xnvme_tests_dual_be.py::test_hip_doorbells_per_controller
+      tests/tools/test_qublk.py::test_run_dd
+      tests/tools/test_hip_runtime_unused.py
+      --timeout=1800 --timeout-method=thread
     random_order: false
 
 # io_uring_dmabuf on the controller's block device, with the IO buffers in VRAM
@@ -50,4 +125,28 @@ steps:
   with:
     args: 'tests/tools/test_xnvmeperf_dmabuf.py tests/logic/test_xnvme_tests_map.py::test_register_packed_async --timeout=1800
       --timeout-method=thread'
+    random_order: false
+
+- name: test_dmabuf_inside
+  uses: core.testrunner
+  with:
+    args: '-k io_uring tests/logic/test_xnvme_tests_dmabuf.py --timeout=1800 --timeout-method=thread'
+    random_order: false
+
+# The udmabuf tests skip without these, here and in the steps above, so a job
+# whose image lacks them fails here
+- name: udmabuf_devices
+  run: |
+    test -c /dev/udmabuf && test -c /dev/dmabuf_import
+
+- name: test_dmabuf_upcie
+  uses: core.testrunner
+  with:
+    args: '-k "(dmabuf or perf_buf) and upcie and not hip" tests --timeout=1800 --timeout-method=thread'
+    random_order: false
+
+- name: test_dmabuf_upcie_homi
+  uses: core.testrunner
+  with:
+    args: '-k "(dmabuf or perf_buf) and upcie and not hip" tests --homi-id 42 --timeout=1800 --timeout-method=thread'
     random_order: false

@@ -183,213 +183,44 @@ xnvme_ident_fpr(FILE *stream, const struct xnvme_ident *ident, int opts);
 int
 xnvme_ident_pr(const struct xnvme_ident *ident, int opts);
 
-/* Printers of libxnvme_spec.h */
+/* Printers of the structures of the generated libxnvme_spec_<doc>.h */
 
 /**
- * Prints the given :;xnvme_spec_log_health_entry to the given output stream
+ * Prints the attributes of the given feature to the given output stream
  *
  * @param stream output stream used for printing
- * @param log pointer to the structure to print
+ * @param fid feature identifier, a value of ::xnvme_spec_base_feature_identifier
+ * @param dw0 the attributes, as Get Features returns them in Dword 0 of the completion
  * @param opts printer options, see ::xnvme_pr
  * @return On success, the number of characters printed is returned.
  */
 int
-xnvme_spec_log_health_fpr(FILE *stream, const struct xnvme_spec_log_health_entry *log, int opts);
+xnvme_spec_feat_fpr(FILE *stream, uint8_t fid, uint32_t dw0, int opts);
 
 /**
- * Prints the given :;xnvme_spec_log_health_entry to stdout
+ * Prints the attributes of the given feature to stdout
  *
- * @param log
- * @param opts
- * @return On success, the number of characters printed is returned.
- */
-int
-xnvme_spec_log_health_pr(const struct xnvme_spec_log_health_entry *log, int opts);
-
-/**
- * Prints the given :;xnvme_spec_log_sanitize_entry to the given output stream
- *
- * @param stream output stream used for printing
- * @param log pointer to the structure to print
+ * @param fid feature identifier, a value of ::xnvme_spec_base_feature_identifier
+ * @param dw0 the attributes, as Get Features returns them in Dword 0 of the completion
  * @param opts printer options, see ::xnvme_pr
  * @return On success, the number of characters printed is returned.
  */
 int
-xnvme_spec_log_sanitize_fpr(FILE *stream, const struct xnvme_spec_log_sanitize_entry *log,
-			    int opts);
+xnvme_spec_feat_pr(uint8_t fid, uint32_t dw0, int opts);
 
 /**
- * Prints the given :;xnvme_spec_log_sanitize_entry to stdout
+ * Prints the :;xnvme_spec_base_supported_fdp_event_descriptor to the given output stream
  *
- * @param log pointer to the structure to print
+ * @param buf Buffer which contains xnvme_spec_base_supported_fdp_event_descriptor
+ * @param dw0 Dword 0 of the completion of Get Features of FDP Events, the number of events
  * @param opts printer options, see ::xnvme_pr
  * @return On success, the number of characters printed is returned.
  */
 int
-xnvme_spec_log_sanitize_pr(const struct xnvme_spec_log_sanitize_entry *log, int opts);
+xnvme_spec_feat_fdp_events_pr(void *buf, uint32_t dw0, int opts);
 
 /**
- * Prints the given :;xnvme_spec_log_erri_entry to stdout
- *
- * @param stream output stream used for printing
- * @param log
- * @param limit
- * @param opts
- * @return On success, the number of characters printed is returned.
- */
-int
-xnvme_spec_log_erri_fpr(FILE *stream, const struct xnvme_spec_log_erri_entry *log, int limit,
-			int opts);
-
-/**
- * Prints the given :;xnvme_spec_log_erri_entry to stdout
- *
- * @param log
- * @param limit
- * @param opts printer options, see ::xnvme_pr
- * @return On success, the number of characters printed is returned.
- */
-int
-xnvme_spec_log_erri_pr(const struct xnvme_spec_log_erri_entry *log, int limit, int opts);
-
-/**
- * Prints the given :;xnvme_spec_log_fdp_conf to stdout
- *
- * @param log
- * @param opts
- * @return On success, the number of characters printed is returned.
- */
-int
-xnvme_spec_log_fdp_conf_pr(const struct xnvme_spec_log_fdp_conf *log, int opts);
-
-/**
- * Prints the given :;xnvme_spec_log_fdp_stats to stdout
- *
- * @param log
- * @param opts
- * @return On success, the number of characters printed is returned.
- */
-int
-xnvme_spec_log_fdp_stats_pr(const struct xnvme_spec_log_fdp_stats *log, int opts);
-
-/**
- * Prints the given :;xnvme_spec_log_fdp_events_entry to stdout
- *
- * @param log
- * @param limit
- * @param opts printer options, see ::xnvme_pr
- * @return On success, the number of characters printed is returned.
- */
-int
-xnvme_spec_log_fdp_events_pr(const struct xnvme_spec_log_fdp_events *log, int limit, int opts);
-
-/**
- * Prints the given :;xnvme_spec_log_ruhu to stdout
- *
- * @param log
- * @param limit
- * @param opts printer options, see ::xnvme_pr
- * @return On success, the number of characters printed is returned.
- */
-int
-xnvme_spec_log_ruhu_pr(const struct xnvme_spec_log_ruhu *log, int limit, int opts);
-
-/**
- * Prints the given :;xnvme_spec_ruhs to stdout
- *
- * @param ruhs
- * @param limit
- * @param opts printer options, see ::xnvme_pr
- * @return On success, the number of characters printed is returned.
- */
-int
-xnvme_spec_ruhs_pr(const struct xnvme_spec_ruhs *ruhs, int limit, int opts);
-
-/**
- * Prints the given :;xnvme_spec_idfy_ns to the given output stream
- *
- * @param stream output stream used for printing
- * @param idfy pointer to structure to print
- * @param opts printer options, see ::xnvme_pr
- *
- * @return On success, the number of characters printed is returned.
- */
-int
-xnvme_spec_idfy_ns_fpr(FILE *stream, const struct xnvme_spec_idfy_ns *idfy, int opts);
-
-/**
- * Prints the given :;xnvme_spec_idfy_ns to stdout
- *
- * @param idfy pointer to structure to print
- * @param opts printer options, see ::xnvme_pr
- * @return On success, the number of characters printed is returned.
- */
-int
-xnvme_spec_idfy_ns_pr(const struct xnvme_spec_idfy_ns *idfy, int opts);
-
-/**
- * Prints the given :;xnvme_spec_idfy_ctrlr to the given output stream
- *
- * @param stream output stream used for printing
- * @param idfy pointer to structure to print
- * @param opts printer options, see ::xnvme_pr
- * @return On success, the number of characters printed is returned.
- */
-int
-xnvme_spec_idfy_ctrlr_fpr(FILE *stream, const struct xnvme_spec_idfy_ctrlr *idfy, int opts);
-
-/**
- * Prints the given :;xnvme_spec_idfy_ctrlr to stdout
- *
- * @param idfy pointer to structure to print
- * @param opts printer options, see ::xnvme_pr
- * @return On success, the number of characters printed is returned.
- */
-int
-xnvme_spec_idfy_ctrlr_pr(const struct xnvme_spec_idfy_ctrlr *idfy, int opts);
-
-int
-xnvme_spec_idfy_cs_fpr(FILE *stream, const struct xnvme_spec_idfy_cs *idfy, int opts);
-
-int
-xnvme_spec_idfy_cs_pr(const struct xnvme_spec_idfy_cs *idfy, int opts);
-
-/**
- * Prints the given :;xnvme_spec_feat to the given output stream
- *
- * @param stream output stream used for printing
- * @param fid feature identifier
- * @param feat feature values
- * @param opts printer options, see ::xnvme_pr
- * @return On success, the number of characters printed is returned.
- */
-int
-xnvme_spec_feat_fpr(FILE *stream, uint8_t fid, const struct xnvme_spec_feat *feat, int opts);
-
-/**
- * Prints the given :;xnvme_spec_feat to the given output stream
- *
- * @param fid feature identifier
- * @param feat feature values
- * @param opts printer options, see ::xnvme_pr
- * @return On success, the number of characters printed is returned.
- */
-int
-xnvme_spec_feat_pr(uint8_t fid, const struct xnvme_spec_feat *feat, int opts);
-
-/**
- * Prints the :;xnvme_spec_fdp_event_desc to the given output stream
- *
- * @param buf Buffer which contains xnvme_spec_fdp_event_desc
- * @param feat to get number of events
- * @param opts printer options, see ::xnvme_pr
- * @return On success, the number of characters printed is returned.
- */
-int
-xnvme_spec_feat_fdp_events_pr(void *buf, const struct xnvme_spec_feat *feat, int opts);
-
-/**
- * Prints the given :;xnvme_spec_sqe to the given output stream
+ * Prints the given :;xnvme_cmd_sqe to the given output stream
  *
  * @param stream output stream used for printing
  * @param cmd pointer to structure to print
@@ -397,514 +228,212 @@ xnvme_spec_feat_fdp_events_pr(void *buf, const struct xnvme_spec_feat *feat, int
  * @return On success, the number of characters printed is returned.
  */
 int
-xnvme_spec_sqe_fpr(FILE *stream, union xnvme_spec_sqe *cmd, int opts);
+xnvme_spec_sqe_fpr(FILE *stream, union xnvme_cmd_sqe *cmd, int opts);
 
 /**
- * Prints the given :;xnvme_spec_sqe to stdout
+ * Prints the given :;xnvme_cmd_sqe to stdout
  *
  * @param cmd pointer to structure to print
  * @param opts printer options, see ::xnvme_pr
  * @return On success, the number of characters printed is returned.
  */
 int
-xnvme_spec_sqe_pr(union xnvme_spec_sqe *cmd, int opts);
+xnvme_spec_sqe_pr(union xnvme_cmd_sqe *cmd, int opts);
 
 /**
- * Prints the given :;xnvme_spec_idfy_dir_rp to stdout
+ * Prints Dword 0 of the completion of Directive Receive Allocate Resources to stdout
  *
- * @param idfy pointer to structure to print
+ * @param dw0 Dword 0 of the completion queue entry
  * @param opts printer options, see ::xnvme_pr
  * @return On success, the number of characters printed is returned.
  */
 int
-xnvme_spec_drecv_idfy_pr(struct xnvme_spec_idfy_dir_rp *idfy, int opts);
+xnvme_spec_drecv_sar_pr(uint32_t dw0, int opts);
 
 /**
- * Prints the given :;xnvme_spec_streams_dir_rp to stdout
- *
- * @param srp pointer to structure to print
- * @param opts printer options, see ::xnvme_pr
- * @return On success, the number of characters printed is returned.
- */
-int
-xnvme_spec_drecv_srp_pr(struct xnvme_spec_streams_dir_rp *srp, int opts);
-
-/**
- * Prints the given :;xnvme_spec_streams_dir_gs to stdout
- *
- * @param sgs pointer to structure to print
- * @param opts printer options, see ::xnvme_pr
- * @return On success, the number of characters printed is returned.
- */
-int
-xnvme_spec_drecv_sgs_pr(struct xnvme_spec_streams_dir_gs *sgs, int opts);
-
-/**
- * Prints the given :;xnvme_spec_alloc_resource to stdout
- *
- * @param sar structure to print
- * @param opts printer options, see ::xnvme_pr
- * @return On success, the number of characters printed is returned.
- */
-int
-xnvme_spec_drecv_sar_pr(const struct xnvme_spec_alloc_resource *sar, int opts);
-
-int
-xnvme_spec_nvm_scopy_fmt_zero_fpr(FILE *stream, const struct xnvme_spec_nvm_scopy_fmt_zero *entry,
-				  int opts);
-
-/**
- * Prints the given ::xnvme_spec_nvm_scopy_fmt_zero to stdout
- *
- * @param entry pointer to structure to print
- * @param opts printer options, see ::xnvme_pr
- *
- * @return On success, the number of characters printed is returned
- */
-int
-xnvme_spec_nvm_scopy_fmt_zero_pr(const struct xnvme_spec_nvm_scopy_fmt_zero *entry, int opts);
-
-/**
- * Prints the given ::xnvme_spec_nvm_scopy_source_range to the given output stream
- *
- * @param stream output stream used for printing
- * @param srange pointer to structure to print
- * @param nr zero-based number of entries, at most ::XNVME_SPEC_NVM_SCOPY_NENTRY_MAX -1
- * @param opts printer options, see ::xnvme_pr
- *
- * @return On success, the number of characters printed is returned
- */
-int
-xnvme_spec_nvm_scopy_source_range_fpr(FILE *stream,
-				      const struct xnvme_spec_nvm_scopy_source_range *srange,
-				      uint8_t nr, int opts);
-
-/**
- * Prints the given ::xnvme_spec_nvm_scopy_source_range to stdout
- *
- * @param srange pointer to structure to print
- * @param nr nr=0: print ::XNVME_SPEC_NVM_SCOPY_NENTRY_MAX entries from the given , nr>0:
- * print no more than nr
- * @param opts printer options, see ::xnvme_pr
- *
- * @return On success, the number of characters printed is returned
- */
-int
-xnvme_spec_nvm_scopy_source_range_pr(const struct xnvme_spec_nvm_scopy_source_range *srange,
-				     uint8_t nr, int opts);
-
-/**
- * Prints the given ::xnvme_spec_nvm_idfy_ctrlr to the given output stream
- *
- * @param stream output stream used for printing
- * @param idfy pointer to the structure to print
- * @param opts printer options, see ::xnvme_pr
- *
- * @return On success, the number of characters printed is returned
- */
-int
-xnvme_spec_nvm_idfy_ctrlr_fpr(FILE *stream, struct xnvme_spec_nvm_idfy_ctrlr *idfy, int opts);
-
-/**
- * Prints the given ::xnvme_spec_nvm_idfy_ctrlr to stdout
- *
- * @param idfy pointer to ::xnvme_spec_nvm_idfy_ctrlr
- * @param opts printer options, see ::xnvme_pr
- *
- * @return On success, the number of characters printed is returned
- */
-int
-xnvme_spec_nvm_idfy_ctrlr_pr(struct xnvme_spec_nvm_idfy_ctrlr *idfy, int opts);
-
-/**
- * Prints the given ::xnvme_spec_nvm_idfy_ns to the given output stream
- *
- * Only fields specific to Logical Block Namespaces are printed by this function
- *
- * @param stream output stream used for printing
- * @param idfy pointer to the structure to print
- * @param opts printer options, see ::xnvme_pr
- *
- * @return On success, the number of characters printed is returned
- */
-int
-xnvme_spec_nvm_idfy_ns_fpr(FILE *stream, struct xnvme_spec_nvm_idfy_ns *idfy, int opts);
-
-/**
- * Prints the given ::xnvme_spec_nvm_idfy_ns to stdout
- *
- * @param idfy pointer to ::xnvme_spec_nvm_idfy_ns
- * @param opts printer options, see ::xnvme_pr
- *
- * @return On success, the number of characters printed is returned
- */
-int
-xnvme_spec_nvm_idfy_ns_pr(struct xnvme_spec_nvm_idfy_ns *idfy, int opts);
-
-/**
- * Prints the given ::xnvme_spec_znd_idfy_ctrlr to the given output stream
- *
- * Only fields specific to Zoned Namespaces are printed by this function
- *
- * @param stream output stream used for printing
- * @param zctrlr pointer to the structure to print
- * @param opts printer options, see ::xnvme_pr
- *
- * @return On success, the number of characters printed is returned
- */
-int
-xnvme_spec_znd_idfy_ctrlr_fpr(FILE *stream, struct xnvme_spec_znd_idfy_ctrlr *zctrlr, int opts);
-
-/**
- * Prints the given ::xnvme_spec_znd_idfy_ctrlr to the given output stream
- *
- * Only fields specific to Zoned Namespaces are printed by this function
- *
- * @param zctrlr pointer to the structure to print
- * @param opts printer options, see ::xnvme_pr
- *
- * @return On success, the number of characters printed is returned
- */
-int
-xnvme_spec_znd_idfy_ctrlr_pr(struct xnvme_spec_znd_idfy_ctrlr *zctrlr, int opts);
-
-/**
- * Prints the given ::xnvme_spec_znd_idfy_lbafe to the given output stream
- *
- * @param stream output stream used for printing
- * @param zonef pointer to structure to print
- * @param opts printer options, see ::xnvme_pr
- *
- * @return On success, the number of characters printed is returned
- */
-int
-xnvme_spec_znd_idfy_lbafe_fpr(FILE *stream, struct xnvme_spec_znd_idfy_lbafe *zonef, int opts);
-
-/**
- * Prints the given ::xnvme_spec_znd_idfy_ns to the given output stream
- *
- * Only fields specific to Zoned Namespaces are printed by this function
- *
- * @param stream output stream used for printing
- * @param zns pointer to the structure to print
- * @param opts printer options, see ::xnvme_pr
- *
- * @return On success, the number of characters printed is returned
- */
-int
-xnvme_spec_znd_idfy_ns_fpr(FILE *stream, struct xnvme_spec_znd_idfy_ns *zns, int opts);
-
-/**
- * Prints the given ::xnvme_spec_znd_idfy_ns to stdout
- *
- * @param zns pointer to ::xnvme_spec_znd_idfy_ns
- * @param opts printer options, see ::xnvme_pr
- *
- * @return On success, the number of characters printed is returned
- */
-int
-xnvme_spec_znd_idfy_ns_pr(struct xnvme_spec_znd_idfy_ns *zns, int opts);
-
-/**
- * Prints the given ::xnvme_spec_znd_log_changes to the given output stream
- *
- * @param stream output stream used for printing
- * @param changes pointer to subject to print
- * @param opts printer options, see ::xnvme_pr
- *
- * @return On success, the number of characters printed is returned.
- */
-int
-xnvme_spec_znd_log_changes_fpr(FILE *stream, const struct xnvme_spec_znd_log_changes *changes,
-			       int opts);
-
-/**
- * Pretty-printer of ::xnvme_spec_znd_log_changes
- *
- * @param changes pointer to subject to print
- * @param opts printer options, see ::xnvme_pr
- *
- * @return On success, the number of characters printed is returned.
- */
-int
-xnvme_spec_znd_log_changes_pr(const struct xnvme_spec_znd_log_changes *changes, int opts);
-
-/**
- * Prints the given ::xnvme_spec_znd_descr to the given stream
- *
- * @param stream output stream used for printing
- * @param descr the struct to print
- * @param opts printer options, see ::xnvme_pr
- *
- * @return On success, the number of characters printed is returned.
- */
-int
-xnvme_spec_znd_descr_fpr(FILE *stream, const struct xnvme_spec_znd_descr *descr, int opts);
-
-/**
- * Prints the given ::xnvme_spec_znd_descr to stdout
- *
- * @param descr the structure to print
- * @param opts printer options, see ::xnvme_pr
- *
- * @return On success, the number of characters printed is returned.
- */
-int
-xnvme_spec_znd_descr_pr(const struct xnvme_spec_znd_descr *descr, int opts);
-
-/**
- * Print the given ::xnvme_spec_znd_report_hdr to the given output stream
- *
- * @param stream output stream used for printing
- * @param hdr the struct to print
- * @param opts printer options, see ::xnvme_pr
- *
- * @return On success, the number of characters printed is returned.
- */
-int
-xnvme_spec_znd_report_hdr_fpr(FILE *stream, const struct xnvme_spec_znd_report_hdr *hdr, int opts);
-
-/**
- * Print the given ::xnvme_spec_znd_report_hdr to the stdout
- *
- * @param hdr the struct to print
- * @param opts printer options, see ::xnvme_pr
- *
- * @return On success, the number of characters printed is returned.
- */
-int
-xnvme_spec_znd_report_hdr_pr(const struct xnvme_spec_znd_report_hdr *hdr, int opts);
-
-int
-xnvme_spec_znd_descr_fpr_yaml(FILE *stream, const struct xnvme_spec_znd_descr *descr, int indent,
-			      const char *sep);
-
-/**
- * Prints the given xnvme_spec_kvs_idfy to the given output stream
- *
- * @param stream output stream used for printing
- * @param idfy pointer to structure to print
- * @param opts printer options, see ::xnvme_pr
- * @return On success, the number of characters printed is returned.
- */
-int
-xnvme_spec_kvs_idfy_ns_fpr(FILE *stream, const struct xnvme_spec_kvs_idfy_ns *idfy, int opts);
-
-/**
- * Prints the given :;xnvme_spec_kvs_idfy to stdout
- *
- * @param idfy pointer to structure to print
- * @param opts printer options, see ::xnvme_pr
- * @return On success, the number of characters printed is returned.
- */
-int
-xnvme_spec_kvs_idfy_ns_pr(const struct xnvme_spec_kvs_idfy_ns *idfy, int opts);
-
-/**
- * Produces a string representation of the given ::xnvme_spec_adm_opc
+ * Produces a string representation of the given ::xnvme_spec_admin_opcode
  *
  * @param eval the enum value to produce a string representation of
  * @return On success, a string representation is returned. On error, the string
  * "ENOSYS" is returned.
  */
 const char *
-xnvme_spec_adm_opc_str(enum xnvme_spec_adm_opc eval);
+xnvme_spec_adm_opc_str(enum xnvme_spec_admin_opcode eval);
 
 /**
- * Produces a string representation of the given ::xnvme_spec_csi
+ * Produces a string representation of the given ::xnvme_spec_base_csi
  *
  * @param eval the enum value to produce a string representation of
  * @return On success, a string representation is returned. On error, the string
  * "ENOSYS" is returned.
  */
 const char *
-xnvme_spec_csi_str(enum xnvme_spec_csi eval);
+xnvme_spec_csi_str(enum xnvme_spec_base_csi eval);
 
 /**
- * Produces a string representation of the given ::xnvme_spec_feat_id
+ * Produces a string representation of the given ::xnvme_spec_base_feature_identifier
  *
  * @param eval the enum value to produce a string representation of
  * @return On success, a string representation is returned. On error, the string
  * "ENOSYS" is returned.
  */
 const char *
-xnvme_spec_feat_id_str(enum xnvme_spec_feat_id eval);
+xnvme_spec_feat_id_str(enum xnvme_spec_base_feature_identifier eval);
 
 /**
- * Produces a string representation of the given ::xnvme_spec_feat_sel
+ * Produces a string representation of the given ::xnvme_spec_admin_get_features_cdw10_sel
  *
  * @param eval the enum value to produce a string representation of
  * @return On success, a string representation is returned. On error, the string
  * "ENOSYS" is returned.
  */
 const char *
-xnvme_spec_feat_sel_str(enum xnvme_spec_feat_sel eval);
+xnvme_spec_feat_sel_str(enum xnvme_spec_admin_get_features_cdw10_sel eval);
 
 /**
- * Produces a string representation of the given ::xnvme_spec_flag
+ * Produces a string representation of the given value of ::xnvme_spec_base_cns
  *
  * @param eval the enum value to produce a string representation of
  * @return On success, a string representation is returned. On error, the string
  * "ENOSYS" is returned.
  */
 const char *
-xnvme_spec_flag_str(enum xnvme_spec_flag eval);
+xnvme_spec_idfy_cns_str(int eval);
 
 /**
- * Produces a string representation of the given ::xnvme_spec_idfy_cns
+ * Produces a string representation of the given value of
+ * ::xnvme_spec_base_log_page_identifier
  *
  * @param eval the enum value to produce a string representation of
  * @return On success, a string representation is returned. On error, the string
  * "ENOSYS" is returned.
  */
 const char *
-xnvme_spec_idfy_cns_str(enum xnvme_spec_idfy_cns eval);
+xnvme_spec_log_lpi_str(int eval);
 
 /**
- * Produces a string representation of the given ::xnvme_spec_log_lpi
+ * Produces a string representation of the given value of ::xnvme_spec_base_log_page_identifier
  *
  * @param eval the enum value to produce a string representation of
  * @return On success, a string representation is returned. On error, the string
  * "ENOSYS" is returned.
  */
 const char *
-xnvme_spec_log_lpi_str(enum xnvme_spec_log_lpi eval);
+xnvme_spec_znd_log_lid_str(int eval);
 
 /**
- * Produces a string representation of the given ::xnvme_spec_znd_log_lid
+ * Produces a string representation of the given ::xnvme_spec_nvm_command_specific_status
  *
  * @param eval the enum value to produce a string representation of
  * @return On success, a string representation is returned. On error, the string
  * "ENOSYS" is returned.
  */
 const char *
-xnvme_spec_znd_log_lid_str(enum xnvme_spec_znd_log_lid eval);
+xnvme_spec_nvm_cmd_cpl_sc_str(int eval);
 
 /**
- * Produces a string representation of the given ::xnvme_spec_nvm_cmd_cpl_sc
+ * Produces a string representation of the given opcode, one of ::xnvme_spec_nvm_opcode,
+ * ::xnvme_spec_io_opcode, or the Format NVM and Sanitize values of ::xnvme_spec_admin_opcode
+ *
+ * @param eval the opcode to produce a string representation of
+ * @return On success, a string representation is returned. On error, the string
+ * "ENOSYS" is returned.
+ */
+const char *
+xnvme_spec_nvm_opc_str(int eval);
+
+/**
+ * Produces a string representation of the given ::xnvme_spec_base_psdt
  *
  * @param eval the enum value to produce a string representation of
  * @return On success, a string representation is returned. On error, the string
  * "ENOSYS" is returned.
  */
 const char *
-xnvme_spec_nvm_cmd_cpl_sc_str(enum xnvme_spec_nvm_cmd_cpl_sc eval);
+xnvme_spec_psdt_str(enum xnvme_spec_base_psdt eval);
 
 /**
- * Produces a string representation of the given ::xnvme_spec_nvm_opc
+ * Produces a string representation of the given
+ * ::xnvme_spec_base_sgldst
  *
  * @param eval the enum value to produce a string representation of
  * @return On success, a string representation is returned. On error, the string
  * "ENOSYS" is returned.
  */
 const char *
-xnvme_spec_nvm_opc_str(enum xnvme_spec_nvm_opc eval);
+xnvme_spec_sgl_descriptor_subtype_str(enum xnvme_spec_base_sgldst eval);
 
 /**
- * Produces a string representation of the given ::xnvme_spec_psdt
+ * Produces a string representation of the given ::xnvme_spec_zns_zra
  *
  * @param eval the enum value to produce a string representation of
  * @return On success, a string representation is returned. On error, the string
  * "ENOSYS" is returned.
  */
 const char *
-xnvme_spec_psdt_str(enum xnvme_spec_psdt eval);
+xnvme_spec_znd_cmd_mgmt_recv_action_str(enum xnvme_spec_zns_zra eval);
 
 /**
- * Produces a string representation of the given ::xnvme_spec_sgl_descriptor_subtype
+ * Produces a string representation of the given value of
+ * ::xnvme_spec_zns_zone_management_receive_cdw13_zras or
+ * XNVME_SPEC_ZNS_ZONE_MANAGEMENT_RECEIVE_CDW13_ZRAS_LIST_ALL_ZONES
  *
  * @param eval the enum value to produce a string representation of
  * @return On success, a string representation is returned. On error, the string
  * "ENOSYS" is returned.
  */
 const char *
-xnvme_spec_sgl_descriptor_subtype_str(enum xnvme_spec_sgl_descriptor_subtype eval);
+xnvme_spec_znd_cmd_mgmt_recv_action_sf_str(int eval);
 
 /**
- * Produces a string representation of the given ::xnvme_spec_znd_cmd_mgmt_recv_action
+ * Produces a string representation of the given ::xnvme_spec_zns_zsa
  *
  * @param eval the enum value to produce a string representation of
  * @return On success, a string representation is returned. On error, the string
  * "ENOSYS" is returned.
  */
 const char *
-xnvme_spec_znd_cmd_mgmt_recv_action_str(enum xnvme_spec_znd_cmd_mgmt_recv_action eval);
+xnvme_spec_znd_cmd_mgmt_send_action_str(enum xnvme_spec_zns_zsa eval);
 
 /**
- * Produces a string representation of the given ::xnvme_spec_znd_cmd_mgmt_recv_action_sf
+ * Produces a string representation of the given ::xnvme_spec_zns_opcode
  *
  * @param eval the enum value to produce a string representation of
  * @return On success, a string representation is returned. On error, the string
  * "ENOSYS" is returned.
  */
 const char *
-xnvme_spec_znd_cmd_mgmt_recv_action_sf_str(enum xnvme_spec_znd_cmd_mgmt_recv_action_sf eval);
+xnvme_spec_znd_opc_str(enum xnvme_spec_zns_opcode eval);
 
 /**
- * Produces a string representation of the given ::xnvme_spec_znd_cmd_mgmt_send_action
+ * Produces a string representation of the given ::xnvme_spec_zns_command_specific_status
  *
  * @param eval the enum value to produce a string representation of
  * @return On success, a string representation is returned. On error, the string
  * "ENOSYS" is returned.
  */
 const char *
-xnvme_spec_znd_cmd_mgmt_send_action_str(enum xnvme_spec_znd_cmd_mgmt_send_action eval);
+xnvme_spec_znd_status_code_str(int eval);
 
 /**
- * Produces a string representation of the given ::xnvme_spec_znd_opc
+ * Produces a string representation of the given ::xnvme_spec_zns_zs
  *
  * @param eval the enum value to produce a string representation of
  * @return On success, a string representation is returned. On error, the string
  * "ENOSYS" is returned.
  */
 const char *
-xnvme_spec_znd_opc_str(enum xnvme_spec_znd_opc eval);
+xnvme_spec_znd_state_str(enum xnvme_spec_zns_zs eval);
 
 /**
- * Produces a string representation of the given ::xnvme_spec_znd_mgmt_send_action_so
+ * Produces a string representation of the given ::xnvme_spec_zns_zt
  *
  * @param eval the enum value to produce a string representation of
  * @return On success, a string representation is returned. On error, the string
  * "ENOSYS" is returned.
  */
 const char *
-xnvme_spec_znd_mgmt_send_action_so_str(enum xnvme_spec_znd_mgmt_send_action_so eval);
-
-/**
- * Produces a string representation of the given ::xnvme_spec_znd_status_code
- *
- * @param eval the enum value to produce a string representation of
- * @return On success, a string representation is returned. On error, the string
- * "ENOSYS" is returned.
- */
-const char *
-xnvme_spec_znd_status_code_str(enum xnvme_spec_znd_status_code eval);
-
-/**
- * Produces a string representation of the given ::xnvme_spec_znd_state
- *
- * @param eval the enum value to produce a string representation of
- * @return On success, a string representation is returned. On error, the string
- * "ENOSYS" is returned.
- */
-const char *
-xnvme_spec_znd_state_str(enum xnvme_spec_znd_state eval);
-
-/**
- * Produces a string representation of the given ::xnvme_spec_znd_type
- *
- * @param eval the enum value to produce a string representation of
- * @return On success, a string representation is returned. On error, the string
- * "ENOSYS" is returned.
- */
-const char *
-xnvme_spec_znd_type_str(enum xnvme_spec_znd_type eval);
-
-int
-xnvme_spec_ctrlr_bar_fpr(FILE *stream, struct xnvme_spec_ctrlr_bar *bar, int opts);
-
-int
-xnvme_spec_ctrlr_bar_pp(struct xnvme_spec_ctrlr_bar *bar, int opts);
+xnvme_spec_znd_type_str(enum xnvme_spec_zns_zt eval);
 
 /* Printers of libxnvme_cmd.h */
 

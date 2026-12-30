@@ -28,12 +28,25 @@ REPOS/subprojects/spdk/
 REPOS/subprojects/upcie/
   Summary: Header-only library for user-space PCIe and NVMe, used by the Linux
   platform code and the ``upcie`` backends. Retrieved by
-  ``subprojects/upcie.wrap`` at the release tag it pins.
+  ``subprojects/upcie.wrap`` at the revision it names: a release tag, or
+  the branch ``wip`` while xNVMe depends on unreleased uPCIe changes.
 
   License: BSD-3-Clause
   https://github.com/safl/upcie/blob/main/LICENSE
 
   Repos: https://github.com/safl/upcie
+
+REPOS/subprojects/upcie-ipc/
+  Summary: Header-only device server protocol on top of uPCIe, used by the
+  ``upcie`` backend and by ``homi`` to serve and reach a controller across
+  processes. Retrieved by ``subprojects/upcie-ipc.wrap`` at the revision
+  it names: a release tag, or the branch ``main`` while xNVMe depends on
+  unreleased upcie-ipc changes.
+
+  License: BSD-3-Clause
+  https://github.com/safl/upcie-ipc/blob/HEAD/LICENSE
+
+  Repos: https://github.com/safl/upcie-ipc
 
 REPOS/subprojects/ufuse/
   Summary: Header-only library for the FUSE and CUSE wire protocols, used by

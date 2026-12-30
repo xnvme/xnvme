@@ -58,6 +58,27 @@ def get_homi_id():
     return _homi_id if _homi_id else None
 
 
+def skip_if_gpu_doorbells_unsupported(err, state):
+    """Skip when xnvme_hip_queue_create() returned -ENOTSUP, which it does where the
+    GPU driver does not register the doorbell page of the controller's BAR0
+
+    Fail instead where the configuration sets xnvme.gpu.doorbells_registered, as
+    the GPU driver of that machine registers the doorbell page.
+    """
+
+    output = state.output()
+    if (
+        err
+        and "xnvme_hip_queue_create()" in output
+        and "Operation not supported" in output
+    ):
+        if pytest.cijoe_instance.getconf("xnvme.gpu.doorbells_registered", False):
+            pytest.fail(
+                "xnvme_hip_queue_create() returned -ENOTSUP for the doorbell page"
+            )
+        pytest.skip(reason="The GPU driver does not register the doorbell page")
+
+
 def is_nvmet(cijoe, device):
     """Return True when the device is exported by the Linux NVMe target
 
@@ -515,7 +536,7 @@ class HomiServer:
         return not err
 
     @staticmethod
-    def logfile(be, labels):
+    def logfile(be, labels, dmabuf_map=None):
         """
         Where a server's output goes, named for what makes it that server
 
@@ -525,24 +546,37 @@ class HomiServer:
         being ready before it has opened anything.
         """
 
-        return f"/tmp/homi_{be}_{'-'.join(labels)}.out"
+        suffix = f"_{dmabuf_map}" if dmabuf_map else ""
+
+        return f"/tmp/homi_{be}_{'-'.join(labels)}{suffix}.out"
 
     @staticmethod
-    def is_ready(cijoe, be, labels):
+    def is_ready(cijoe, be, labels, dmabuf_map=None):
         """Returns True when the homi server has opened all of its devices"""
 
         err, _ = cijoe.run(
-            f"grep -q '{HomiServer.READY_MARKER}'" f" {HomiServer.logfile(be, labels)}"
+            f"grep -q '{HomiServer.READY_MARKER}'"
+            f" {HomiServer.logfile(be, labels, dmabuf_map)}"
         )
 
         return not err
 
     @staticmethod
-    def start(cijoe, be, labels=None):
+    def start(cijoe, be, labels=None, dmabuf_map=None):
+        """
+        Start a server of the devices carrying `labels`, unless one runs as asked
+
+        `dmabuf_map` is passed as 'xnvme homi serve --dmabuf-map'; a server
+        started without it and one started with it are different servers, so
+        asking for the other one restarts it.
+        """
+
         labels = labels if labels else ["pcie"]
 
-        if HomiServer.RUNNING == (be, tuple(labels)):
+        if HomiServer.RUNNING == (be, tuple(labels), dmabuf_map):
             return
+        if HomiServer.RUNNING is not None:
+            HomiServer.stop(cijoe)
 
         ctrlrs = list(
             dict.fromkeys(d["uri"] for d in cijoe_config_get_all_devices(labels))
@@ -590,7 +624,8 @@ class HomiServer:
         # target: nohup alone leaves the server holding the transport's
         # channel, so the command never returns and the server is reported as
         # not running. Harmless where the target is localhost.
-        logfile = HomiServer.logfile(be, labels)
+        logfile = HomiServer.logfile(be, labels, dmabuf_map)
+        dmabuf_map_arg = f"--dmabuf-map {dmabuf_map} " if dmabuf_map else ""
 
         # Truncated rather than appended to: a marker from an earlier server
         # under the same name would otherwise answer for this one.
@@ -598,7 +633,7 @@ class HomiServer:
         cijoe.run(
             f"setsid stdbuf -oL xnvme homi serve {uris} --be {be} --homi-id {_homi_id} "
             f"--host-heap-size {HomiServer.HOST_HEAP_SIZE_PER_DEV * len(ctrlrs)} "
-            f"< /dev/null > {logfile} 2>&1 &"
+            f"{dmabuf_map_arg}< /dev/null > {logfile} 2>&1 &"
         )
 
         # Opening a device takes about a second, so waiting a fixed duration either
@@ -612,7 +647,7 @@ class HomiServer:
         # testcase after this one.
         missing = 0
         for _ in range(HomiServer.TIMEOUT):
-            if HomiServer.is_ready(cijoe, be, labels):
+            if HomiServer.is_ready(cijoe, be, labels, dmabuf_map):
                 break
             missing = 0 if HomiServer.is_running(cijoe) else missing + 1
             if missing >= 3:
@@ -625,7 +660,7 @@ class HomiServer:
             cijoe.run("pkill -x xnvme-homi || true")
             pytest.fail(f"homi server for be({be}) did not become ready")
 
-        HomiServer.RUNNING = (be, tuple(labels))
+        HomiServer.RUNNING = (be, tuple(labels), dmabuf_map)
         HomiServer.CIJOE = cijoe
 
     @staticmethod

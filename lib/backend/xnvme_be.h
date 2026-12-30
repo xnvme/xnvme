@@ -10,13 +10,16 @@
 #include <stddef.h>
 #include <libxnvme.h>
 
+/** The NQN of a Discovery controller, Base 2.4 */
+#define XNVME_DISCOVERY_NQN "nqn.2014-08.org.nvmexpress.discovery"
+
 #define XNVME_BE_QUEUE_STATE_NBYTES 256
 
-#define XNVME_BE_ASYNC_NBYTES 72
+#define XNVME_BE_ASYNC_NBYTES 88
 #define XNVME_BE_SYNC_NBYTES  24
 #define XNVME_BE_ADMIN_NBYTES 24
-#define XNVME_BE_DEV_NBYTES   40
-#define XNVME_BE_MEM_NBYTES   64
+#define XNVME_BE_DEV_NBYTES   56
+#define XNVME_BE_MEM_NBYTES   72
 #define XNVME_BE_ATTR_NBYTES  24
 #define XNVME_BE_STATE_NBYTES 128
 
@@ -58,11 +61,19 @@ struct xnvme_be_async {
 	// Do initialization of the underlying backend's io path
 	int (*init)(struct xnvme_queue *, int);
 
+	// As init, for a queue whose submission or completion queue the caller placed, see
+	// struct xnvme_queue_opts; NULL where the backend cannot place a queue
+	int (*init_placed)(struct xnvme_queue *, const struct xnvme_queue_opts *);
+
 	// Close resources allocated for the underlying backend's io path
 	int (*term)(struct xnvme_queue *);
 
 	// Provide the completion event FD for the queue
 	int (*get_completion_fd)(struct xnvme_queue *);
+
+	// Add the backend's part to a description that xnvme_queue_get_info() has filled with what
+	// every backend gives; NULL where the backend adds nothing
+	int (*get_info)(struct xnvme_queue *, struct xnvme_queue_info *);
 
 	// Check if the backend is supported in the current environment
 	const char *id;
@@ -130,6 +141,17 @@ struct xnvme_be_dev {
 	 * Returns 0 on success, negative errno on error.
 	 */
 	int (*ctrlr_term)(void *ctrlr);
+
+	/**
+	 * A descriptor that polls readable while an event may wait; NULL for a backend without
+	 * events
+	 */
+	int (*event_fd)(struct xnvme_dev *);
+
+	/**
+	 * Take the oldest event; NULL for a backend without events
+	 */
+	int (*event_get)(struct xnvme_dev *, struct xnvme_dev_event *);
 };
 XNVME_STATIC_ASSERT(sizeof(struct xnvme_be_dev) == XNVME_BE_DEV_NBYTES, "Incorrect size")
 
@@ -160,7 +182,16 @@ struct xnvme_be_mem {
 	int (*buf_register)(const struct xnvme_dev *, void *, size_t);
 
 	/**
-	 * Unregister memory registered with buf_register
+	 * Register a dma-buf for use as command payload; NULL where the interface does not
+	 *
+	 * The kind is HOST or DEVICE, and the owner a PCI address or 0, as ::xnvme_mem_info
+	 * describes the memory.
+	 */
+	int (*buf_register_dmabuf)(const struct xnvme_dev *, int, void *, enum xnvme_mem_kind,
+				   uint32_t);
+
+	/**
+	 * Unregister memory registered with buf_register or buf_register_dmabuf
 	 */
 	int (*buf_unregister)(const struct xnvme_dev *, void *);
 

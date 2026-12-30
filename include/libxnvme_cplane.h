@@ -63,6 +63,8 @@ xnvme_cplane_server_alive(uint32_t cplane_id);
  * @return On success, 0 is returned. On error, negative errno is returned:
  *         -ENOENT when nobody serves this id, -ENOSYS where sharing is
  *         unavailable.
+ *
+ * @errno
  */
 int
 xnvme_cplane_get_info(uint32_t cplane_id, struct xnvme_cplane_info *info);
@@ -90,28 +92,39 @@ struct xnvme_cplane_ctrlr_info {
  * Ask the server holding the controller at `uri` about it
  *
  * The servers are asked in turn until one holds the controller. Neither this
- * nor xnvme_cplane_get_info() becomes a client: the connection only asks.
+ * nor xnvme_cplane_get_info() becomes a client: each connects as an observer.
  *
- * @param uri Device identifier, as passed to xnvme_dev_open()
+ * @param uri Device identifier, as passed to xnvme_dev_open_uri()
  * @param info Filled on success
  *
  * @return On success, 0 is returned. On error, negative errno is returned:
  *         -ENOENT when nobody serves this controller, -ENOSYS where sharing
  *         is unavailable.
+ *
+ * @errno
  */
 int
 xnvme_cplane_get_ctrlr_info(const char *uri, struct xnvme_cplane_ctrlr_info *info);
 
 /**
+ * Signature of the function xnvme_cplane_serve() calls once clients can connect
+ *
+ * @param ready_arg The argument that was given to xnvme_cplane_serve() together with the function
+ */
+typedef void (*xnvme_cplane_ready_cb)(void *ready_arg);
+
+/**
  * Serve clients of the given devices until told to stop
  *
  * Holds one socket, named from `cplane_id`, and answers processes that
- * connect: hands over the descriptors and offsets they need to map the heap
- * and a controller's BAR0, creates queues on request, submits admin commands
- * on their behalf, and releases whatever a client held when it disconnects.
+ * connect over uPCIe's upcie_ipc protocol: hands over the descriptors they need
+ * to map the heap and a controller's BAR0, creates queues on request, submits
+ * admin commands on their behalf, and releases whatever a client held when it
+ * disconnects.
  *
- * One thread reads every connection and one per controller runs the requests
- * that reach the controller; they are created and joined here. An admin
+ * The calling thread reads every connection, and one thread per controller
+ * runs the requests that reach the controller; those are created and joined
+ * here. An admin
  * command holds xnvme_lock() for as long as it runs, as it does outside the
  * server, so a Format delays the server's other queue and memory requests.
  *
@@ -121,16 +134,20 @@ xnvme_cplane_get_ctrlr_info(const char *uri, struct xnvme_cplane_ctrlr_info *inf
  *
  * @param devs Devices this process has opened
  * @param ndevs How many
- * @param cplane_id Identifier to serve under; the sockets are named from it
+ * @param cplane_id Identifier to serve under; the socket is named from it
  * @param stop Set to non-zero to bring the server down; typed for a signal
  * handler, since that is what usually sets it
  * @param ready Called once the socket is bound and clients can connect; may be NULL
  * @param ready_arg Passed to `ready`
  *
  * @return 0 on success, negative errno on error
+ *
+ * @nullable ready
+ * @lifetime ready call
+ * @errno
  */
 int
 xnvme_cplane_serve(struct xnvme_dev **devs, int ndevs, uint32_t cplane_id,
-		   volatile sig_atomic_t *stop, void (*ready)(void *), void *ready_arg);
+		   volatile sig_atomic_t *stop, xnvme_cplane_ready_cb ready, void *ready_arg);
 
 #endif /* __LIBXNVME_CPLANE_H */

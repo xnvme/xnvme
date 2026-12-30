@@ -68,7 +68,7 @@ _rdma_dev_dump(struct xnvme_dev *dev)
 static inline int
 _rdma_dev_is_discovery_controller(struct xnvme_dev *dev)
 {
-	return !dev->opts.subnqn || strcasecmp(dev->opts.subnqn, XNVME_DISCOVERY_NQN) == 0;
+	return !dev->opts.subnqn[0] || strcasecmp(dev->opts.subnqn, XNVME_DISCOVERY_NQN) == 0;
 }
 
 // Each device holds one reference on its namespace and one on its subsystem
@@ -211,9 +211,9 @@ _rdma_dev_bind_to_controller(struct xnvme_dev *dev)
 /*
  * The first device open identifies the subsystem by index (no subnqn), later opens by subnqn.
  *
- * Without a subnqn, @nsid also serves as the 1-based index of a subsystem found in the discovery
- * log, so discovery probing (e.g. `xnvme info` and enumeration) can reach every subsystem without
- * knowing its subnqn. This is kept for compatibility with those tools.
+ * With an empty @subnqn, @nsid also serves as the 1-based index of a subsystem found in the
+ * discovery log, so discovery probing (e.g. `xnvme info` and enumeration) can reach every
+ * subsystem without knowing its subnqn. This is kept for compatibility with those tools.
  */
 static inline int
 _rdma_dev_bind_to_namespace(struct xnvme_dev *dev, const char *subnqn, uint32_t nsid)
@@ -223,12 +223,12 @@ _rdma_dev_bind_to_namespace(struct xnvme_dev *dev, const char *subnqn, uint32_t 
 	struct xnvme_transport_ns *ns;
 	int err;
 
-	subsys = subnqn ? xnvme_transport_ctrlr_find_first_subsys(state->ctrlr, subnqn)
-			: xnvme_transport_ctrlr_find_first_subsys_nsidx(state->ctrlr, nsid);
+	subsys = subnqn[0] ? xnvme_transport_ctrlr_find_first_subsys(state->ctrlr, subnqn)
+			   : xnvme_transport_ctrlr_find_first_subsys_nsidx(state->ctrlr, nsid);
 	if (!subsys) {
 		// Subsystems are created while walking the discovery log
 		TRANSPORT_ERROR("FAILED: subsystem lookup, subnqn: %s, nsid: %u",
-				subnqn ? subnqn : "-", nsid);
+				subnqn[0] ? subnqn : "-", nsid);
 		return -EINVAL;
 	}
 
@@ -314,7 +314,7 @@ xnvme_be_rdma_dev_open(struct xnvme_dev *dev)
 	TRANSPORT_DEBUG("INFO: dev->opts: \n\t\tnsid: 0x%x\n\t\tsubnqn: %s\n\t\thostnqn: %s",
 			dev->opts.nsid, dev->opts.subnqn, dev->opts.hostnqn);
 
-	dev->ident.csi = XNVME_SPEC_CSI_NVM;
+	dev->ident.csi = XNVME_SPEC_BASE_CSI_NVM_COMMAND_SET;
 	if (_rdma_dev_is_controller(dev)) {
 		dev->ident.dtype = XNVME_DEV_TYPE_NVME_CONTROLLER;
 	} else {

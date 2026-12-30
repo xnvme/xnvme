@@ -262,7 +262,10 @@ struct cli_listed {
 };
 
 static const struct cli_listed g_cli_listed[] = {
-	{"perf", "Run IO benchmarks against xNVMe devices"},
+	{"perf-storage", "Run I/O benchmarks against NVMe devices"},
+	{"perf-buf", "Run benchmarks of memory registration with a device"},
+	{"perf-xfer", "Run data transfer benchmarks between memories"},
+	{"perf-mediate", "Compare NVMe reads submitted by clients with reads a server mediates"},
 };
 
 static const struct cli_listed g_cli_served[] = {

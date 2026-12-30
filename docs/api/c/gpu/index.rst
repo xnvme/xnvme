@@ -4,6 +4,9 @@ GPU-Resident Queue API
 ######################
 
 The :ref:`sec-backends-upcie-cuda` backend supports GPU-resident NVMe queue pairs via this API.
+The :ref:`sec-backends-upcie-hip` backend has the HIP counterpart in
+``libxnvme_hip.h``, with ``xnvme_hip_`` in place of ``xnvme_cuda_``; see
+:ref:`sec-backends-upcie-hip-gpu`.
 A GPU-resident queue pair lives entirely in CUDA device memory and can be
 passed as a kernel argument so that CUDA threads submit and reap NVMe commands
 without any host involvement after launch.
@@ -44,10 +47,11 @@ Host-Side Setup
 ---------------
 
 Open a device on the ``upcie-cuda`` backend, allocate a data buffer, and
-prepare one ``xnvme_spec_sqe`` per thread on the host. PRP entries require
+prepare one ``union xnvme_cmd_sqe`` per thread on the host. PRP entries require
 physical addresses, so use :ref:`sec-api-c-xnvme_buf-func-xnvme_buf_vtophys`
 to resolve them before copying the commands to device memory and launching the
-kernel:
+kernel. The snippet starts with the example's option parsing, whose helpers
+``usage()`` and ``parse_ulong()`` are defined above it in the example:
 
 .. literalinclude:: ../../../../examples/xnvme_cuda.cu
    :language: cuda
@@ -59,7 +63,9 @@ Device-Side Dispatch
 
 Inside a CUDA kernel, use ``xnvme_cuda_cmd_io()`` to submit one NVMe command
 per active thread. The commands are fully prepared on the host, so the kernel
-only needs to index into the command array and call the helper.
+only needs to index into the command array and call the helper. The example
+kernel submits the batch ``rounds`` times, and a thread reports ``-EIO`` when
+its command completes differently in one round than in the first.
 
 .. literalinclude:: ../../../../examples/xnvme_cuda.cu
    :language: cuda

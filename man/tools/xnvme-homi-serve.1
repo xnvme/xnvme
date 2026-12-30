@@ -43,6 +43,10 @@ For be={upcie-cuda,upcie-hip}, GPU device heap size in bytes
 For be={upcie-cuda,upcie-hip}, GPU ordinal to use
 .TP
 .B
+[ \fB--dmabuf-map\fP STRING ]
+For be=upcie, how a client's dma-buf is mapped behind an iommufd: 'auto', 'map_file' or 'map_pa'
+.TP
+.B
 [ \fB--no-cuse\fP ]
 Disable the NVMe-driver \fBioctl\fP() CUSE mimic
 .TP

@@ -24,8 +24,15 @@ cmd_io(struct xnvme_cmd_ctx *ctx, void *dbuf, size_t dbuf_nbytes, void *mbuf, si
 
 	err = xnvme_be_liburing_dmabuf_lookup(queue->dmabuf, dbuf, dbuf_nbytes, &index, &offset);
 	if (err == -ENOENT) {
-		// Not a mapped dma-buf, so regular io_uring IO
-		return xnvme_be_liburing_cmd_io(ctx, dbuf, dbuf_nbytes, mbuf, mbuf_nbytes);
+		// Not in a registered dma-buf, so regular io_uring IO, unless the payload runs
+		// into one
+		err = xnvme_be_liburing_dmabuf_untranslated(queue->dmabuf, dbuf, dbuf_nbytes);
+		err = err ? err
+			  : xnvme_be_liburing_dmabuf_untranslated(queue->dmabuf, mbuf,
+								  mbuf_nbytes);
+
+		return err ? err
+			   : xnvme_be_liburing_cmd_io(ctx, dbuf, dbuf_nbytes, mbuf, mbuf_nbytes);
 	}
 	if (err) {
 		return err;
@@ -37,6 +44,24 @@ cmd_io(struct xnvme_cmd_ctx *ctx, void *dbuf, size_t dbuf_nbytes, void *mbuf, si
 	}
 
 	return xnvme_be_liburing_cmd_io_fixed(ctx, index, offset, dbuf_nbytes);
+}
+
+static int
+cmd_iov(struct xnvme_cmd_ctx *ctx, struct iovec *dvec, size_t dvec_cnt, size_t dvec_nbytes,
+	void *mbuf, size_t mbuf_nbytes)
+{
+	struct xnvme_queue_liburing *queue = (void *)ctx->async.queue;
+	int err = 0;
+
+	for (size_t i = 0; (i < dvec_cnt) && !err; ++i) {
+		err = xnvme_be_liburing_dmabuf_untranslated(queue->dmabuf, dvec[i].iov_base,
+							    dvec[i].iov_len);
+	}
+	err = err ? err : xnvme_be_liburing_dmabuf_untranslated(queue->dmabuf, mbuf, mbuf_nbytes);
+
+	return err ? err
+		   : xnvme_be_liburing_cmd_iov(ctx, dvec, dvec_cnt, dvec_nbytes, mbuf,
+					       mbuf_nbytes);
 }
 
 static int
@@ -77,7 +102,7 @@ queue_term(struct xnvme_queue *q)
 struct xnvme_be_async g_xnvme_be_liburing_async_dmabuf = {
 	.id = "io_uring_dmabuf",
 	.cmd_io = cmd_io,
-	.cmd_iov = xnvme_be_liburing_cmd_iov,
+	.cmd_iov = cmd_iov,
 	.poke = xnvme_be_liburing_poke,
 	.reap = xnvme_be_liburing_reap,
 	.wait = xnvme_be_nosys_queue_wait,
