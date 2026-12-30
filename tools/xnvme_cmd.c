@@ -174,7 +174,7 @@ cli_cmd(enum cli_cmd_kind kind, int argc, char **argv)
 	     latency = false, ok = true;
 	struct xnvme_dev *dev = NULL;
 	struct xnvme_cmd_ctx ctx;
-	uint8_t *dbuf = NULL, *mbuf = NULL;
+	uint8_t *dbuf = NULL, *mbuf = NULL, *dhost = NULL, *mhost = NULL;
 	struct iovec *iov = NULL;
 	struct xnvme_timer timer = {0};
 	uint32_t *dwords;
@@ -346,14 +346,26 @@ cli_cmd(enum cli_cmd_kind kind, int argc, char **argv)
 			err = -ENOMEM;
 			goto exit;
 		}
-		memset(dbuf, (int)prefill, data_len);
+		// Staged in host memory: the CPU cannot access the buffers of a GPU backend
+		dhost = malloc(data_len);
+		if (!dhost) {
+			err = -ENOMEM;
+			goto exit;
+		}
+		memset(dhost, (int)prefill, data_len);
 		if (wr) {
-			err = cli_file_load(input, dbuf, data_len);
+			err = cli_file_load(input, dhost, data_len);
 			if (err) {
 				fprintf(stderr, "xnvme %s: reading the data failed: %s\n", name,
 					strerror(-err));
 				goto exit;
 			}
+		}
+		err = xnvme_buf_memcpy(dbuf, dhost, data_len);
+		if (err) {
+			fprintf(stderr, "xnvme %s: copying the data failed: %s\n", name,
+				strerror(-err));
+			goto exit;
 		}
 	}
 	if (meta_len) {
@@ -362,12 +374,25 @@ cli_cmd(enum cli_cmd_kind kind, int argc, char **argv)
 			err = -ENOMEM;
 			goto exit;
 		}
-		memset(mbuf, (int)prefill, meta_len);
+		mhost = malloc(meta_len);
+		if (!mhost) {
+			err = -ENOMEM;
+			goto exit;
+		}
+		memset(mhost, (int)prefill, meta_len);
 		if (wr && metafile) {
-			err = cli_file_load(metafile, mbuf, meta_len);
+			err = cli_file_load(metafile, mhost, meta_len);
 			if (err) {
+				fprintf(stderr, "xnvme %s: reading the metadata failed: %s\n",
+					name, strerror(-err));
 				goto exit;
 			}
+		}
+		err = xnvme_buf_memcpy(mbuf, mhost, meta_len);
+		if (err) {
+			fprintf(stderr, "xnvme %s: copying the metadata failed: %s\n", name,
+				strerror(-err));
+			goto exit;
 		}
 	}
 
@@ -418,20 +443,43 @@ cli_cmd(enum cli_cmd_kind kind, int argc, char **argv)
 		printf("latency: %" PRIu64 " us\n", (uint64_t)xnvme_timer_elapsed_usecs(&timer));
 	}
 	if (rd && dbuf) {
+		err = xnvme_buf_memcpy(dhost, dbuf, data_len);
+		if (err) {
+			fprintf(stderr, "xnvme %s: copying the data failed: %s\n", name,
+				strerror(-err));
+			goto exit;
+		}
 		if (input) {
-			err = cli_file_save(input, dbuf, data_len);
+			err = cli_file_save(input, dhost, data_len);
+			if (err) {
+				fprintf(stderr, "xnvme %s: writing the data failed: %s\n", name,
+					strerror(-err));
+				goto exit;
+			}
 		} else if (raw) {
-			fwrite(dbuf, 1, data_len, stdout);
+			fwrite(dhost, 1, data_len, stdout);
 		} else {
-			cli_hexdump(dbuf, data_len);
+			cli_hexdump(dhost, data_len);
 		}
 	}
 	if (rd && mbuf && metafile) {
-		err = err ? err : cli_file_save(metafile, mbuf, meta_len);
+		err = xnvme_buf_memcpy(mhost, mbuf, meta_len);
+		if (err) {
+			fprintf(stderr, "xnvme %s: copying the metadata failed: %s\n", name,
+				strerror(-err));
+			goto exit;
+		}
+		err = cli_file_save(metafile, mhost, meta_len);
+		if (err) {
+			fprintf(stderr, "xnvme %s: writing the metadata failed: %s\n", name,
+				strerror(-err));
+		}
 	}
 
 exit:
 	free(iov);
+	free(mhost);
+	free(dhost);
 	xnvme_buf_free(dev, mbuf);
 	xnvme_buf_free(dev, dbuf);
 	xnvme_dev_close(dev);

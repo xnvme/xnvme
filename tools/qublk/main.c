@@ -245,12 +245,46 @@ dev_init_limits(struct qublk_dev *dev, const struct xnvme_spec_idfy_ctrlr *ctrlr
 	}
 }
 
+/*
+ * The backends of GPU runtimes allocate their buffers in GPU memory, and ublk_drv copies the
+ * data of each request with the CPU between the block layer and the server's buffers
+ */
+static int
+be_check(const char *uri, const char *be)
+{
+	static const char *gpu[] = {"cuda", "hip", "opencl"};
+
+	for (size_t i = 0; be && (i < sizeof(gpu) / sizeof(*gpu)); ++i) {
+		if (strstr(be, gpu[i])) {
+			fprintf(stderr,
+				"Failed: %s: the backend '%s' allocates GPU memory; qublk serves "
+				"from host memory, use --be upcie\n",
+				uri, be);
+			return -EINVAL;
+		}
+	}
+
+	return 0;
+}
+
+static int
+dev_init_be_check(struct qublk_dev *dev)
+{
+	return be_check(dev->uri, xnvme_dev_get_opts(dev->xdev)->be);
+}
+
 static int
 dev_init(struct qublk_dev *dev, uint32_t want_max_io)
 {
 	const struct xnvme_spec_idfy_ctrlr *ctrlr;
 	uint8_t passes_nvme;
 	uint32_t cap_max;
+	int err;
+
+	err = dev_init_be_check(dev);
+	if (err) {
+		return err;
+	}
 
 	dev->geo = xnvme_dev_get_geo(dev->xdev);
 	// Before the LBA check: a key-value geometry has no LBA size, and
@@ -637,6 +671,13 @@ sub_serve(struct xnvme_cli *cli)
 
 	xnvme_cli_to_opts(cli, &xopts);
 	xopts.rdwr = 1;
+
+	// Before any device opens, since an open on a GPU backend allocates the GPU heap;
+	// dev_init() checks the backend that the open selected when --be is not given
+	err = be_check(uris[0], xopts.be);
+	if (err) {
+		return err;
+	}
 
 	// Before anything sized by the number of devices
 	if (cli->args.all_namespaces) {

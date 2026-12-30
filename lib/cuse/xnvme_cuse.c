@@ -126,7 +126,8 @@ cuse_passthru(const struct ufuse_req *req, struct xnvme_dev *dev, const struct f
 		return ufuse_req_reply_ioctl_retry(req, iov, n, iov, n);
 	}
 
-	// Bounced: some backends submit only from their own DMA-registered heap
+	// Bounced: some backends submit only from their own DMA-registered heap, which the CPU
+	// cannot access when it is GPU memory, hence xnvme_buf_memcpy()
 	if (cmd.data_len) {
 		dbuf = xnvme_buf_alloc(dev, cmd.data_len);
 		if (!dbuf) {
@@ -134,7 +135,12 @@ cuse_passthru(const struct ufuse_req *req, struct xnvme_dev *dev, const struct f
 			rc = ufuse_req_reply_err(req, ENOMEM);
 			goto exit;
 		}
-		memcpy(dbuf, (const char *)buf + cmd_nbytes, cmd.data_len);
+		err = xnvme_buf_memcpy(dbuf, (const char *)buf + cmd_nbytes, cmd.data_len);
+		if (err) {
+			XNVME_DEBUG("FAILED: xnvme_buf_memcpy(); err(%d)", err);
+			rc = ufuse_req_reply_err(req, -err);
+			goto exit;
+		}
 	}
 	if (cmd.metadata_len) {
 		mbuf = xnvme_buf_alloc(dev, cmd.metadata_len);
@@ -143,7 +149,13 @@ cuse_passthru(const struct ufuse_req *req, struct xnvme_dev *dev, const struct f
 			rc = ufuse_req_reply_err(req, ENOMEM);
 			goto exit;
 		}
-		memcpy(mbuf, (const char *)buf + cmd_nbytes + cmd.data_len, cmd.metadata_len);
+		err = xnvme_buf_memcpy(mbuf, (const char *)buf + cmd_nbytes + cmd.data_len,
+				       cmd.metadata_len);
+		if (err) {
+			XNVME_DEBUG("FAILED: xnvme_buf_memcpy(); err(%d)", err);
+			rc = ufuse_req_reply_err(req, -err);
+			goto exit;
+		}
 	}
 
 	ctx = cuse_ctx_from_cmd(dev, &cmd);
@@ -171,11 +183,17 @@ cuse_passthru(const struct ufuse_req *req, struct xnvme_dev *dev, const struct f
 	} else {
 		((struct nvme_passthru_cmd64 *)reply)->result = ctx.cpl.result;
 	}
+	err = 0;
 	if (cmd.data_len) {
-		memcpy(reply + cmd_nbytes, dbuf, cmd.data_len);
+		err = xnvme_buf_memcpy(reply + cmd_nbytes, dbuf, cmd.data_len);
 	}
-	if (cmd.metadata_len) {
-		memcpy(reply + cmd_nbytes + cmd.data_len, mbuf, cmd.metadata_len);
+	if (!err && cmd.metadata_len) {
+		err = xnvme_buf_memcpy(reply + cmd_nbytes + cmd.data_len, mbuf, cmd.metadata_len);
+	}
+	if (err) {
+		XNVME_DEBUG("FAILED: xnvme_buf_memcpy(); err(%d)", err);
+		rc = ufuse_req_reply_err(req, -err);
+		goto exit;
 	}
 
 	rc = ufuse_req_reply_ioctl(req, cuse_nvme_status(&ctx), reply, reply_nbytes);
@@ -258,7 +276,8 @@ cuse_passthru_vec(const struct ufuse_req *req, struct xnvme_dev *dev,
 		return ufuse_req_reply_ioctl_retry(req, iov, n, iov, n);
 	}
 
-	// Bounced segment by segment: some backends submit only from their own DMA-registered heap
+	// Bounced segment by segment: some backends submit only from their own DMA-registered
+	// heap, which the CPU cannot access when it is GPU memory, hence xnvme_buf_memcpy()
 	off = data_off;
 	for (uint32_t i = 0; i < cmd->vec_cnt; i++) {
 		void *seg;
@@ -272,9 +291,14 @@ cuse_passthru_vec(const struct ufuse_req *req, struct xnvme_dev *dev,
 			rc = ufuse_req_reply_err(req, ENOMEM);
 			goto exit;
 		}
-		memcpy(seg, (const char *)buf + off, uiov[i].iov_len);
 		dvec[dvec_cnt].iov_base = seg;
 		dvec[dvec_cnt++].iov_len = uiov[i].iov_len;
+		err = xnvme_buf_memcpy(seg, (const char *)buf + off, uiov[i].iov_len);
+		if (err) {
+			XNVME_DEBUG("FAILED: xnvme_buf_memcpy(); err(%d)", err);
+			rc = ufuse_req_reply_err(req, -err);
+			goto exit;
+		}
 		off += uiov[i].iov_len;
 	}
 	if (cmd->metadata_len) {
@@ -285,7 +309,12 @@ cuse_passthru_vec(const struct ufuse_req *req, struct xnvme_dev *dev,
 			rc = ufuse_req_reply_err(req, ENOMEM);
 			goto exit;
 		}
-		memcpy(mbuf, (const char *)buf + meta_off, cmd->metadata_len);
+		err = xnvme_buf_memcpy(mbuf, (const char *)buf + meta_off, cmd->metadata_len);
+		if (err) {
+			XNVME_DEBUG("FAILED: xnvme_buf_memcpy(); err(%d)", err);
+			rc = ufuse_req_reply_err(req, -err);
+			goto exit;
+		}
 	}
 
 	ctx = cuse_ctx_from_cmd(dev, cmd);
@@ -306,13 +335,19 @@ cuse_passthru_vec(const struct ufuse_req *req, struct xnvme_dev *dev,
 	}
 	memcpy(reply, buf, meta_off);
 	((struct nvme_passthru_cmd64 *)reply)->result = ctx.cpl.result;
+	err = 0;
 	if (cmd->metadata_len) {
-		memcpy(reply + meta_off, mbuf, cmd->metadata_len);
+		err = xnvme_buf_memcpy(reply + meta_off, mbuf, cmd->metadata_len);
 	}
 	off = data_off;
-	for (uint32_t i = 0; i < dvec_cnt; i++) {
-		memcpy(reply + off, dvec[i].iov_base, dvec[i].iov_len);
+	for (uint32_t i = 0; !err && i < dvec_cnt; i++) {
+		err = xnvme_buf_memcpy(reply + off, dvec[i].iov_base, dvec[i].iov_len);
 		off += dvec[i].iov_len;
+	}
+	if (err) {
+		XNVME_DEBUG("FAILED: xnvme_buf_memcpy(); err(%d)", err);
+		rc = ufuse_req_reply_err(req, -err);
+		goto exit;
 	}
 
 	rc = ufuse_req_reply_ioctl(req, cuse_nvme_status(&ctx), reply, data_off + data_nbytes);

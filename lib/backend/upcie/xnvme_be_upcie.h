@@ -41,8 +41,7 @@ struct xnvme_queue_upcie {
 	void *cq_gpu;            ///< XNVME_QUEUE_P2P_CQ_MIRROR: the CQ the controller writes
 	uint32_t pokes_idle;     ///< Pokes since the last completion
 	int cqmirror_slot;
-	uint64_t cq_reg_offset; ///< 0 when cq_gpu is not registered with the server
-	uint8_t _rvds[120];
+	uint8_t _rvds[128];
 };
 XNVME_STATIC_ASSERT(sizeof(struct xnvme_queue_upcie) == XNVME_BE_QUEUE_STATE_NBYTES,
 		    "Incorrect size")

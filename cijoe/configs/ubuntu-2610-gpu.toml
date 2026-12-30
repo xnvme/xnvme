@@ -72,3 +72,9 @@ nr_hugepages = "1024"
 
 [xnvme.build]
 setup_args = "-Dhip_offload_arch=gfx1250"
+
+# The guest's GPU driver registers the doorbell page of a controller's BAR0, so
+# a test of GPU-issued queues fails where xnvme_hip_queue_create() returns
+# -ENOTSUP, instead of skipping
+[xnvme.gpu]
+doorbells_registered = true
