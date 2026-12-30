@@ -68,6 +68,15 @@ jobs:
         meson compile -C builddir-none
         rm -rf builddir-none
 
+    - name: Run the unit tests without ISA-L
+      # With ISA-L, xnvme_crc16_t10dif() calls ISA-L; without this step, only alpine, which lacks
+      # ISA-L, runs the tests on the tables of lib/util/xnvme_crc.c
+      if: ${{ matrix.os == 'debian' && matrix.ver == 'trixie' }}
+      run: |
+        meson setup builddir-noisal -Dwerror=true -Dwith-isal=disabled
+        meson test -C builddir-noisal --print-errorlogs --suite unit
+        rm -rf builddir-noisal
+
     - name: Build without the CUSE devices on a linux/fuse.h older than uFuse needs
       # A linux/fuse.h of protocol 7.38 stands in for the headers of a kernel before 6.6
       if: ${{ matrix.os == 'debian' && matrix.ver == 'trixie' }}
