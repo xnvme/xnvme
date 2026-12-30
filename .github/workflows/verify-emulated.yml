@@ -129,8 +129,8 @@ jobs:
       if: always()
       run: |
         dst="cijoe/${{ github.job }}-${{ matrix.id }}"
-        echo "::group::vfu_kvssd device log"
-        cat $HOME/run/vfu_kvssd.log 2>/dev/null || echo "no vfu_kvssd device log"
+        echo "::group::vfu_kvssd device log, the last 200 lines; all of it is in the reports artifact"
+        tail -n 200 $HOME/run/vfu_kvssd.log 2>/dev/null || echo "no vfu_kvssd device log"
         echo "::endgroup::"
         cp $HOME/run/vfu_kvssd.log "${dst}-vfu_kvssd.log" 2>/dev/null || true
 
